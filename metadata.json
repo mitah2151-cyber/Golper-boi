@@ -1,0 +1,6 @@
+{
+  "name": "ম্যাডাম — Audio Drama & Script Studio",
+  "description": "Imran Hossain Emu's 11-episode Bengali audio drama 'Madam', reconciled line-by-line with the original PDF and voiced with Gemini multi-cast audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

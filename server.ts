@@ -1,0 +1,1287 @@
+import 'dotenv/config';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { spawnSync } from 'child_process';
+import crypto from 'crypto';
+import express, { type Request, type Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const USER_AGENT_HEADERS = {
+  'User-Agent': 'aistudio-build',
+};
+
+const AUDIO_CACHE_DIR = path.resolve(__dirname, '.audio_cache');
+
+interface CachedAudioDiskEntry {
+  audioBase64: string;
+  modelUsed: string;
+  mimeType: string;
+  providerUsed: string;
+  createdAt: string;
+}
+
+function ensureAudioCacheDir(): void {
+  if (!fs.existsSync(AUDIO_CACHE_DIR)) {
+    fs.mkdirSync(AUDIO_CACHE_DIR, { recursive: true });
+  }
+}
+
+function buildSceneContentHash(
+  parts: TtsPartInput[],
+  targetLangCode: string
+): string {
+  const normalizedLang =
+    !targetLangCode || targetLangCode === 'auto'
+      ? detectSourceIso(parts.map((p) => p.text).join(' '))
+      : mapToIsoLang(targetLangCode);
+  const payload = {
+    v: 1,
+    lang: normalizedLang,
+    parts: parts.map((p) => ({
+      s: String(p.speakerTag || 'Narrator').trim(),
+      v: String(p.voiceName || 'Puck').trim(),
+      g: resolvePartGender(p),
+      t: sanitizeTextForTts(p.text || ''),
+    })),
+  };
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify(payload))
+    .digest('hex')
+    .slice(0, 32);
+}
+
+function readServerAudioCache(
+  namespace: 'gemini' | 'free',
+  hash: string
+): CachedAudioDiskEntry | null {
+  try {
+    const filePath = path.join(AUDIO_CACHE_DIR, `${namespace}_${hash}.json`);
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as CachedAudioDiskEntry;
+    if (parsed?.audioBase64 && parsed?.modelUsed) {
+      return parsed;
+    }
+  } catch {
+    // Ignore corrupted cache file
+  }
+  return null;
+}
+
+function writeServerAudioCache(
+  namespace: 'gemini' | 'free',
+  hash: string,
+  entry: CachedAudioDiskEntry
+): void {
+  try {
+    ensureAudioCacheDir();
+    const filePath = path.join(AUDIO_CACHE_DIR, `${namespace}_${hash}.json`);
+    fs.writeFileSync(filePath, JSON.stringify(entry), 'utf8');
+  } catch {
+    // Non-fatal if disk is read-only
+  }
+}
+
+function buildTranslationHash(
+  parts: TtsPartInput[],
+  dstIso: string
+): string {
+  return crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        dstIso,
+        texts: parts.map((p) => String(p.text || '').trim()),
+      })
+    )
+    .digest('hex')
+    .slice(0, 32);
+}
+
+function readServerTranslationCache(hash: string): string[] | null {
+  try {
+    const filePath = path.join(AUDIO_CACHE_DIR, `tr_${hash}.json`);
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+      translatedTexts?: string[];
+    };
+    return Array.isArray(parsed?.translatedTexts)
+      ? parsed.translatedTexts
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeServerTranslationCache(
+  hash: string,
+  translatedTexts: string[]
+): void {
+  try {
+    ensureAudioCacheDir();
+    const filePath = path.join(AUDIO_CACHE_DIR, `tr_${hash}.json`);
+    fs.writeFileSync(filePath, JSON.stringify({ translatedTexts }), 'utf8');
+  } catch {
+    // Non-fatal
+  }
+}
+
+function getServerGeminiKey(): string {
+  const key = process.env.GEMINI_API_KEY?.trim() ?? '';
+  if (!key || key === 'MY_GEMINI_API_KEY') return '';
+  return key;
+}
+
+// Module-scope Gemini SDK clients (server-only, never exposed to browser)
+let cachedKey = '';
+let cachedTextAi: GoogleGenAI | null = null;
+let cachedTtsAi: GoogleGenAI | null = null;
+
+function getGeminiClients(): {
+  ai: GoogleGenAI;
+  ttsAi: GoogleGenAI;
+  apiKey: string;
+} {
+  const apiKey = getServerGeminiKey();
+  if (!apiKey) {
+    throw new Error('Server GEMINI_API_KEY is not configured.');
+  }
+  if (apiKey !== cachedKey || !cachedTextAi || !cachedTtsAi) {
+    cachedKey = apiKey;
+    cachedTextAi = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: USER_AGENT_HEADERS },
+    });
+    cachedTtsAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: USER_AGENT_HEADERS },
+    });
+  }
+  return { ai: cachedTextAi, ttsAi: cachedTtsAi, apiKey };
+}
+
+function redactSecret(text: string, secret?: string): string {
+  let out = text.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]');
+  if (secret && secret.length > 6) {
+    out = out.split(secret).join('[REDACTED_KEY]');
+  }
+  return out;
+}
+
+interface TtsPartInput {
+  speakerTag: string;
+  voiceName: string;
+  gender?: 'male' | 'female';
+  style: string;
+  text: string;
+}
+
+function resolvePartGender(part: TtsPartInput): 'male' | 'female' {
+  if (part.gender === 'female' || part.gender === 'male') {
+    return part.gender;
+  }
+  const v = (part.voiceName || '').trim();
+  if (v === 'Kore' || v === 'Zephyr') return 'female';
+  const styleLower = (part.style || '').toLowerCase();
+  if (styleLower.includes('female') || styleLower.includes('woman')) {
+    return 'female';
+  }
+  return 'male';
+}
+
+interface ParsedApiError {
+  status: number;
+  message: string;
+  quotaType?: 'RPM' | 'RPD';
+  retryAfterSeconds?: number;
+}
+
+function extractReadableMessage(safe: string): string {
+  try {
+    const firstBrace = safe.indexOf('{');
+    if (firstBrace >= 0) {
+      const parsed = JSON.parse(safe.slice(firstBrace)) as {
+        error?: { message?: string };
+        message?: string;
+      };
+      if (parsed?.error?.message) return parsed.error.message;
+      if (parsed?.message) return parsed.message;
+    }
+  } catch {
+    // Fallback to raw safe string
+  }
+  return safe;
+}
+
+function parseGeminiError(err: unknown, secret?: string): ParsedApiError {
+  const raw = err instanceof Error ? err.message : String(err);
+  const safe = redactSecret(raw, secret);
+  const readable = extractReadableMessage(safe);
+
+  const isQuota =
+    safe.includes('429') ||
+    safe.includes('RESOURCE_EXHAUSTED') ||
+    safe.toLowerCase().includes('quota');
+
+  if (isQuota) {
+    const isDaily =
+      safe.includes('PerDay') ||
+      safe.includes('per day') ||
+      safe.includes('RequestsPerDay');
+    let retryAfterSeconds = isDaily ? 3600 : 45;
+    const match =
+      safe.match(/"retryDelay"\s*:\s*"(\d+)s"/) ||
+      safe.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
+    if (match) {
+      retryAfterSeconds = Math.max(1, Math.ceil(Number(match[1])));
+    }
+    return {
+      status: 429,
+      message: readable,
+      quotaType: isDaily ? 'RPD' : 'RPM',
+      retryAfterSeconds,
+    };
+  }
+
+  if (safe.includes('503') || safe.includes('UNAVAILABLE')) {
+    return { status: 503, message: readable };
+  }
+  if (safe.includes('API_KEY_INVALID') || safe.includes('400')) {
+    return { status: 400, message: readable };
+  }
+  if (safe.includes('PERMISSION_DENIED') || safe.includes('403')) {
+    return { status: 403, message: readable };
+  }
+  if (safe.includes('NOT_FOUND') || safe.includes('404')) {
+    return { status: 404, message: readable };
+  }
+  return { status: 500, message: readable };
+}
+
+function mapToIsoLang(code: string): string {
+  const clean = (code || 'bn-BD').trim();
+  if (clean.toLowerCase() === 'zh-cn' || clean.toLowerCase() === 'zh-tw') {
+    return clean;
+  }
+  return clean.split(/[-_]/)[0].toLowerCase() || 'bn';
+}
+
+function detectSourceIso(text: string): string {
+  const sample = text.slice(0, 600);
+  if (/[\u0980-\u09FF]/.test(sample)) return 'bn';
+  if (/[\u0900-\u097F]/.test(sample)) return 'hi';
+  if (/[\u0B80-\u0BFF]/.test(sample)) return 'ta';
+  if (/[\u0C00-\u0C7F]/.test(sample)) return 'te';
+  if (/[\u0E00-\u0E7F]/.test(sample)) return 'th';
+  if (/[\u0600-\u06FF]/.test(sample)) {
+    return /[ٹڈڑںےھ]/.test(sample) ? 'ur' : 'ar';
+  }
+  if (/[\uAC00-\uD7AF]/.test(sample)) return 'ko';
+  if (/[\u3040-\u30FF]/.test(sample)) return 'ja';
+  if (/[\u4E00-\u9FAF]/.test(sample)) return 'zh-CN';
+  if (/[\u0400-\u04FF]/.test(sample)) return 'ru';
+  return 'en';
+}
+
+function sanitizeTextForTts(text: string): string {
+  const cleaned = String(text || '')
+    .replace(/\(\s*চলবে\s*\)/g, '')
+    .replace(/\[\s*পরবর্তী\s+পর্বই\s+শেষ\s+পর্ব\s*\]\.?/g, '')
+    .replace(/\*{2,}/g, ', ')
+    .replace(/—+/g, ', ')
+    .replace(/\.{3,}/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || String(text || '').trim();
+}
+
+function splitTextIntoChunks(text: string, maxLen: number): string[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) {
+    return /[\p{L}\p{N}]/u.test(clean) ? [clean] : [];
+  }
+
+  const sentences = clean.split(/(?<=[।.!?؟\n,;:])\s+/);
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const sentence of sentences) {
+    if (!sentence || !/[\p{L}\p{N}]/u.test(sentence)) continue;
+    if (sentence.length > maxLen) {
+      if (current) {
+        chunks.push(current.trim());
+        current = '';
+      }
+      const words = sentence.split(/\s+/);
+      let wordBuf = '';
+      for (const word of words) {
+        if ((wordBuf + ' ' + word).trim().length > maxLen) {
+          if (wordBuf) chunks.push(wordBuf.trim());
+          wordBuf = word;
+        } else {
+          wordBuf = (wordBuf + ' ' + word).trim();
+        }
+      }
+      if (wordBuf) chunks.push(wordBuf.trim());
+      continue;
+    }
+
+    if ((current + ' ' + sentence).trim().length > maxLen) {
+      if (current) chunks.push(current.trim());
+      current = sentence;
+    } else {
+      current = (current + ' ' + sentence).trim();
+    }
+  }
+  if (current && /[\p{L}\p{N}]/u.test(current)) chunks.push(current.trim());
+  return chunks;
+}
+
+// Free Translation Provider 1 & 2: Gemini (gemini-4-hydrogen -> gemini-3.5-flash-lite)
+async function translateWithGeminiModel(
+  ai: GoogleGenAI,
+  model: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite',
+  parts: TtsPartInput[],
+  targetLanguageCode: string,
+  targetLanguageName: string
+): Promise<string[]> {
+  const indexedLines = parts.map((p, index) => ({
+    index,
+    speaker: String(p.speakerTag || 'Narrator').slice(0, 40),
+    text: String(p.text || '').slice(0, 4000),
+  }));
+
+  const prompt = [
+    `Translate the following audio drama lines accurately and naturally into ${targetLanguageName} (${targetLanguageCode}).`,
+    'Preserve character emotion, conversational flow, dramatic pauses, and speaker tone.',
+    'Return every index 1-to-1 without merging, skipping, or adding commentary.',
+    '',
+    JSON.stringify(indexedLines),
+  ].join('\n');
+
+  const response = await ai.models.generateContent({
+    model,
+    contents: prompt,
+    config: {
+      ...(model === 'gemini-4-hydrogen'
+        ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+        : {}),
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            index: { type: Type.INTEGER },
+            translatedText: { type: Type.STRING },
+          },
+          required: ['index', 'translatedText'],
+        },
+      },
+    },
+  });
+
+  const rawJson = (response.text ?? '[]').trim();
+  const parsed = JSON.parse(rawJson) as Array<{
+    index: number;
+    translatedText: string;
+  }>;
+
+  const byIndex = new Map<number, string>();
+  for (const item of parsed) {
+    if (
+      typeof item?.index === 'number' &&
+      typeof item?.translatedText === 'string'
+    ) {
+      byIndex.set(item.index, item.translatedText.trim());
+    }
+  }
+  return parts.map((p, idx) => byIndex.get(idx) || p.text);
+}
+
+// Free Translation Provider 3: Free Translator API (ftapi.pythonanywhere.com)
+async function translateLineWithFtapi(
+  text: string,
+  srcIso: string,
+  dstIso: string
+): Promise<string | null> {
+  const chunks = splitTextIntoChunks(text, 420);
+  const translatedChunks: string[] = [];
+  for (const chunk of chunks) {
+    const url = `https://ftapi.pythonanywhere.com/translate?sl=${encodeURIComponent(srcIso)}&dl=${encodeURIComponent(dstIso)}&text=${encodeURIComponent(chunk)}`;
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 7000);
+    try {
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as { 'destination-text'?: string };
+      if (!json?.['destination-text']) return null;
+      translatedChunks.push(json['destination-text'].trim());
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+  return translatedChunks.join(' ').trim() || null;
+}
+
+// Free Translation Provider 4: MyMemory Free Translation API (api.mymemory.translated.net)
+async function translateLineWithMyMemory(
+  text: string,
+  srcIso: string,
+  dstIso: string
+): Promise<string | null> {
+  const chunks = splitTextIntoChunks(text, 420);
+  const translatedChunks: string[] = [];
+  for (const chunk of chunks) {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=${encodeURIComponent(`${srcIso}|${dstIso}`)}`;
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 7000);
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        responseStatus?: number;
+        responseData?: { translatedText?: string };
+      };
+      if (json?.responseStatus === 429 || !json?.responseData?.translatedText) {
+        return null;
+      }
+      translatedChunks.push(json.responseData.translatedText.trim());
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+  return translatedChunks.join(' ').trim() || null;
+}
+
+let cachedSilenceGapMp3: Buffer | null | undefined = undefined;
+
+function getSilenceGapMp3(): Buffer | null {
+  if (cachedSilenceGapMp3 !== undefined) return cachedSilenceGapMp3;
+  try {
+    const ff = spawnSync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'anullsrc=r=24000:cl=mono',
+        '-t',
+        '0.16',
+        '-ar',
+        '24000',
+        '-ac',
+        '1',
+        '-b:a',
+        '64k',
+        '-f',
+        'mp3',
+        'pipe:1',
+      ],
+      { maxBuffer: 1024 * 1024 }
+    );
+    cachedSilenceGapMp3 =
+      ff.status === 0 && ff.stdout && ff.stdout.length > 0 ? ff.stdout : null;
+  } catch {
+    cachedSilenceGapMp3 = null;
+  }
+  return cachedSilenceGapMp3;
+}
+
+function shapeMp3BySpeakerGender(
+  rawMp3: Buffer,
+  gender: 'male' | 'female',
+  voiceName: string
+): Buffer {
+  if (rawMp3.length === 0) return rawMp3;
+  let filter: string;
+  if (gender === 'male') {
+    if (voiceName === 'Charon') {
+      // Mature/deep male (তুহিন, আজহার ভাই, হোটেলবয়)
+      filter =
+        'rubberband=pitch=0.71:tempo=0.96:transients=smooth:detector=compound,bass=g=3.8:f=140,apad=pad_dur=0.06,aresample=24000';
+    } else if (voiceName === 'Fenrir') {
+      // Warm friend male (তপু, আবীর, বরগুনার ছেলে) — clearly distinct from Emu (Puck)
+      filter =
+        'rubberband=pitch=0.77:transients=smooth:detector=compound,bass=g=3.2:f=150,treble=g=-1.2:f=3400,apad=pad_dur=0.06,aresample=24000';
+    } else {
+      // Lead young male (ইমু / Puck)
+      filter =
+        'rubberband=pitch=0.84:transients=smooth:detector=compound,bass=g=2.0:f=180,apad=pad_dur=0.06,aresample=24000';
+    }
+  } else {
+    filter =
+      voiceName === 'Zephyr'
+        ? 'rubberband=pitch=1.09:transients=smooth,treble=g=1.8:f=3200,apad=pad_dur=0.06,aresample=24000'
+        : 'rubberband=pitch=1.03:transients=smooth,treble=g=1.2:f=3000,apad=pad_dur=0.06,aresample=24000';
+  }
+
+  try {
+    const ff = spawnSync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'mp3',
+        '-i',
+        'pipe:0',
+        '-af',
+        filter,
+        '-ar',
+        '24000',
+        '-ac',
+        '1',
+        '-b:a',
+        '64k',
+        '-f',
+        'mp3',
+        'pipe:1',
+      ],
+      { input: rawMp3, maxBuffer: 12 * 1024 * 1024 }
+    );
+    if (ff.status === 0 && ff.stdout && ff.stdout.length > 0) {
+      return ff.stdout;
+    }
+  } catch {
+    // Fallback to raw MP3 if ffmpeg is unavailable
+  }
+  return rawMp3;
+}
+
+// Free Multi-Language TTS Fallback: Google Free Translate TTS + per-speaker Male/Female Voice Shaping (MP3, 21 languages, no key)
+async function synthesizeWithGoogleFreeTts(
+  parts: TtsPartInput[],
+  targetLanguageCode: string
+): Promise<{ audioBase64: string; modelUsed: string; mimeType: string }> {
+  const combinedText = parts.map((p) => p.text).join(' ');
+  const langIso =
+    !targetLanguageCode || targetLanguageCode === 'auto'
+      ? detectSourceIso(combinedText)
+      : mapToIsoLang(targetLanguageCode);
+
+  // Merge consecutive parts with the exact same speakerTag & voiceName to minimize requests
+  const speakerTurns: TtsPartInput[] = [];
+  for (const p of parts) {
+    const cleanText = sanitizeTextForTts(p.text || '');
+    if (!cleanText) continue;
+    const prev = speakerTurns[speakerTurns.length - 1];
+    if (
+      prev &&
+      prev.speakerTag === p.speakerTag &&
+      prev.voiceName === p.voiceName
+    ) {
+      prev.text = `${prev.text} ${cleanText}`;
+    } else {
+      speakerTurns.push({ ...p, text: cleanText });
+    }
+  }
+
+  if (speakerTurns.length === 0) {
+    throw new Error('No text to synthesize.');
+  }
+
+  const finalMp3Parts: Buffer[] = [];
+  const silenceGap = getSilenceGapMp3();
+
+  for (let tIdx = 0; tIdx < speakerTurns.length; tIdx++) {
+    const turn = speakerTurns[tIdx];
+    const chunks = splitTextIntoChunks(turn.text, 175);
+    const turnRawMp3s: Buffer[] = [];
+
+    for (const chunk of chunks) {
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(langIso)}&q=${encodeURIComponent(chunk)}`;
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 9000);
+      try {
+        const res = await fetch(url, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            Referer: 'https://translate.google.com/',
+          },
+        });
+        if (!res.ok) {
+          throw new Error(`Free Multi-Language TTS returned ${res.status}`);
+        }
+        const arr = await res.arrayBuffer();
+        if (arr.byteLength > 0) {
+          turnRawMp3s.push(Buffer.from(arr));
+        }
+      } finally {
+        clearTimeout(tid);
+      }
+    }
+
+    if (turnRawMp3s.length > 0) {
+      const turnRaw = Buffer.concat(turnRawMp3s);
+      const gender = resolvePartGender(turn);
+      const shaped = shapeMp3BySpeakerGender(turnRaw, gender, turn.voiceName);
+      if (tIdx > 0 && silenceGap) {
+        finalMp3Parts.push(silenceGap);
+      }
+      finalMp3Parts.push(shaped);
+    }
+  }
+
+  if (finalMp3Parts.length === 0) {
+    throw new Error('Free Multi-Language TTS returned empty audio.');
+  }
+
+  return {
+    audioBase64: Buffer.concat(finalMp3Parts).toString('base64'),
+    modelUsed: 'google-free-gendered-tts',
+    mimeType: 'audio/mpeg',
+  };
+}
+
+function mergeWavBase64Server(base64List: string[]): string {
+  if (base64List.length === 1) return base64List[0];
+  const parsed = base64List.map((b64) => {
+    const buf = Buffer.from(b64, 'base64');
+    if (
+      buf.length >= 44 &&
+      buf.toString('ascii', 0, 4) === 'RIFF' &&
+      buf.toString('ascii', 8, 12) === 'WAVE'
+    ) {
+      let offset = 12;
+      let pcm = buf.subarray(44);
+      let audioFormat = 1;
+      let numChannels = 1;
+      let sampleRate = 24000;
+      let bitsPerSample = 16;
+      while (offset + 8 <= buf.length) {
+        const id = buf.toString('ascii', offset, offset + 4);
+        const sz = buf.readUInt32LE(offset + 4);
+        const start = offset + 8;
+        const end = Math.min(buf.length, start + sz);
+        if (id === 'fmt ' && sz >= 16 && start + 16 <= buf.length) {
+          audioFormat = buf.readUInt16LE(start);
+          numChannels = buf.readUInt16LE(start + 2);
+          sampleRate = buf.readUInt32LE(start + 4);
+          bitsPerSample = buf.readUInt16LE(start + 14);
+        } else if (id === 'data') {
+          pcm = buf.subarray(start, end);
+        }
+        offset = start + sz + (sz % 2);
+      }
+      return { audioFormat, numChannels, sampleRate, bitsPerSample, pcm };
+    }
+    return {
+      audioFormat: 1,
+      numChannels: 1,
+      sampleRate: 24000,
+      bitsPerSample: 16,
+      pcm: buf,
+    };
+  });
+
+  const fmt = parsed[0];
+  const totalPcm = parsed.reduce((sum, p) => sum + p.pcm.length, 0);
+  const out = Buffer.alloc(44 + totalPcm);
+  const blockAlign = (fmt.numChannels * fmt.bitsPerSample) / 8;
+  const byteRate = fmt.sampleRate * blockAlign;
+
+  out.write('RIFF', 0, 'ascii');
+  out.writeUInt32LE(36 + totalPcm, 4);
+  out.write('WAVE', 8, 'ascii');
+  out.write('fmt ', 12, 'ascii');
+  out.writeUInt32LE(16, 16);
+  out.writeUInt16LE(fmt.audioFormat, 20);
+  out.writeUInt16LE(fmt.numChannels, 22);
+  out.writeUInt32LE(fmt.sampleRate, 24);
+  out.writeUInt32LE(byteRate, 28);
+  out.writeUInt16LE(blockAlign, 32);
+  out.writeUInt16LE(fmt.bitsPerSample, 34);
+  out.write('data', 36, 'ascii');
+  out.writeUInt32LE(totalPcm, 40);
+
+  let pos = 44;
+  for (const item of parsed) {
+    item.pcm.copy(out, pos);
+    pos += item.pcm.length;
+  }
+  return out.toString('base64');
+}
+
+async function synthesizeWithGeminiModel(params: {
+  ttsAi: GoogleGenAI;
+  model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts';
+  parts: TtsPartInput[];
+  uniqueSpeakers: Array<{ speakerTag: string; voiceName: string }>;
+  langPrefix: string;
+}): Promise<string> {
+  const { ttsAi, model, parts, uniqueSpeakers, langPrefix } = params;
+  const canMulti =
+    model === 'gemini-3.8-flash-tts' && uniqueSpeakers.length === 2;
+
+  const formatStyle = (p: TtsPartInput) => {
+    const g = resolvePartGender(p);
+    const genderCue =
+      g === 'female' ? 'Female character voice. ' : 'Male character voice. ';
+    return `${langPrefix}${genderCue}${p.style}`;
+  };
+
+  const sanitizedParts = parts.map((p) => ({
+    ...p,
+    text: sanitizeTextForTts(p.text),
+  }));
+
+  if (canMulti) {
+    const response = await ttsAi.models.generateContent({
+      model,
+      contents: [
+        {
+          role: 'user',
+          parts: sanitizedParts.map((p) => ({
+            text: `${p.speakerTag}: ${p.text}`,
+            speechMetadata: {
+              speaker: p.speakerTag,
+              style: formatStyle(p),
+            },
+          })),
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          multiSpeakerVoiceConfig: {
+            speakerVoiceConfigs: uniqueSpeakers.map((sp) => ({
+              speaker: sp.speakerTag,
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: sp.voiceName },
+              },
+            })),
+          },
+        },
+      },
+    });
+
+    const audioBase64 =
+      response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!audioBase64) {
+      throw new Error(`No audio data returned from ${model}`);
+    }
+    return audioBase64;
+  }
+
+  // Single-speaker TTS (or lite model fallback): group consecutive turns by same voiceName so Male & Female never collapse
+  const groups: TtsPartInput[] = [];
+  for (const p of sanitizedParts) {
+    const prev = groups[groups.length - 1];
+    if (prev && prev.voiceName === p.voiceName) {
+      prev.text = `${prev.text} ${p.text}`;
+    } else {
+      groups.push({ ...p });
+    }
+  }
+
+  const wavChunks: string[] = [];
+  for (const grp of groups) {
+    const response = await ttsAi.models.generateContent({
+      model,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: grp.text,
+              speechMetadata: {
+                style: formatStyle(grp),
+              },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: grp.voiceName,
+            },
+          },
+        },
+      },
+    });
+    const chunkBase64 =
+      response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!chunkBase64) {
+      throw new Error(`No audio data returned from ${model}`);
+    }
+    wavChunks.push(chunkBase64);
+  }
+
+  return mergeWavBase64Server(wavChunks);
+}
+
+const geminiModelCooldownUntil = new Map<string, number>();
+
+async function createApp() {
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/tts-status', (_req: Request, res: Response) => {
+    const geminiAvailable = Boolean(getServerGeminiKey());
+    res.json({
+      serverGeminiAvailable: geminiAvailable,
+      multiLanguageSupported: true,
+      freeApis: {
+        tts: [
+          ...(geminiAvailable
+            ? [
+                {
+                  id: 'gemini-3.8-flash-tts',
+                  name: 'Gemini 3.8 Flash TTS (Multi-Speaker)',
+                  tier: 'free',
+                },
+                {
+                  id: 'gemini-3.8-flash-lite-tts',
+                  name: 'Gemini 3.8 Flash Lite TTS',
+                  tier: 'free',
+                },
+              ]
+            : []),
+          {
+            id: 'google-free-tts',
+            name: 'Google Multi-Language Free TTS (MP3)',
+            tier: 'free-unlimited',
+          },
+          {
+            id: 'device-tts',
+            name: 'Device / Browser Native TTS',
+            tier: 'free-offline',
+          },
+        ],
+        translation: [
+          ...(geminiAvailable
+            ? [
+                { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', tier: 'free' },
+                { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite', tier: 'free' },
+              ]
+            : []),
+          { id: 'ftapi-translate', name: 'Free Translate API (FTAPI)', tier: 'free-no-key' },
+          { id: 'mymemory-translate', name: 'MyMemory Free Translation', tier: 'free-no-key' },
+        ],
+      },
+      models: {
+        multiSpeaker: 'gemini-3.8-flash-tts',
+        singleSpeaker: 'gemini-3.8-flash-lite-tts',
+        translator: 'gemini-4-hydrogen',
+        translatorFallback: 'gemini-3.5-flash-lite',
+        freeTtsFallback: 'google-free-tts',
+      },
+    });
+  });
+
+  app.post('/api/translate-scene', async (req: Request, res: Response) => {
+    let secretForRedaction = '';
+    try {
+      const body = req.body as {
+        parts?: TtsPartInput[];
+        targetLanguageCode?: string;
+        targetLanguageName?: string;
+      };
+
+      const parts = Array.isArray(body?.parts) ? body.parts : [];
+      const targetLanguageCode =
+        typeof body?.targetLanguageCode === 'string'
+          ? body.targetLanguageCode.trim()
+          : '';
+      const targetLanguageName =
+        typeof body?.targetLanguageName === 'string'
+          ? body.targetLanguageName.trim()
+          : targetLanguageCode;
+
+      if (parts.length === 0 || !targetLanguageCode) {
+        res.status(400).json({ error: 'Missing parts or targetLanguageCode.' });
+        return;
+      }
+
+      const dstIso = mapToIsoLang(targetLanguageCode);
+      const srcIso = detectSourceIso(parts.map((p) => p.text).join(' '));
+      if (srcIso === dstIso) {
+        res.json({
+          translatedTexts: parts.map((p) => p.text),
+          targetLanguageCode,
+          providerUsed: 'native-unchanged',
+        });
+        return;
+      }
+
+      const trHash = buildTranslationHash(parts, dstIso);
+      const cachedTr = readServerTranslationCache(trHash);
+      if (cachedTr && cachedTr.length === parts.length) {
+        res.json({
+          translatedTexts: cachedTr,
+          targetLanguageCode,
+          providerUsed: 'server-cache',
+          fromServerCache: true,
+        });
+        return;
+      }
+
+      // 1 & 2: Try Gemini 4 Hydrogen, then Gemini 3.5 Flash Lite
+      if (getServerGeminiKey()) {
+        const { ai, apiKey } = getGeminiClients();
+        secretForRedaction = apiKey;
+
+        for (const model of [
+          'gemini-4-hydrogen',
+          'gemini-3.5-flash-lite',
+        ] as const) {
+          try {
+            const translatedTexts = await translateWithGeminiModel(
+              ai,
+              model,
+              parts,
+              targetLanguageCode,
+              targetLanguageName
+            );
+            writeServerTranslationCache(trHash, translatedTexts);
+            res.json({
+              translatedTexts,
+              targetLanguageCode,
+              providerUsed: model,
+            });
+            return;
+          } catch {
+            // Try next free translation API
+          }
+        }
+      }
+
+      // 3: Try FTAPI Free Translation (no key, 20+ languages)
+      try {
+        const ftResults: string[] = [];
+        let ftOk = true;
+        for (const part of parts) {
+          const out = await translateLineWithFtapi(part.text, srcIso, dstIso);
+          if (!out) {
+            ftOk = false;
+            break;
+          }
+          ftResults.push(out);
+        }
+        if (ftOk && ftResults.length === parts.length) {
+          res.json({
+            translatedTexts: ftResults,
+            targetLanguageCode,
+            providerUsed: 'ftapi-translate',
+          });
+          return;
+        }
+      } catch {
+        // Continue to MyMemory
+      }
+
+      // 4: Try MyMemory Free Translation API (no key)
+      try {
+        const mmResults: string[] = [];
+        let mmOk = true;
+        for (const part of parts) {
+          const out = await translateLineWithMyMemory(part.text, srcIso, dstIso);
+          if (!out) {
+            mmOk = false;
+            break;
+          }
+          mmResults.push(out);
+        }
+        if (mmOk && mmResults.length === parts.length) {
+          res.json({
+            translatedTexts: mmResults,
+            targetLanguageCode,
+            providerUsed: 'mymemory-translate',
+          });
+          return;
+        }
+      } catch {
+        // All translators failed
+      }
+
+      res.status(503).json({
+        error: 'Translation providers are temporarily busy. Please try again.',
+      });
+    } catch (err) {
+      const parsedErr = parseGeminiError(err, secretForRedaction);
+      res.status(parsedErr.status).json({
+        error: parsedErr.message,
+        quotaType: parsedErr.quotaType,
+        retryAfterSeconds: parsedErr.retryAfterSeconds,
+      });
+    }
+  });
+
+  app.post('/api/tts-scene', async (req: Request, res: Response) => {
+    let secretForRedaction = '';
+    try {
+      const body = req.body as {
+        parts?: TtsPartInput[];
+        useLiteForSingle?: boolean;
+        targetLanguageCode?: string;
+        targetLanguageLabel?: string;
+        preferredTtsProvider?: 'auto' | 'gemini' | 'google_free';
+      };
+
+      const parts = Array.isArray(body?.parts) ? body.parts : [];
+      if (parts.length === 0) {
+        res.status(400).json({ error: 'Scene parts cannot be empty.' });
+        return;
+      }
+
+      const preferredProvider = body?.preferredTtsProvider ?? 'auto';
+      const targetLangCode = body?.targetLanguageCode?.trim() || 'auto';
+      const contentHash = buildSceneContentHash(parts, targetLangCode);
+
+      // 0. Check permanent server-side Gemini 3.8 disk cache first (ZERO repeat credits!)
+      if (preferredProvider !== 'google_free') {
+        const cachedGemini = readServerAudioCache('gemini', contentHash);
+        if (cachedGemini) {
+          res.json({
+            audioBase64: cachedGemini.audioBase64,
+            modelUsed: cachedGemini.modelUsed,
+            mimeType: cachedGemini.mimeType,
+            providerUsed: cachedGemini.providerUsed,
+            fromServerCache: true,
+          });
+          return;
+        }
+      }
+
+      // Direct Google Free Multi-Language TTS mode when selected
+      if (preferredProvider === 'google_free') {
+        const cachedFree = readServerAudioCache('free', contentHash);
+        if (cachedFree) {
+          res.json({
+            audioBase64: cachedFree.audioBase64,
+            modelUsed: cachedFree.modelUsed,
+            mimeType: cachedFree.mimeType,
+            providerUsed: cachedFree.providerUsed,
+            fromServerCache: true,
+          });
+          return;
+        }
+        const freeRes = await synthesizeWithGoogleFreeTts(parts, targetLangCode);
+        writeServerAudioCache('free', contentHash, {
+          audioBase64: freeRes.audioBase64,
+          modelUsed: freeRes.modelUsed,
+          mimeType: freeRes.mimeType,
+          providerUsed: 'google-free-tts',
+          createdAt: new Date().toISOString(),
+        });
+        res.json({
+          ...freeRes,
+          providerUsed: 'google-free-tts',
+          fromServerCache: false,
+        });
+        return;
+      }
+
+      const speakerVoiceMap = new Map<string, string>();
+      for (const part of parts) {
+        const tag = String(part.speakerTag || 'Narrator').trim();
+        const voice = String(part.voiceName || 'Puck').trim();
+        if (!speakerVoiceMap.has(tag)) {
+          speakerVoiceMap.set(tag, voice);
+        }
+      }
+
+      const uniqueSpeakers = Array.from(speakerVoiceMap.entries()).map(
+        ([speakerTag, voiceName]) => ({ speakerTag, voiceName })
+      );
+
+      if (uniqueSpeakers.length === 0 || uniqueSpeakers.length > 2) {
+        res.status(400).json({
+          error: 'Each scene block supports 1 or 2 speakers.',
+        });
+        return;
+      }
+
+      const langPrefix =
+        typeof body?.targetLanguageLabel === 'string' &&
+        body.targetLanguageLabel.trim()
+          ? `Speak naturally in ${body.targetLanguageLabel.trim()}. `
+          : '';
+
+      const primaryGeminiModel =
+        uniqueSpeakers.length === 2
+          ? 'gemini-3.8-flash-tts'
+          : body?.useLiteForSingle
+            ? 'gemini-3.8-flash-lite-tts'
+            : 'gemini-3.8-flash-tts';
+
+      const secondaryGeminiModel =
+        primaryGeminiModel === 'gemini-3.8-flash-tts'
+          ? 'gemini-3.8-flash-lite-tts'
+          : 'gemini-3.8-flash-tts';
+
+      let lastGeminiErr: unknown = null;
+
+      if (getServerGeminiKey()) {
+        const { ttsAi, apiKey } = getGeminiClients();
+        secretForRedaction = apiKey;
+
+        // Avoid exploding RPM/RPD quota with 10-22 sequential single-speaker calls on lite-tts when flash-tts hits quota
+        const candidateModels =
+          preferredProvider === 'auto' && parts.length > 4
+            ? ([primaryGeminiModel] as const)
+            : ([primaryGeminiModel, secondaryGeminiModel] as const);
+
+        for (const model of candidateModels) {
+          const cooldownUntil = geminiModelCooldownUntil.get(model) ?? 0;
+          if (preferredProvider === 'auto' && Date.now() < cooldownUntil) {
+            continue;
+          }
+          try {
+            const audioBase64 = await synthesizeWithGeminiModel({
+              ttsAi,
+              model,
+              parts,
+              uniqueSpeakers,
+              langPrefix,
+            });
+            geminiModelCooldownUntil.delete(model);
+            writeServerAudioCache('gemini', contentHash, {
+              audioBase64,
+              modelUsed: model,
+              mimeType: 'audio/wav',
+              providerUsed: model,
+              createdAt: new Date().toISOString(),
+            });
+            res.json({
+              audioBase64,
+              modelUsed: model,
+              mimeType: 'audio/wav',
+              providerUsed: model,
+              fromServerCache: false,
+            });
+            return;
+          } catch (err) {
+            lastGeminiErr = err;
+            const parsed = parseGeminiError(err, secretForRedaction);
+            if (parsed.status === 429) {
+              const cooldownMs =
+                parsed.quotaType === 'RPD'
+                  ? 15 * 60_000
+                  : Math.min(90_000, Math.max(30_000, (parsed.retryAfterSeconds ?? 45) * 1000));
+              geminiModelCooldownUntil.set(model, Date.now() + cooldownMs);
+              // In auto mode, immediately cascade to unlimited Google Free Multi-Language TTS rather than stalling on secondary Gemini model
+              if (preferredProvider === 'auto') {
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      // If strictly Gemini-only mode was requested, surface the Gemini error cleanly
+      if (preferredProvider === 'gemini') {
+        const parsedErr = parseGeminiError(
+          lastGeminiErr ?? new Error('Server GEMINI_API_KEY is not configured.'),
+          secretForRedaction
+        );
+        res.status(parsedErr.status).json({
+          error: parsedErr.message,
+          quotaType: parsedErr.quotaType,
+          retryAfterSeconds: parsedErr.retryAfterSeconds,
+        });
+        return;
+      }
+
+      // Automatic Free Multi-Language Google TTS cascade when Gemini quota/503 is hit
+      try {
+        const cachedFree = readServerAudioCache('free', contentHash);
+        if (cachedFree) {
+          res.json({
+            audioBase64: cachedFree.audioBase64,
+            modelUsed: cachedFree.modelUsed,
+            mimeType: cachedFree.mimeType,
+            providerUsed: cachedFree.providerUsed,
+            fromServerCache: true,
+          });
+          return;
+        }
+        const freeRes = await synthesizeWithGoogleFreeTts(parts, targetLangCode);
+        writeServerAudioCache('free', contentHash, {
+          audioBase64: freeRes.audioBase64,
+          modelUsed: freeRes.modelUsed,
+          mimeType: freeRes.mimeType,
+          providerUsed: 'google-free-tts',
+          createdAt: new Date().toISOString(),
+        });
+        res.json({
+          ...freeRes,
+          providerUsed: 'google-free-tts',
+          fromServerCache: false,
+        });
+        return;
+      } catch {
+        if (lastGeminiErr) {
+          const parsedErr = parseGeminiError(lastGeminiErr, secretForRedaction);
+          res.status(parsedErr.status).json({
+            error: parsedErr.message,
+            quotaType: parsedErr.quotaType,
+            retryAfterSeconds: parsedErr.retryAfterSeconds,
+          });
+          return;
+        }
+        res.status(503).json({
+          error: 'No free TTS provider responded right now.',
+        });
+      }
+    } catch (err) {
+      const parsedErr = parseGeminiError(err, secretForRedaction);
+      res.status(parsedErr.status).json({
+        error: parsedErr.message,
+        quotaType: parsedErr.quotaType,
+        retryAfterSeconds: parsedErr.retryAfterSeconds,
+      });
+    }
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.use((_req: Request, res: Response) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build output not found.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+createApp().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

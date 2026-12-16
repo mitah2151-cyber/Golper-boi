@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Warm editorial frame -->
+    <path
+        android:fillColor="#1C1917"
+        android:pathData="M26,26 L82,26 L82,82 L26,82 Z" />
+
+    <!-- Terracotta audio equalizer bars -->
+    <path
+        android:fillColor="#D95D39"
+        android:pathData="M34,48 L39,48 L39,66 L34,66 Z" />
+    <path
+        android:fillColor="#F4F1EA"
+        android:pathData="M43,39 L48,39 L48,69 L43,69 Z" />
+    <path
+        android:fillColor="#D95D39"
+        android:pathData="M52,33 L57,33 L57,75 L52,75 Z" />
+    <path
+        android:fillColor="#F4F1EA"
+        android:pathData="M61,42 L66,42 L66,68 L61,68 Z" />
+    <path
+        android:fillColor="#D95D39"
+        android:pathData="M70,50 L75,50 L75,64 L70,64 Z" />
+</vector>

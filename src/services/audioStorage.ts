@@ -1,0 +1,608 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+import {
+  type AudioCacheRecord,
+  clearAudioCacheRecords,
+  clearWebAudioBlobs,
+  deleteAudioCacheRecordsByStory,
+  deleteAudioCacheRecordsByTrack,
+  deleteWebAudioBlob,
+  getAudioCacheRecord,
+  listAudioCacheRecords,
+  loadWebAudioBlob,
+  saveWebAudioBlob,
+  upsertAudioCacheRecord,
+} from './localDatabase';
+
+function sanitizeSegment(input: string): string {
+  const clean = input.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return clean.slice(0, 48) || 'item';
+}
+
+export function buildSceneAudioFilePath(
+  storyId: string,
+  trackId: string,
+  blockIndex: number,
+  mode: 'exp' | 'lite',
+  sceneKey?: string,
+  mimeType: string = 'audio/wav'
+): string {
+  const s = sanitizeSegment(storyId);
+  const t = sanitizeSegment(trackId);
+  const sceneNum = (blockIndex + 1).toString().padStart(2, '0');
+  const ext = mimeType.includes('mpeg') || mimeType.includes('mp3') ? 'mp3' : 'wav';
+  const parts = sceneKey ? sceneKey.split('::') : [];
+  const langSegment = parts.length >= 3 ? `_${sanitizeSegment(parts[2])}` : '';
+  return `audio/${s}/${t}/scene_${sceneNum}_${mode}${langSegment}.${ext}`;
+}
+
+function estimateBase64ByteLength(base64: string): number {
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+function base64AudioToObjectUrl(base64: string, filePath: string): string {
+  const bytes = base64ToUint8Array(base64);
+  const mime = filePath.toLowerCase().endsWith('.mp3')
+    ? 'audio/mpeg'
+    : 'audio/wav';
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
+  return URL.createObjectURL(blob);
+}
+
+interface ParsedWavChunks {
+  audioFormat: number;
+  numChannels: number;
+  sampleRate: number;
+  bitsPerSample: number;
+  pcmData: Uint8Array;
+}
+
+function parseWavChunks(bytes: Uint8Array): ParsedWavChunks {
+  // Default canonical Gemini TTS format: 24kHz, 16-bit, mono PCM
+  let audioFormat = 1;
+  let numChannels = 1;
+  let sampleRate = 24000;
+  let bitsPerSample = 16;
+
+  if (
+    bytes.length < 44 ||
+    String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== 'RIFF' ||
+    String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) !== 'WAVE'
+  ) {
+    return {
+      audioFormat,
+      numChannels,
+      sampleRate,
+      bitsPerSample,
+      pcmData: bytes,
+    };
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 12;
+  let pcmData: Uint8Array = bytes.subarray(44);
+
+  while (offset + 8 <= bytes.length) {
+    const id = String.fromCharCode(
+      bytes[offset],
+      bytes[offset + 1],
+      bytes[offset + 2],
+      bytes[offset + 3]
+    );
+    const chunkSize = view.getUint32(offset + 4, true);
+    const dataStart = offset + 8;
+    const dataEnd = Math.min(bytes.length, dataStart + chunkSize);
+
+    if (id === 'fmt ' && chunkSize >= 16 && dataStart + 16 <= bytes.length) {
+      audioFormat = view.getUint16(dataStart, true);
+      numChannels = view.getUint16(dataStart + 2, true);
+      sampleRate = view.getUint32(dataStart + 4, true);
+      bitsPerSample = view.getUint16(dataStart + 14, true);
+    } else if (id === 'data') {
+      pcmData = bytes.subarray(dataStart, dataEnd);
+    }
+
+    offset = dataStart + chunkSize + (chunkSize % 2);
+  }
+
+  return { audioFormat, numChannels, sampleRate, bitsPerSample, pcmData };
+}
+
+export function mergeWavBase64Chunks(base64List: string[]): Uint8Array {
+  if (base64List.length === 0) {
+    throw new Error('একত্রিত করার জন্য কোনো অডিও পাওয়া যায়নি।');
+  }
+  if (base64List.length === 1) {
+    return base64ToUint8Array(base64List[0]);
+  }
+
+  const parsedList = base64List.map((b64) => parseWavChunks(base64ToUint8Array(b64)));
+  const fmt = parsedList[0];
+  const totalPcmLen = parsedList.reduce((sum, p) => sum + p.pcmData.length, 0);
+
+  const out = new Uint8Array(44 + totalPcmLen);
+  const view = new DataView(out.buffer);
+  const writeAscii = (pos: number, text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      out[pos + i] = text.charCodeAt(i);
+    }
+  };
+
+  const blockAlign = (fmt.numChannels * fmt.bitsPerSample) / 8;
+  const byteRate = fmt.sampleRate * blockAlign;
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + totalPcmLen, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, fmt.audioFormat, true);
+  view.setUint16(22, fmt.numChannels, true);
+  view.setUint32(24, fmt.sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, fmt.bitsPerSample, true);
+  writeAscii(36, 'data');
+  view.setUint32(40, totalPcmLen, true);
+
+  let writeOffset = 44;
+  for (const part of parsedList) {
+    out.set(part.pcmData, writeOffset);
+    writeOffset += part.pcmData.length;
+  }
+
+  return out;
+}
+
+export async function exportMergedTrackWavFile(params: {
+  storyId: string;
+  trackId: string;
+  filename: string;
+  shareTitle: string;
+}): Promise<string> {
+  const records = (await listAudioCacheRecords(params.storyId))
+    .filter((r) => r.trackId === params.trackId)
+    .sort((a, b) => a.blockIndex - b.blockIndex);
+
+  if (records.length === 0) {
+    throw new Error('এই পর্বের কোনো অডিও এখনো ডিভাইসে ডাউনলোড করা হয়নি।');
+  }
+
+  // Deduplicate by blockIndex (prefer 'exp' if both exist)
+  const byBlock = new Map<number, AudioCacheRecord>();
+  for (const rec of records) {
+    const existing = byBlock.get(rec.blockIndex);
+    if (!existing || rec.sceneKey.endsWith('::exp')) {
+      byBlock.set(rec.blockIndex, rec);
+    }
+  }
+
+  const orderedAll = Array.from(byBlock.values()).sort(
+    (a, b) => a.blockIndex - b.blockIndex
+  );
+  const mp3Records = orderedAll.filter((r) =>
+    r.filePath.toLowerCase().endsWith('.mp3')
+  );
+  const wavRecords = orderedAll.filter(
+    (r) => !r.filePath.toLowerCase().endsWith('.mp3')
+  );
+  const isAllMp3 = mp3Records.length === orderedAll.length;
+  const isMixed = mp3Records.length > 0 && wavRecords.length > 0;
+
+  const base64Chunks: string[] = [];
+  for (const rec of orderedAll) {
+    const b64 = await readSceneAudioBase64ForBackup(rec.filePath);
+    if (b64) base64Chunks.push(b64);
+  }
+
+  if (base64Chunks.length === 0) {
+    throw new Error('অডিও ফাইলগুলো খুঁজে পাওয়া যায়নি।');
+  }
+
+  const hasMp3 = isAllMp3;
+  let mergedBytes: Uint8Array;
+  let outFilename = params.filename;
+  let outMime = 'audio/wav';
+
+  if (isAllMp3) {
+    const mp3Arrays = base64Chunks.map((b) => base64ToUint8Array(b));
+    const totalLen = mp3Arrays.reduce((sum, arr) => sum + arr.length, 0);
+    mergedBytes = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const arr of mp3Arrays) {
+      mergedBytes.set(arr, offset);
+      offset += arr.length;
+    }
+    outFilename = outFilename.replace(/\.wav$/i, '.mp3');
+    outMime = 'audio/mpeg';
+  } else if (!isMixed) {
+    mergedBytes = mergeWavBase64Chunks(base64Chunks);
+  } else {
+    // Mixed WAV (Gemini) + MP3 (Google Free) blocks: decode each via AudioContext and merge into a single 24kHz WAV
+    const targetRate = 24000;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    const ctx = new AudioCtx({ sampleRate: targetRate });
+    try {
+      const pcmBuffers: Float32Array[] = [];
+      let totalSamples = 0;
+      for (const b64 of base64Chunks) {
+        const rawBytes = base64ToUint8Array(b64);
+        const ab = rawBytes.buffer.slice(
+          rawBytes.byteOffset,
+          rawBytes.byteOffset + rawBytes.byteLength
+        ) as ArrayBuffer;
+        const decoded = await ctx.decodeAudioData(ab);
+        let channelData = decoded.getChannelData(0);
+        if (decoded.sampleRate !== targetRate) {
+          const offline = new OfflineAudioContext(
+            1,
+            Math.max(1, Math.ceil(decoded.duration * targetRate)),
+            targetRate
+          );
+          const src = offline.createBufferSource();
+          src.buffer = decoded;
+          src.connect(offline.destination);
+          src.start(0);
+          const resampled = await offline.startRendering();
+          channelData = resampled.getChannelData(0);
+        }
+        pcmBuffers.push(channelData);
+        totalSamples += channelData.length;
+      }
+
+      const dataSize = totalSamples * 2;
+      const out = new Uint8Array(44 + dataSize);
+      const view = new DataView(out.buffer);
+      const writeAscii = (pos: number, text: string) => {
+        for (let i = 0; i < text.length; i++) out[pos + i] = text.charCodeAt(i);
+      };
+      writeAscii(0, 'RIFF');
+      view.setUint32(4, 36 + dataSize, true);
+      writeAscii(8, 'WAVE');
+      writeAscii(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, targetRate, true);
+      view.setUint32(28, targetRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeAscii(36, 'data');
+      view.setUint32(40, dataSize, true);
+
+      let bytePos = 44;
+      for (const buf of pcmBuffers) {
+        for (let i = 0; i < buf.length; i++) {
+          const s = Math.max(-1, Math.min(1, buf[i]));
+          view.setInt16(bytePos, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+          bytePos += 2;
+        }
+      }
+      mergedBytes = out;
+    } finally {
+      await ctx.close().catch(() => undefined);
+    }
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    const base64Merged = uint8ArrayToBase64(mergedBytes);
+    const saved = await Filesystem.writeFile({
+      path: outFilename,
+      data: base64Merged,
+      directory: Directory.Cache,
+      recursive: true,
+    });
+    try {
+      await Share.share({
+        title: params.shareTitle,
+        url: saved.uri,
+        dialogTitle: 'অডিও ফাইল সংরক্ষণ বা শেয়ার করুন',
+      });
+      return `অডিও (${hasMp3 ? '.mp3' : '.wav'}) শেয়ার মেনুতে পাঠানো হয়েছে`;
+    } catch {
+      await Filesystem.writeFile({
+        path: `MadamAudioStudio/${outFilename}`,
+        data: base64Merged,
+        directory: Directory.Documents,
+        recursive: true,
+      }).catch(() => undefined);
+      return `Documents/MadamAudioStudio/${outFilename} হিসেবে সংরক্ষিত`;
+    }
+  }
+
+  const blob = new Blob([mergedBytes.buffer as ArrayBuffer], { type: outMime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = outFilename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return `অডিও (${hasMp3 ? '.mp3' : '.wav'}) ডাউনলোড শুরু হয়েছে`;
+}
+
+export async function saveSceneAudioToStorage(params: {
+  sceneKey: string;
+  storyId: string;
+  trackId: string;
+  blockIndex: number;
+  mode: 'exp' | 'lite';
+  modelUsed: string;
+  base64Wav: string;
+  mimeType?: string;
+}): Promise<AudioCacheRecord> {
+  const filePath = buildSceneAudioFilePath(
+    params.storyId,
+    params.trackId,
+    params.blockIndex,
+    params.mode,
+    params.sceneKey,
+    params.mimeType ?? 'audio/wav'
+  );
+  const sizeBytes = estimateBase64ByteLength(params.base64Wav);
+
+  if (Capacitor.isNativePlatform()) {
+    await Filesystem.writeFile({
+      path: filePath,
+      data: params.base64Wav,
+      directory: Directory.Data,
+      recursive: true,
+    });
+  } else {
+    await saveWebAudioBlob(filePath, params.base64Wav);
+  }
+
+  const record: AudioCacheRecord = {
+    sceneKey: params.sceneKey,
+    storyId: params.storyId,
+    trackId: params.trackId,
+    blockIndex: params.blockIndex,
+    filePath,
+    modelUsed: params.modelUsed,
+    sizeBytes,
+    createdAt: new Date().toISOString(),
+  };
+
+  await upsertAudioCacheRecord(record);
+  return record;
+}
+
+export interface ResolvedAudioSource {
+  url: string;
+  isObjectUrl: boolean;
+  record: AudioCacheRecord;
+}
+
+export async function requestPersistentBrowserStorage(): Promise<boolean> {
+  try {
+    if (
+      !Capacitor.isNativePlatform() &&
+      typeof navigator !== 'undefined' &&
+      navigator.storage &&
+      typeof navigator.storage.persist === 'function'
+    ) {
+      const already = await navigator.storage.persisted?.();
+      if (already) return true;
+      return await navigator.storage.persist();
+    }
+  } catch {
+    // Ignore unsupported storage.persist
+  }
+  return false;
+}
+
+export async function resolveCachedSceneAudio(
+  sceneKey: string
+): Promise<ResolvedAudioSource | null> {
+  const record = await getAudioCacheRecord(sceneKey);
+  if (!record) return null;
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await Filesystem.stat({
+        path: record.filePath,
+        directory: Directory.Data,
+      });
+      const uriRes = await Filesystem.getUri({
+        path: record.filePath,
+        directory: Directory.Data,
+      });
+      return {
+        url: Capacitor.convertFileSrc(uriRes.uri),
+        isObjectUrl: false,
+        record,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  const base64 = await loadWebAudioBlob(record.filePath);
+  if (!base64) return null;
+  return {
+    url: base64AudioToObjectUrl(base64, record.filePath),
+    isObjectUrl: true,
+    record,
+  };
+}
+
+/**
+ * Checks primary sceneKey first, then alternate mode key (exp <-> lite).
+ * Guarantees that any clip already saved in storage (especially Gemini 3.8 WAV)
+ * is replayed immediately with 0 new API credits even if Drama/Lite is toggled.
+ */
+export async function resolveAnyModeCachedSceneAudio(
+  primaryKey: string,
+  alternateKey?: string
+): Promise<ResolvedAudioSource | null> {
+  const isOnline =
+    typeof navigator === 'undefined' || navigator.onLine !== false;
+
+  const checkKey = async (key: string): Promise<ResolvedAudioSource | null> => {
+    const found = await resolveCachedSceneAudio(key);
+    if (!found) return null;
+    // Never invalidate Gemini 3.8 or gendered free clips; only refresh legacy un-gendered free clips when online
+    if (found.record.modelUsed === 'google-free-tts' && isOnline) {
+      if (found.isObjectUrl) URL.revokeObjectURL(found.url);
+      return null;
+    }
+    return found;
+  };
+
+  const primary = await checkKey(primaryKey);
+  if (primary) return primary;
+
+  if (alternateKey && alternateKey !== primaryKey) {
+    const alt = await checkKey(alternateKey);
+    if (alt) return alt;
+  }
+
+  return null;
+}
+
+export async function readSceneAudioBase64ForBackup(
+  filePath: string
+): Promise<string | null> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await Filesystem.readFile({
+        path: filePath,
+        directory: Directory.Data,
+      });
+      return typeof res.data === 'string' ? res.data : null;
+    } catch {
+      return null;
+    }
+  }
+  return loadWebAudioBlob(filePath);
+}
+
+export async function restoreSceneAudioFromBackup(
+  record: AudioCacheRecord,
+  base64Wav: string
+): Promise<void> {
+  if (Capacitor.isNativePlatform()) {
+    await Filesystem.writeFile({
+      path: record.filePath,
+      data: base64Wav,
+      directory: Directory.Data,
+      recursive: true,
+    });
+  } else {
+    await saveWebAudioBlob(record.filePath, base64Wav);
+  }
+  await upsertAudioCacheRecord(record);
+}
+
+async function removePhysicalFile(filePath: string): Promise<void> {
+  if (Capacitor.isNativePlatform()) {
+    await Filesystem.deleteFile({
+      path: filePath,
+      directory: Directory.Data,
+    }).catch(() => undefined);
+    return;
+  }
+  await deleteWebAudioBlob(filePath);
+}
+
+export async function deleteTrackAudio(trackId: string): Promise<void> {
+  const all = await listAudioCacheRecords();
+  const matching = all.filter((r) => r.trackId === trackId);
+  for (const rec of matching) {
+    await removePhysicalFile(rec.filePath);
+  }
+  await deleteAudioCacheRecordsByTrack(trackId);
+}
+
+export async function deleteStoryAudio(storyId: string): Promise<void> {
+  const records = await listAudioCacheRecords(storyId);
+  for (const rec of records) {
+    await removePhysicalFile(rec.filePath);
+  }
+  await deleteAudioCacheRecordsByStory(storyId);
+}
+
+export async function clearAllAudioStorage(): Promise<void> {
+  if (Capacitor.isNativePlatform()) {
+    await Filesystem.rmdir({
+      path: 'audio',
+      directory: Directory.Data,
+      recursive: true,
+    }).catch(() => undefined);
+  } else {
+    await clearWebAudioBlobs();
+  }
+  await clearAudioCacheRecords();
+}
+
+export interface StoryStorageBreakdown {
+  storyId: string;
+  clipCount: number;
+  totalBytes: number;
+}
+
+export async function getAudioStorageSummary(): Promise<{
+  totalClips: number;
+  totalBytes: number;
+  byStory: StoryStorageBreakdown[];
+  byTrackId: Map<string, number>;
+}> {
+  const records = await listAudioCacheRecords();
+  const storyMap = new Map<string, StoryStorageBreakdown>();
+  const byTrackId = new Map<string, number>();
+  let totalBytes = 0;
+
+  for (const r of records) {
+    totalBytes += r.sizeBytes;
+    const existing = storyMap.get(r.storyId) ?? {
+      storyId: r.storyId,
+      clipCount: 0,
+      totalBytes: 0,
+    };
+    existing.clipCount += 1;
+    existing.totalBytes += r.sizeBytes;
+    storyMap.set(r.storyId, existing);
+
+    byTrackId.set(r.trackId, (byTrackId.get(r.trackId) ?? 0) + 1);
+  }
+
+  return {
+    totalClips: records.length,
+    totalBytes,
+    byStory: Array.from(storyMap.values()),
+    byTrackId,
+  };
+}
+
+export function formatBytesBn(bytes: number): string {
+  if (bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
