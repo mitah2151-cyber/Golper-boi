@@ -61,17 +61,44 @@ const SPEAKER_TAG_MAP: Record<string, string> = {
   'ভূত ২': 'Ghost2',
   'গফুর মিয়া': 'GafurMia',
   বন্ধু: 'Friend',
+  বর্ণনা: 'Narrator',
+  বর্ণনাকারী: 'Narrator',
+  কথক: 'Narrator',
+  'কথক (নারী)': 'Narrator',
+  'কথক (পুরুষ)': 'Narrator',
+  নায়িকা: 'Heroine',
+  নায়িকা: 'Heroine',
+  ইয়াসির: 'Yasir',
+  ইয়াসির: 'Yasir',
+  শাশুড়ি: 'MotherInLaw',
+  শাশুড়ি: 'MotherInLaw',
+  মা: 'Mother',
+  বাবা: 'Father',
+  স্বামী: 'Husband',
+  স্ত্রী: 'Wife',
+  ভাই: 'Brother',
+  বোন: 'Sister',
+  ডাক্তার: 'Doctor',
+  পুলিশ: 'Police',
+  মেয়ে: 'Girl',
+  মেয়ে: 'Girl',
+  ছেলে: 'Boy',
+  সুমু: 'Sumu',
+  রানা: 'Rana',
+  'কালু কাকা': 'KaluKaka',
+  'গ্রামের মানুষ': 'Villager',
 };
 
 function toSafeTag(speaker: string): string {
-  if (SPEAKER_TAG_MAP[speaker]) return SPEAKER_TAG_MAP[speaker];
-  const ascii = speaker.replace(/[^a-zA-Z0-9]/g, '');
+  const normalized = speaker.trim();
+  if (SPEAKER_TAG_MAP[normalized]) return SPEAKER_TAG_MAP[normalized];
+  const ascii = normalized.replace(/[^a-zA-Z0-9]/g, '');
   if (ascii.length >= 2) return ascii.slice(0, 20);
   let hash = 0;
-  for (let i = 0; i < speaker.length; i++) {
-    hash = (hash * 31 + speaker.charCodeAt(i)) >>> 0;
+  for (let i = 0; i < normalized.length; i++) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
   }
-  return `Voice${hash.toString(36).slice(0, 6)}`;
+  return `Speaker${(hash % 89) + 10}`;
 }
 
 export async function downloadStoryAudioOfflineBatch(params: {

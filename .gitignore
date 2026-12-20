@@ -8,8 +8,8 @@ coverage/
 !.env.example
 .cache/
 .audio_cache/
+AudiobookLibrary/
 .data/
 *.jks
 *.keystore
 android/keystore.properties
-

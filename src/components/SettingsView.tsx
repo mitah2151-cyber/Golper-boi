@@ -93,18 +93,18 @@ export function SettingsView({
           />
           <div className="space-y-1">
             <p className="font-bold text-[#F4F1EA]">
-              সক্রিয় ভয়েস ও অনুবাদ API (বাংলা ও ইংরেজি · স্থায়ী ক্যাশসহ)
+              ফোন স্টোরেজই সার্ভার · ভয়েস API (বাংলা ও ইংরেজি)
             </p>
             <p className="text-[#D6CFC4]">
               {serverGeminiAvailable
-                ? 'সার্ভার Gemini 3.8 API ও স্থায়ী ক্যাশ চালু আছে — যে অংশ একবার শোনা হবে তা লোকাল ও সার্ভার স্টোরে সংরক্ষিত থাকবে, পরে শুনতে আর ক্রেডিট লাগবে না।'
+                ? 'কোনো PC সার্ভারের প্রয়োজন নেই — যে অংশ একবার শোনা হবে তা সরাসরি ফোনের স্থায়ী স্টোরেজে সংরক্ষিত থাকবে, পরে অফলাইনে শুনতে কোনো ক্রেডিট বা ইন্টারনেট লাগবে না।'
                 : strings.serverStatusDescOffline}
             </p>
           </div>
         </div>
 
         {freeApisStatus && (
-          <div className="grid gap-4 border-t border-[#262320] pt-4 text-xs sm:grid-cols-2">
+          <div className="grid gap-4 border-t border-[#262320] pt-4 text-xs">
             <div>
               <p className="mb-2 font-semibold text-[#D95D39]">
                 ভয়েস / TTS API ({freeApisStatus.freeApis.tts.length}টি সক্রিয়)

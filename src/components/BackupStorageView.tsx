@@ -1,5 +1,14 @@
-import { Download, HardDrive, Music, Trash2, Upload } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import {
+  CheckCircle2,
+  Download,
+  HardDrive,
+  Music,
+  Smartphone,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppStrings } from '../data/i18n';
 import {
   type AudioLanguageCode,
@@ -11,6 +20,7 @@ import {
   deleteStoryAudio,
   exportMergedTrackWavFile,
   formatBytesBn,
+  requestPersistentBrowserStorage,
   type StoryStorageBreakdown,
 } from '../services/audioStorage';
 import {
@@ -54,7 +64,26 @@ export function BackupStorageView({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingImport, setPendingImport] = useState<BackupInspection | null>(null);
   const [isBatchDownloading, setIsBatchDownloading] = useState(false);
+  const [isPersistentStorage, setIsPersistentStorage] = useState<boolean>(
+    () => Capacitor.isNativePlatform()
+  );
   const cancelBatchRef = useRef(false);
+
+  const isNativePhone = Capacitor.isNativePlatform();
+
+  useEffect(() => {
+    if (isNativePhone) {
+      setIsPersistentStorage(true);
+      return;
+    }
+    let active = true;
+    void requestPersistentBrowserStorage().then((granted) => {
+      if (active) setIsPersistentStorage(granted);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isNativePhone]);
 
   const storyTitleMap = new Map(stories.map((s) => [s.id, s.title]));
   const selectedDownloadStory =
@@ -220,15 +249,60 @@ export function BackupStorageView({
 
   return (
     <section className="space-y-8">
-      <div className="border-b border-[#262320] pb-5">
+      <div className="border-b border-[#262320] pb-4">
         <h1 className="font-serif text-2xl font-bold text-[#F4F1EA]">
-          {strings?.backupTitle ?? 'অডিও ডাউনলোড, ব্যাকআপ ও স্টোরেজ'}
+          {strings?.backupTitle ?? 'ফোন স্টোরেজ, ডাউনলোড ও ব্যাকআপ'}
         </h1>
-        <p className="mt-1 text-xs text-[#A8A29E]">
+        <p className="mt-1 text-xs leading-relaxed text-[#A8A29E]">
           {strings?.backupSubtitle ??
-            'ব্যাকআপে HTML নয়—প্রতিটি পর্বের আসল .wav অডিও ফাইল ডাউনলোড ও সংরক্ষিত থাকে (API Key ছাড়া)'}{' '}
+            'ফোনের স্টোরেজই আপনার অডিও সার্ভার — একবার শোনা বা ডাউনলোড করা প্রতিটি .wav/.mp3 অডিও স্থায়ীভাবে ফোনেই সংরক্ষিত থাকে (কোনো PC লাগে না)'}{' '}
           · ভাষা: {getAudioLanguageOption(audioLanguage).nativeLabel}
         </p>
+      </div>
+
+      {/* Phone Storage as Local Server Summary */}
+      <div className="border border-[#262320] bg-[#161412] p-4 space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#D95D39]" />
+            <div>
+              <h2 className="font-serif text-base font-bold text-[#F4F1EA]">
+                ফোন স্টোরেজ সার্ভার (অফলাইন)
+              </h2>
+              <p className="mt-0.5 text-[11px] text-[#A8A29E]">
+                {isNativePhone
+                  ? 'Android SQLite + প্রাইভেট ফাইল স্টোরেজ সক্রিয়'
+                  : 'ফোন ব্রাউজার স্থায়ী IndexedDB স্টোরেজ সক্রিয়'}
+              </p>
+            </div>
+          </div>
+
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[#74C69D]">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            <span>{isPersistentStorage ? 'স্থায়ী' : 'লোকাল'}</span>
+          </span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 border-t border-[#262320] pt-3 text-center">
+          <div>
+            <p className="text-base font-bold text-[#F4F1EA] tabular-nums">
+              {stories.length}
+            </p>
+            <p className="text-[11px] text-[#A8A29E]">মোট গল্প</p>
+          </div>
+          <div>
+            <p className="text-base font-bold text-[#F4F1EA] tabular-nums">
+              {totalClips}
+            </p>
+            <p className="text-[11px] text-[#A8A29E]">সংরক্ষিত ক্লিপ</p>
+          </div>
+          <div>
+            <p className="text-base font-bold text-[#D95D39] tabular-nums">
+              {formatBytesBn(totalBytes)}
+            </p>
+            <p className="text-[11px] text-[#A8A29E]">ফোনে ব্যবহৃত</p>
+          </div>
+        </div>
       </div>
 
       {progressPct !== null && (
@@ -349,7 +423,7 @@ export function BackupStorageView({
       </div>
 
       {/* ZIP Audio Backup & Restore */}
-      <div className="grid gap-6 md:grid-cols-2">
+      <div className="grid gap-4">
         <div className="border border-[#262320] bg-[#161412] p-5">
           <h2 className="font-serif text-lg font-bold text-[#F4F1EA]">
             অডিও ব্যাকআপ এক্সপোর্ট (ZIP)

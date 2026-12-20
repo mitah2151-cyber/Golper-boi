@@ -5,10 +5,14 @@ import {
 } from '../data/languages';
 import type {
   PrebuiltVoiceName,
+  ScriptCharacterDirection,
   ScriptCue,
   SpeakerGender,
 } from '../data/madamTypes';
-import { resolveVoiceForSpeaker } from '../data/storiesRegistry';
+import {
+  extractInlineActingDirection,
+  resolveVoiceForSpeaker,
+} from '../data/storiesRegistry';
 
 interface DeviceTtsNativePlugin {
   getAvailability(): Promise<{ available: boolean; bengaliSupported: boolean }>;
@@ -39,9 +43,8 @@ function pitchForVoice(voice: PrebuiltVoiceName, gender: SpeakerGender): number 
 }
 
 function sanitizeTextForDeviceTts(text: string): string {
-  return String(text || '')
-    .replace(/\(\s*চলবে\s*\)/g, '')
-    .replace(/\[\s*পরবর্তী\s+পর্বই\s+শেষ\s+পর্ব\s*\]\.?/g, '')
+  const { cleanText } = extractInlineActingDirection(text);
+  return cleanText
     .replace(/\*{2,}/g, ', ')
     .replace(/—+/g, ', ')
     .replace(/\.{3,}/g, ', ')
@@ -146,6 +149,7 @@ class DeviceTtsSequencer {
   private cueStartedAtMs = 0;
   private rate = 1;
   private defaultVoice: PrebuiltVoiceName = 'Puck';
+  private storyDirections: ScriptCharacterDirection[] | undefined = undefined;
   private langCode: Exclude<AudioLanguageCode, 'auto'> = 'bn-BD';
   private isPlaying = false;
   private sessionId = 0;
@@ -237,7 +241,12 @@ class DeviceTtsSequencer {
     }
 
     this.cueStartedAtMs = Date.now();
-    const resolvedProfile = resolveVoiceForSpeaker(cue.speaker, this.defaultVoice);
+    const resolvedProfile = resolveVoiceForSpeaker(
+      cue.speaker,
+      this.defaultVoice,
+      undefined,
+      this.storyDirections
+    );
     const pitch = pitchForVoice(
       resolvedProfile.prebuiltVoice,
       resolvedProfile.gender
@@ -245,7 +254,11 @@ class DeviceTtsSequencer {
     const uttId = `s${expectedSession}_c${this.currentCueIdx}_${Date.now()}`;
     this.activeUtteranceId = uttId;
 
-    const spokenText = sanitizeTextForDeviceTts(cue.text) || cue.text;
+    const spokenText = sanitizeTextForDeviceTts(cue.text);
+    if (!spokenText) {
+      this.advanceCue(expectedSession);
+      return;
+    }
     if (Capacitor.isNativePlatform()) {
       await this.ensureNativeListener();
       try {
@@ -317,7 +330,8 @@ class DeviceTtsSequencer {
     rate: number,
     callbacks: DeviceTtsCallbacks,
     targetLanguage: AudioLanguageCode = 'auto',
-    defaultVoice: PrebuiltVoiceName = 'Puck'
+    defaultVoice: PrebuiltVoiceName = 'Puck',
+    storyDirections?: ScriptCharacterDirection[]
   ): Promise<void> {
     await this.stop();
     if (cues.length === 0) {
@@ -333,6 +347,7 @@ class DeviceTtsSequencer {
     );
     this.langCode = targetLanguage === 'auto' ? detected : targetLanguage;
     this.defaultVoice = defaultVoice;
+    this.storyDirections = storyDirections;
 
     this.sessionId += 1;
     const mySession = this.sessionId;

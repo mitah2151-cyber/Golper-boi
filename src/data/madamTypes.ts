@@ -68,12 +68,20 @@ export interface StoryTrack {
   cues: ScriptCue[];
 }
 
+export interface ScriptCharacterDirection {
+  speaker: string;
+  gender?: SpeakerGender;
+  prebuiltVoice?: PrebuiltVoiceName;
+  direction: string;
+}
+
 export interface AudioStory {
   id: string;
   title: string;
   author: string;
   subtitle: string;
   defaultVoice: PrebuiltVoiceName;
+  characterDirections?: ScriptCharacterDirection[];
   isBuiltIn: boolean;
   createdAt: string;
   tracks: StoryTrack[];

@@ -61,14 +61,14 @@ const BN_STRINGS: AppStrings = {
   appName: 'ম্যাডাম অডিও স্টুডিও',
   navPlayer: 'প্লেয়ার',
   navLibrary: 'গল্পসমূহ',
-  navBackup: 'ব্যাকআপ',
+  navBackup: 'স্টোরেজ',
   navSettings: 'সেটিংস',
   serverApiReady: 'Gemini API সক্রিয়',
   userKeyActive: 'ব্যক্তিগত Key',
   defaultKeyActive: 'ডিফল্ট ফ্রি Key',
   deviceVoiceActive: 'ফ্রি ডিভাইস ভয়েস',
-  offlineLabel: 'অফলাইন',
-  loadingLibrary: 'লোকাল লাইব্রেরি চালু হচ্ছে...',
+  offlineLabel: 'ফোন স্টোরেজ',
+  loadingLibrary: 'ফোনের লোকাল লাইব্রেরি চালু হচ্ছে...',
   storiesHeader: 'চলমান গল্প',
   addStory: 'গল্প যোগ করুন',
   episodesUnit: 'পর্ব',
@@ -114,23 +114,23 @@ const BN_STRINGS: AppStrings = {
   copiedBtn: 'কপি হয়েছে',
   editBtn: 'সম্পাদনা',
   deleteBtn: 'মুছুন',
-  backupTitle: 'অডিও ডাউনলোড, ব্যাকআপ ও স্টোরেজ',
+  backupTitle: 'ফোন স্টোরেজ, ডাউনলোড ও ব্যাকআপ',
   backupSubtitle:
-    'ব্যাকআপে HTML নয়—প্রতিটি পর্বের আসল .wav অডিও ফাইল ডাউনলোড ও সংরক্ষিত থাকে (API Key ছাড়া)',
+    'ফোনের স্টোরেজই আপনার অডিও সার্ভার — একবার শোনা বা ডাউনলোড করা প্রতিটি .wav/.mp3 অডিও স্থায়ীভাবে ফোনেই সংরক্ষিত থাকে (কোনো PC লাগে না)',
 };
 
 const EN_STRINGS: AppStrings = {
   appName: 'Madam Audio Studio',
   navPlayer: 'Player',
   navLibrary: 'Stories',
-  navBackup: 'Backup',
+  navBackup: 'Storage',
   navSettings: 'Settings',
   serverApiReady: 'Gemini API Active',
   userKeyActive: 'Personal Key',
   defaultKeyActive: 'Default Free Key',
   deviceVoiceActive: 'Free Device Voice',
-  offlineLabel: 'Offline',
-  loadingLibrary: 'Loading local library...',
+  offlineLabel: 'Phone Storage',
+  loadingLibrary: 'Loading phone library...',
   storiesHeader: 'Stories',
   addStory: 'Add Story',
   episodesUnit: 'episodes',
@@ -176,9 +176,9 @@ const EN_STRINGS: AppStrings = {
   copiedBtn: 'Copied',
   editBtn: 'Edit',
   deleteBtn: 'Delete',
-  backupTitle: 'Audio Download, Backup & Storage',
+  backupTitle: 'Phone Storage, Downloads & Backup',
   backupSubtitle:
-    'Backups contain real .wav audio files (no HTML or API keys)',
+    'Your phone storage is the audio server — every played or downloaded clip stays permanently on-device with no PC required',
 };
 
 const DICTIONARIES: Record<UiLanguageCode, AppStrings> = {

@@ -6,6 +6,9 @@ import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+type GeminiTtsModelId =
+  | 'gemini-3.8-flash-tts'
+  | 'gemini-3.8-flash-lite-tts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,6 +34,27 @@ function ensureAudioCacheDir(): void {
   }
 }
 
+const ORIGINAL_BUILTIN_SPEAKER_TAGS = new Set([
+  'Emu',
+  'Madam',
+  'Topu',
+  'Tuhin',
+  'Abir',
+  'Azhar',
+  'Aina',
+  'HotelBoy',
+  'BargunaBoy',
+  'Hero',
+  'PetniFather',
+  'PetniMother',
+  'Petni',
+  'GhostGuard',
+  'Ghost1',
+  'Ghost2',
+  'GafurMia',
+  'Friend',
+]);
+
 function buildSceneContentHash(
   parts: TtsPartInput[],
   targetLangCode: string
@@ -39,8 +63,11 @@ function buildSceneContentHash(
     !targetLangCode || targetLangCode === 'auto'
       ? detectSourceIso(parts.map((p) => p.text).join(' '))
       : mapToIsoLang(targetLangCode);
+  const usesNewCleanTags = parts.some(
+    (p) => !ORIGINAL_BUILTIN_SPEAKER_TAGS.has(String(p.speakerTag || '').trim())
+  );
   const payload = {
-    v: 1,
+    v: usesNewCleanTags ? 2 : 1,
     lang: normalizedLang,
     parts: parts.map((p) => ({
       s: String(p.speakerTag || 'Narrator').trim(),
@@ -290,16 +317,56 @@ function detectSourceIso(text: string): string {
   return 'en';
 }
 
+const SERVER_ACTING_CUE_REGEX =
+  /(?:ফিসফিস|রাগী|রাগান্বিত|রাগে|শান্ত|নরম|কোমল|কঠোর|গম্ভীর|উত্তেজিত|ভীতু|ভয়ে|ভয়ে|আতঙ্কিত|অবাক|বিস্মিত|দুঃখী|দুঃখে|বেদনা|কাতর|কান্না|কাঁদতে|কাঁদা|হেসে|হাসতে|হাসি|মুচকি|দীর্ঘশ্বাস|চিৎকার|চেঁচিয়ে|চেঁচিয়ে|ধীরে|আস্তে|দ্রুত|জোরে|নীরবতা|নিরবতা|বিরতি|থেমে|আবেগ|স্বাভাবিক|প্রাণবন্ত|কণ্ঠে|স্বরে|ভঙ্গিতে|সুরে|টানে|হাস্যরস|ব্যঙ্গ|whisper|angry|angrily|sad|sadly|laugh|giggle|chuckle|cry|crying|sob|sigh|softly|quietly|calmly|loudly|shout|scream|nervous|scared|shocked|surprised|excited|serious|sarcastic|pause|beat|silence|music|sfx|bgm|tone|voice)/i;
+
+const LEADING_SPEAKER_PREFIX_REGEX =
+  /^(?:Voice[a-z0-9]{2,10}|Speaker\d{1,4}|Narrator|Heroine|Hero|Madam|Emu|Topu|Tuhin|Abir|Azhar|Aina|Yasir|MotherInLaw|Petni(?:Father|Mother)?|বর্ণনা(?:কারী)?|কথক(?:\s*\([^)]+\))?|নির্দেশনা|ভয়েস\s*নির্দেশনা|দৃশ্য(?:\s*নির্দেশনা)?|অভিনয়(?:\s*নির্দেশনা)?|সাউন্ড|আবহ|মিউজিক|SFX|BGM|NOTE)\s*[:：\-—]\s*/iu;
+
 function sanitizeTextForTts(text: string): string {
   const cleaned = String(text || '')
-    .replace(/\(\s*চলবে\s*\)/g, '')
-    .replace(/\[\s*পরবর্তী\s+পর্বই\s+শেষ\s+পর্ব\s*\]\.?/g, '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^(?:নির্দেশনা|ভয়েস\s*নির্দেশনা|দৃশ্য\s*নির্দেশনা|SFX|BGM|NOTE)\s*[:：]/iu.test(line))
+    .map((line) => {
+      let out = line;
+      while (LEADING_SPEAKER_PREFIX_REGEX.test(out)) {
+        out = out.replace(LEADING_SPEAKER_PREFIX_REGEX, '').trim();
+      }
+      return out;
+    })
+    .join(' ')
+    .replace(/\(\s*চলবে\s*\)/gi, '')
+    .replace(/\[\s*পরবর্তী\s+পর্বই\s+শেষ\s+পর্ব\s*\]\.?/gi, '')
+    .replace(
+      /\[\s*(?:SFX|BGM|MUSIC|SOUND|PAUSE|SILENCE|AMBIENCE|FX|মিউজিক|আবহ|সাউন্ড|বিরতি|নির্দেশনা|দৃশ্য\s*পরিবর্তন|ব্যাকগ্রাউন্ড)[^\]]*\]/gi,
+      ' '
+    )
+    .replace(/\[([^\[\]]{1,60})\]/g, (_full, inner: string) => {
+      const tr = inner.trim();
+      if (!tr) return ' ';
+      if (/^(?:সুরা|সূরা|আয়াত|আয়াত|হাদিস)/i.test(tr)) return ' ';
+      if (SERVER_ACTING_CUE_REGEX.test(tr) || tr.split(/\s+/).length <= 5) {
+        return ' ';
+      }
+      return tr;
+    })
+    .replace(/\(([^()]{1,60})\)/g, (full, inner: string) => {
+      const tr = inner.trim();
+      if (!tr) return ' ';
+      if (/^(?:চলবে|সমাপ্ত|OCR)/i.test(tr) || SERVER_ACTING_CUE_REGEX.test(tr)) {
+        return ' ';
+      }
+      return full;
+    })
+    .replace(/[\[\]]/g, '')
     .replace(/\*{2,}/g, ', ')
     .replace(/—+/g, ', ')
     .replace(/\.{3,}/g, ', ')
+    .replace(/\s+([।,.!?])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
-  return cleaned || String(text || '').trim();
+  return cleaned;
 }
 
 function splitTextIntoChunks(text: string, maxLen: number): string[] {
@@ -735,13 +802,19 @@ async function synthesizeWithGeminiModel(params: {
     const g = resolvePartGender(p);
     const genderCue =
       g === 'female' ? 'Female character voice. ' : 'Male character voice. ';
-    return `${langPrefix}${genderCue}${p.style}`;
+    return `${langPrefix}${genderCue}Read ONLY the exact spoken dialogue text naturally. Never read any speaker name, tag, label, or stage direction aloud. ${p.style}`;
   };
 
-  const sanitizedParts = parts.map((p) => ({
-    ...p,
-    text: sanitizeTextForTts(p.text),
-  }));
+  const sanitizedParts = parts
+    .map((p) => ({
+      ...p,
+      text: sanitizeTextForTts(p.text),
+    }))
+    .filter((p) => Boolean(p.text));
+
+  if (sanitizedParts.length === 0) {
+    throw new Error('No spoken text remaining after stripping instructions.');
+  }
 
   if (canMulti) {
     const response = await ttsAi.models.generateContent({
@@ -750,7 +823,7 @@ async function synthesizeWithGeminiModel(params: {
         {
           role: 'user',
           parts: sanitizedParts.map((p) => ({
-            text: `${p.speakerTag}: ${p.text}`,
+            text: p.text,
             speechMetadata: {
               speaker: p.speakerTag,
               style: formatStyle(p),
@@ -833,9 +906,246 @@ async function synthesizeWithGeminiModel(params: {
 
 const geminiModelCooldownUntil = new Map<string, number>();
 
+interface SynthesizeCoreParams {
+  parts: TtsPartInput[];
+  useLiteForSingle?: boolean;
+  targetLanguageCode?: string;
+  targetLanguageLabel?: string;
+  preferredTtsProvider?: 'auto' | 'gemini' | 'google_free';
+  primaryModel?: GeminiTtsModelId;
+  secondaryModel?: GeminiTtsModelId;
+  bengaliPronunciationBoost?: boolean;
+}
+
+interface SynthesizeCoreResult {
+  audioBase64: string;
+  modelUsed: string;
+  mimeType: string;
+  providerUsed: string;
+  fromServerCache: boolean;
+}
+
+async function synthesizeSceneCore(
+  params: SynthesizeCoreParams
+): Promise<SynthesizeCoreResult> {
+  const { parts } = params;
+  if (!Array.isArray(parts) || parts.length === 0) {
+    throw Object.assign(new Error('Scene parts cannot be empty.'), { status: 400 });
+  }
+
+  const preferredProvider = params.preferredTtsProvider ?? 'auto';
+  const targetLangCode = params.targetLanguageCode?.trim() || 'auto';
+  const contentHash = buildSceneContentHash(parts, targetLangCode);
+
+  // 0. Check permanent server-side Gemini 3.8 disk cache first (ZERO repeat credits!)
+  if (preferredProvider !== 'google_free') {
+    const cachedGemini = readServerAudioCache('gemini', contentHash);
+    if (cachedGemini) {
+      return {
+        audioBase64: cachedGemini.audioBase64,
+        modelUsed: cachedGemini.modelUsed,
+        mimeType: cachedGemini.mimeType,
+        providerUsed: cachedGemini.providerUsed,
+        fromServerCache: true,
+      };
+    }
+  }
+
+  // Direct Google Free Multi-Language TTS mode when selected
+  if (preferredProvider === 'google_free') {
+    const cachedFree = readServerAudioCache('free', contentHash);
+    if (cachedFree) {
+      return {
+        audioBase64: cachedFree.audioBase64,
+        modelUsed: cachedFree.modelUsed,
+        mimeType: cachedFree.mimeType,
+        providerUsed: cachedFree.providerUsed,
+        fromServerCache: true,
+      };
+    }
+    const freeRes = await synthesizeWithGoogleFreeTts(parts, targetLangCode);
+    writeServerAudioCache('free', contentHash, {
+      audioBase64: freeRes.audioBase64,
+      modelUsed: freeRes.modelUsed,
+      mimeType: freeRes.mimeType,
+      providerUsed: 'google-free-tts',
+      createdAt: new Date().toISOString(),
+    });
+    return {
+      ...freeRes,
+      providerUsed: 'google-free-tts',
+      fromServerCache: false,
+    };
+  }
+
+  const speakerVoiceMap = new Map<string, string>();
+  for (const part of parts) {
+    const tag = String(part.speakerTag || 'Narrator').trim();
+    const voice = String(part.voiceName || 'Puck').trim();
+    if (!speakerVoiceMap.has(tag)) {
+      speakerVoiceMap.set(tag, voice);
+    }
+  }
+
+  const uniqueSpeakers = Array.from(speakerVoiceMap.entries()).map(
+    ([speakerTag, voiceName]) => ({ speakerTag, voiceName })
+  );
+
+  if (uniqueSpeakers.length === 0 || uniqueSpeakers.length > 2) {
+    throw Object.assign(
+      new Error('Each scene block supports 1 or 2 speakers.'),
+      { status: 400 }
+    );
+  }
+
+  const isBengaliText =
+    targetLangCode.startsWith('bn') ||
+    (targetLangCode === 'auto' &&
+      /[\u0980-\u09FF]/.test(parts.map((p) => p.text).join(' ')));
+
+  const langBase =
+    typeof params.targetLanguageLabel === 'string' &&
+    params.targetLanguageLabel.trim()
+      ? `Speak naturally in ${params.targetLanguageLabel.trim()}. `
+      : isBengaliText
+        ? 'Speak naturally in clear Bangladeshi Bengali (বাংলা). '
+        : '';
+
+  const bnPronunciationCue =
+    params.bengaliPronunciationBoost && isBengaliText
+      ? 'Use authentic Bengali pronunciation, proper consonant aspiration, and natural dramatic pauses at dari (।). '
+      : '';
+
+  const langPrefix = `${langBase}${bnPronunciationCue}`;
+
+  const allowedModels: GeminiTtsModelId[] = [
+    'gemini-3.8-flash-tts',
+    'gemini-3.8-flash-lite-tts',
+  ];
+
+  const defaultPrimary: GeminiTtsModelId =
+    uniqueSpeakers.length === 2
+      ? 'gemini-3.8-flash-tts'
+      : params.useLiteForSingle
+        ? 'gemini-3.8-flash-lite-tts'
+        : 'gemini-3.8-flash-tts';
+
+  const primaryGeminiModel: GeminiTtsModelId =
+    params.primaryModel && allowedModels.includes(params.primaryModel)
+      ? uniqueSpeakers.length === 2
+        ? 'gemini-3.8-flash-tts'
+        : params.primaryModel
+      : defaultPrimary;
+
+  const secondaryGeminiModel: GeminiTtsModelId =
+    params.secondaryModel &&
+    allowedModels.includes(params.secondaryModel) &&
+    params.secondaryModel !== primaryGeminiModel
+      ? params.secondaryModel
+      : primaryGeminiModel === 'gemini-3.8-flash-tts'
+        ? 'gemini-3.8-flash-lite-tts'
+        : 'gemini-3.8-flash-tts';
+
+  let lastGeminiErr: unknown = null;
+
+  if (getServerGeminiKey()) {
+    const { ttsAi } = getGeminiClients();
+
+    const candidateModels: GeminiTtsModelId[] =
+      preferredProvider === 'auto' && parts.length > 4
+        ? [primaryGeminiModel]
+        : [primaryGeminiModel, secondaryGeminiModel];
+
+    for (const model of candidateModels) {
+      const cooldownUntil = geminiModelCooldownUntil.get(model) ?? 0;
+      if (preferredProvider === 'auto' && Date.now() < cooldownUntil) {
+        continue;
+      }
+      try {
+        const audioBase64 = await synthesizeWithGeminiModel({
+          ttsAi,
+          model,
+          parts,
+          uniqueSpeakers,
+          langPrefix,
+        });
+        geminiModelCooldownUntil.delete(model);
+        writeServerAudioCache('gemini', contentHash, {
+          audioBase64,
+          modelUsed: model,
+          mimeType: 'audio/wav',
+          providerUsed: model,
+          createdAt: new Date().toISOString(),
+        });
+        return {
+          audioBase64,
+          modelUsed: model,
+          mimeType: 'audio/wav',
+          providerUsed: model,
+          fromServerCache: false,
+        };
+      } catch (err) {
+        lastGeminiErr = err;
+        const parsed = parseGeminiError(err, getServerGeminiKey());
+        if (parsed.status === 429) {
+          const cooldownMs =
+            parsed.quotaType === 'RPD'
+              ? 15 * 60_000
+              : Math.min(
+                  90_000,
+                  Math.max(30_000, (parsed.retryAfterSeconds ?? 45) * 1000)
+                );
+          geminiModelCooldownUntil.set(model, Date.now() + cooldownMs);
+          if (preferredProvider === 'auto') {
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (preferredProvider === 'gemini') {
+    throw lastGeminiErr ?? new Error('Server GEMINI_API_KEY is not configured.');
+  }
+
+  // Automatic Free Multi-Language Google TTS cascade when Gemini quota/503 is hit
+  try {
+    const cachedFree = readServerAudioCache('free', contentHash);
+    if (cachedFree) {
+      return {
+        audioBase64: cachedFree.audioBase64,
+        modelUsed: cachedFree.modelUsed,
+        mimeType: cachedFree.mimeType,
+        providerUsed: cachedFree.providerUsed,
+        fromServerCache: true,
+      };
+    }
+    const freeRes = await synthesizeWithGoogleFreeTts(parts, targetLangCode);
+    writeServerAudioCache('free', contentHash, {
+      audioBase64: freeRes.audioBase64,
+      modelUsed: freeRes.modelUsed,
+      mimeType: freeRes.mimeType,
+      providerUsed: 'google-free-tts',
+      createdAt: new Date().toISOString(),
+    });
+    return {
+      ...freeRes,
+      providerUsed: 'google-free-tts',
+      fromServerCache: false,
+    };
+  } catch {
+    if (lastGeminiErr) {
+      throw lastGeminiErr;
+    }
+    throw Object.assign(new Error('No free TTS provider responded right now.'), {
+      status: 503,
+    });
+  }
+}
+
 async function createApp() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/tts-status', (_req: Request, res: Response) => {
     const geminiAvailable = Boolean(getServerGeminiKey());
@@ -1029,223 +1339,22 @@ async function createApp() {
   });
 
   app.post('/api/tts-scene', async (req: Request, res: Response) => {
-    let secretForRedaction = '';
+    const secretForRedaction = getServerGeminiKey();
     try {
-      const body = req.body as {
-        parts?: TtsPartInput[];
-        useLiteForSingle?: boolean;
-        targetLanguageCode?: string;
-        targetLanguageLabel?: string;
-        preferredTtsProvider?: 'auto' | 'gemini' | 'google_free';
-      };
-
-      const parts = Array.isArray(body?.parts) ? body.parts : [];
-      if (parts.length === 0) {
-        res.status(400).json({ error: 'Scene parts cannot be empty.' });
-        return;
-      }
-
-      const preferredProvider = body?.preferredTtsProvider ?? 'auto';
-      const targetLangCode = body?.targetLanguageCode?.trim() || 'auto';
-      const contentHash = buildSceneContentHash(parts, targetLangCode);
-
-      // 0. Check permanent server-side Gemini 3.8 disk cache first (ZERO repeat credits!)
-      if (preferredProvider !== 'google_free') {
-        const cachedGemini = readServerAudioCache('gemini', contentHash);
-        if (cachedGemini) {
-          res.json({
-            audioBase64: cachedGemini.audioBase64,
-            modelUsed: cachedGemini.modelUsed,
-            mimeType: cachedGemini.mimeType,
-            providerUsed: cachedGemini.providerUsed,
-            fromServerCache: true,
-          });
-          return;
-        }
-      }
-
-      // Direct Google Free Multi-Language TTS mode when selected
-      if (preferredProvider === 'google_free') {
-        const cachedFree = readServerAudioCache('free', contentHash);
-        if (cachedFree) {
-          res.json({
-            audioBase64: cachedFree.audioBase64,
-            modelUsed: cachedFree.modelUsed,
-            mimeType: cachedFree.mimeType,
-            providerUsed: cachedFree.providerUsed,
-            fromServerCache: true,
-          });
-          return;
-        }
-        const freeRes = await synthesizeWithGoogleFreeTts(parts, targetLangCode);
-        writeServerAudioCache('free', contentHash, {
-          audioBase64: freeRes.audioBase64,
-          modelUsed: freeRes.modelUsed,
-          mimeType: freeRes.mimeType,
-          providerUsed: 'google-free-tts',
-          createdAt: new Date().toISOString(),
-        });
-        res.json({
-          ...freeRes,
-          providerUsed: 'google-free-tts',
-          fromServerCache: false,
-        });
-        return;
-      }
-
-      const speakerVoiceMap = new Map<string, string>();
-      for (const part of parts) {
-        const tag = String(part.speakerTag || 'Narrator').trim();
-        const voice = String(part.voiceName || 'Puck').trim();
-        if (!speakerVoiceMap.has(tag)) {
-          speakerVoiceMap.set(tag, voice);
-        }
-      }
-
-      const uniqueSpeakers = Array.from(speakerVoiceMap.entries()).map(
-        ([speakerTag, voiceName]) => ({ speakerTag, voiceName })
-      );
-
-      if (uniqueSpeakers.length === 0 || uniqueSpeakers.length > 2) {
-        res.status(400).json({
-          error: 'Each scene block supports 1 or 2 speakers.',
-        });
-        return;
-      }
-
-      const langPrefix =
-        typeof body?.targetLanguageLabel === 'string' &&
-        body.targetLanguageLabel.trim()
-          ? `Speak naturally in ${body.targetLanguageLabel.trim()}. `
-          : '';
-
-      const primaryGeminiModel =
-        uniqueSpeakers.length === 2
-          ? 'gemini-3.8-flash-tts'
-          : body?.useLiteForSingle
-            ? 'gemini-3.8-flash-lite-tts'
-            : 'gemini-3.8-flash-tts';
-
-      const secondaryGeminiModel =
-        primaryGeminiModel === 'gemini-3.8-flash-tts'
-          ? 'gemini-3.8-flash-lite-tts'
-          : 'gemini-3.8-flash-tts';
-
-      let lastGeminiErr: unknown = null;
-
-      if (getServerGeminiKey()) {
-        const { ttsAi, apiKey } = getGeminiClients();
-        secretForRedaction = apiKey;
-
-        // Avoid exploding RPM/RPD quota with 10-22 sequential single-speaker calls on lite-tts when flash-tts hits quota
-        const candidateModels =
-          preferredProvider === 'auto' && parts.length > 4
-            ? ([primaryGeminiModel] as const)
-            : ([primaryGeminiModel, secondaryGeminiModel] as const);
-
-        for (const model of candidateModels) {
-          const cooldownUntil = geminiModelCooldownUntil.get(model) ?? 0;
-          if (preferredProvider === 'auto' && Date.now() < cooldownUntil) {
-            continue;
-          }
-          try {
-            const audioBase64 = await synthesizeWithGeminiModel({
-              ttsAi,
-              model,
-              parts,
-              uniqueSpeakers,
-              langPrefix,
-            });
-            geminiModelCooldownUntil.delete(model);
-            writeServerAudioCache('gemini', contentHash, {
-              audioBase64,
-              modelUsed: model,
-              mimeType: 'audio/wav',
-              providerUsed: model,
-              createdAt: new Date().toISOString(),
-            });
-            res.json({
-              audioBase64,
-              modelUsed: model,
-              mimeType: 'audio/wav',
-              providerUsed: model,
-              fromServerCache: false,
-            });
-            return;
-          } catch (err) {
-            lastGeminiErr = err;
-            const parsed = parseGeminiError(err, secretForRedaction);
-            if (parsed.status === 429) {
-              const cooldownMs =
-                parsed.quotaType === 'RPD'
-                  ? 15 * 60_000
-                  : Math.min(90_000, Math.max(30_000, (parsed.retryAfterSeconds ?? 45) * 1000));
-              geminiModelCooldownUntil.set(model, Date.now() + cooldownMs);
-              // In auto mode, immediately cascade to unlimited Google Free Multi-Language TTS rather than stalling on secondary Gemini model
-              if (preferredProvider === 'auto') {
-                break;
-              }
-            }
-          }
-        }
-      }
-
-      // If strictly Gemini-only mode was requested, surface the Gemini error cleanly
-      if (preferredProvider === 'gemini') {
-        const parsedErr = parseGeminiError(
-          lastGeminiErr ?? new Error('Server GEMINI_API_KEY is not configured.'),
-          secretForRedaction
-        );
-        res.status(parsedErr.status).json({
-          error: parsedErr.message,
-          quotaType: parsedErr.quotaType,
-          retryAfterSeconds: parsedErr.retryAfterSeconds,
-        });
-        return;
-      }
-
-      // Automatic Free Multi-Language Google TTS cascade when Gemini quota/503 is hit
-      try {
-        const cachedFree = readServerAudioCache('free', contentHash);
-        if (cachedFree) {
-          res.json({
-            audioBase64: cachedFree.audioBase64,
-            modelUsed: cachedFree.modelUsed,
-            mimeType: cachedFree.mimeType,
-            providerUsed: cachedFree.providerUsed,
-            fromServerCache: true,
-          });
-          return;
-        }
-        const freeRes = await synthesizeWithGoogleFreeTts(parts, targetLangCode);
-        writeServerAudioCache('free', contentHash, {
-          audioBase64: freeRes.audioBase64,
-          modelUsed: freeRes.modelUsed,
-          mimeType: freeRes.mimeType,
-          providerUsed: 'google-free-tts',
-          createdAt: new Date().toISOString(),
-        });
-        res.json({
-          ...freeRes,
-          providerUsed: 'google-free-tts',
-          fromServerCache: false,
-        });
-        return;
-      } catch {
-        if (lastGeminiErr) {
-          const parsedErr = parseGeminiError(lastGeminiErr, secretForRedaction);
-          res.status(parsedErr.status).json({
-            error: parsedErr.message,
-            quotaType: parsedErr.quotaType,
-            retryAfterSeconds: parsedErr.retryAfterSeconds,
-          });
-          return;
-        }
-        res.status(503).json({
-          error: 'No free TTS provider responded right now.',
-        });
-      }
+      const body = req.body as SynthesizeCoreParams;
+      const result = await synthesizeSceneCore(body);
+      res.json(result);
     } catch (err) {
+      const customStatus =
+        typeof (err as { status?: number })?.status === 'number'
+          ? (err as { status: number }).status
+          : undefined;
+      if (customStatus && customStatus < 500) {
+        res.status(customStatus).json({
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
       const parsedErr = parseGeminiError(err, secretForRedaction);
       res.status(parsedErr.status).json({
         error: parsedErr.message,
@@ -1254,6 +1363,7 @@ async function createApp() {
       });
     }
   });
+
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
@@ -1276,8 +1386,9 @@ async function createApp() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+  const host = process.env.HOST?.trim() || '0.0.0.0';
+  app.listen(PORT, host, () => {
+    console.log(`Server listening on http://${host}:${PORT}`);
   });
 }
 

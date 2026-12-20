@@ -9,6 +9,7 @@ import type {
 } from '../data/madamTypes';
 import {
   extractScriptMetadataAndBody,
+  isFemaleVoiceName,
   parseRawTextToTracks,
 } from '../data/storiesRegistry';
 
@@ -99,6 +100,7 @@ export function AddStoryModal({
   const [author, setAuthor] = useState('');
   const [episodeTitle, setEpisodeTitle] = useState('');
   const [voice, setVoice] = useState<PrebuiltVoiceName>('Puck');
+  const [voiceManuallySet, setVoiceManuallySet] = useState(false);
   const [ambience, setAmbience] = useState<AmbienceKind>('hotel_night');
   const [rawText, setRawText] = useState('');
 
@@ -123,6 +125,7 @@ export function AddStoryModal({
       setTitle(editingStory.title);
       setAuthor(editingStory.author);
       setVoice(editingStory.defaultVoice);
+      setVoiceManuallySet(true);
       setAmbience(editingStory.tracks[0]?.ambience ?? 'hotel_night');
       setEditableTracks(editingStory.tracks);
       setSelectedTrackIdx(0);
@@ -140,6 +143,7 @@ export function AddStoryModal({
       setAuthor('');
       setEpisodeTitle('');
       setVoice('Puck');
+      setVoiceManuallySet(false);
       setAmbience('hotel_night');
       setRawText('');
     }
@@ -173,6 +177,10 @@ export function AddStoryModal({
           }
           if (!author.trim() && meta.author) {
             setAuthor(meta.author);
+          }
+          if (meta.suggestedDefaultVoice) {
+            setVoice(meta.suggestedDefaultVoice);
+            setVoiceManuallySet(false);
           }
         }
       }
@@ -263,7 +271,21 @@ export function AddStoryModal({
           return;
         }
         const storyId = `story-${Date.now().toString(36)}`;
-        const tracks = parseRawTextToTracks(storyId, rawText, voice, ambience, 1);
+        const meta = extractScriptMetadataAndBody(rawText);
+        const resolvedDefaultVoice =
+          !voiceManuallySet &&
+          voice === 'Puck' &&
+          meta.suggestedDefaultVoice &&
+          isFemaleVoiceName(meta.suggestedDefaultVoice)
+            ? meta.suggestedDefaultVoice
+            : voice;
+        const tracks = parseRawTextToTracks(
+          storyId,
+          rawText,
+          resolvedDefaultVoice,
+          ambience,
+          1
+        );
         if (tracks.length === 0) {
           setFormError('গল্প থেকে কোনো পর্ব তৈরি করা যায়নি।');
           setSaving(false);
@@ -277,7 +299,11 @@ export function AddStoryModal({
           title: title.trim(),
           author: author.trim() || 'অজানা লেখক',
           subtitle: `${tracks.length} পর্বের অডিওবুক`,
-          defaultVoice: voice,
+          defaultVoice: resolvedDefaultVoice,
+          characterDirections:
+            meta.characterDirections.length > 0
+              ? meta.characterDirections
+              : undefined,
           isBuiltIn: false,
           createdAt: new Date().toISOString(),
           tracks,
@@ -414,9 +440,10 @@ export function AddStoryModal({
                   </label>
                   <select
                     value={voice}
-                    onChange={(e) =>
-                      setVoice(e.target.value as PrebuiltVoiceName)
-                    }
+                    onChange={(e) => {
+                      setVoice(e.target.value as PrebuiltVoiceName);
+                      setVoiceManuallySet(true);
+                    }}
                     className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] px-3 py-2.5 text-sm text-[#F4F1EA] focus:border-[#D95D39] focus:outline-none"
                   >
                     {VOICE_OPTIONS.map((v) => (
@@ -580,10 +607,17 @@ export function AddStoryModal({
                 onChange={(e) => {
                   const val = e.target.value;
                   setRawText(val);
-                  if (mode === 'new' && (!title.trim() || !author.trim()) && val.length > 40) {
+                  if (mode === 'new' && val.length > 40) {
                     const meta = extractScriptMetadataAndBody(val);
                     if (!title.trim() && meta.title) setTitle(meta.title);
                     if (!author.trim() && meta.author) setAuthor(meta.author);
+                    if (
+                      !voiceManuallySet &&
+                      meta.suggestedDefaultVoice &&
+                      isFemaleVoiceName(meta.suggestedDefaultVoice)
+                    ) {
+                      setVoice(meta.suggestedDefaultVoice);
+                    }
                   }
                 }}
                 placeholder="গল্প বা অডিওবুক স্ক্রিপ্ট পেস্ট করুন। প্রোডাকশন নির্দেশনা, ভয়েস কাস্ট, [SFX: ...] ও [বক্তা: ...] ট্যাগ অটো বাদ দিয়ে শুধু সংলাপ ও বর্ণনা থেকে গল্প তৈরি হবে..."

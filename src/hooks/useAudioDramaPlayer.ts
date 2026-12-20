@@ -2,11 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AudioStory,
   PrebuiltVoiceName,
+  ScriptCharacterDirection,
   ScriptCue,
   SpeakerId,
   StoryTrack,
 } from '../data/madamTypes';
-import { resolveVoiceForSpeaker } from '../data/storiesRegistry';
+import {
+  extractInlineActingDirection,
+  inferStoryDefaultVoice,
+  isFemaleVoiceName,
+  resolveVoiceForSpeaker,
+} from '../data/storiesRegistry';
 import {
   requestPersistentBrowserStorage,
   resolveAnyModeCachedSceneAudio,
@@ -81,13 +87,17 @@ function loadAudioLanguagePref(): AudioLanguageCode {
 export function buildSceneCacheKey(
   blockId: string,
   useExpressive: boolean,
-  audioLanguage: AudioLanguageCode = 'auto'
+  audioLanguage: AudioLanguageCode = 'auto',
+  femaleVoiceOverride?: PrebuiltVoiceName,
+  cleanTagVersion?: 'v2'
 ): string {
   const mode = useExpressive ? 'exp' : 'lite';
+  const voiceSuffix = femaleVoiceOverride ? `::${femaleVoiceOverride}` : '';
+  const tagSuffix = cleanTagVersion ? `::${cleanTagVersion}` : '';
   if (audioLanguage === 'auto' || audioLanguage === 'bn-BD') {
-    return `${blockId}::${mode}`;
+    return `${blockId}::${mode}${voiceSuffix}${tagSuffix}`;
   }
-  return `${blockId}::${mode}::${audioLanguage}`;
+  return `${blockId}::${mode}::${audioLanguage}${voiceSuffix}${tagSuffix}`;
 }
 
 const SPEAKER_TAG_MAP: Record<string, string> = {
@@ -109,17 +119,44 @@ const SPEAKER_TAG_MAP: Record<string, string> = {
   'ভূত ২': 'Ghost2',
   'গফুর মিয়া': 'GafurMia',
   বন্ধু: 'Friend',
+  বর্ণনা: 'Narrator',
+  বর্ণনাকারী: 'Narrator',
+  কথক: 'Narrator',
+  'কথক (নারী)': 'Narrator',
+  'কথক (পুরুষ)': 'Narrator',
+  নায়িকা: 'Heroine',
+  নায়িকা: 'Heroine',
+  ইয়াসির: 'Yasir',
+  ইয়াসির: 'Yasir',
+  শাশুড়ি: 'MotherInLaw',
+  শাশুড়ি: 'MotherInLaw',
+  মা: 'Mother',
+  বাবা: 'Father',
+  স্বামী: 'Husband',
+  স্ত্রী: 'Wife',
+  ভাই: 'Brother',
+  বোন: 'Sister',
+  ডাক্তার: 'Doctor',
+  পুলিশ: 'Police',
+  মেয়ে: 'Girl',
+  মেয়ে: 'Girl',
+  ছেলে: 'Boy',
+  সুমু: 'Sumu',
+  রানা: 'Rana',
+  'কালু কাকা': 'KaluKaka',
+  'গ্রামের মানুষ': 'Villager',
 };
 
 function toSafeSpeakerTag(speaker: string): string {
-  if (SPEAKER_TAG_MAP[speaker]) return SPEAKER_TAG_MAP[speaker];
-  const ascii = speaker.replace(/[^a-zA-Z0-9]/g, '');
+  const normalized = speaker.trim();
+  if (SPEAKER_TAG_MAP[normalized]) return SPEAKER_TAG_MAP[normalized];
+  const ascii = normalized.replace(/[^a-zA-Z0-9]/g, '');
   if (ascii.length >= 2) return ascii.slice(0, 20);
   let hash = 0;
-  for (let i = 0; i < speaker.length; i++) {
-    hash = (hash * 31 + speaker.charCodeAt(i)) >>> 0;
+  for (let i = 0; i < normalized.length; i++) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
   }
-  return `Voice${hash.toString(36).slice(0, 6)}`;
+  return `Speaker${(hash % 89) + 10}`;
 }
 
 export interface SceneBlock {
@@ -137,7 +174,8 @@ const MAX_BLOCK_CUES = 22;
 
 export function buildTrackSceneBlocks(
   track: StoryTrack | undefined,
-  defaultVoice: PrebuiltVoiceName
+  defaultVoice: PrebuiltVoiceName,
+  storyDirections?: ScriptCharacterDirection[]
 ): SceneBlock[] {
   if (!track || track.cues.length === 0) return [];
   const cues = track.cues;
@@ -166,7 +204,12 @@ export function buildTrackSceneBlocks(
 
   for (let i = 0; i < cues.length; i++) {
     const cue = cues[i];
-    const voice = resolveVoiceForSpeaker(cue.speaker, defaultVoice).prebuiltVoice;
+    const voice = resolveVoiceForSpeaker(
+      cue.speaker,
+      defaultVoice,
+      undefined,
+      storyDirections
+    ).prebuiltVoice;
     const cueLen = cue.text.length;
 
     const alreadyHasSpeaker = currentSpeakers.has(cue.speaker);
@@ -209,11 +252,15 @@ export function buildTrackSceneBlocks(
       if (movedCue.speaker !== last.cues[0].speaker) {
         const movedVoice = resolveVoiceForSpeaker(
           movedCue.speaker,
-          defaultVoice
+          defaultVoice,
+          undefined,
+          storyDirections
         ).prebuiltVoice;
         const lastVoice = resolveVoiceForSpeaker(
           last.cues[0].speaker,
-          defaultVoice
+          defaultVoice,
+          undefined,
+          storyDirections
         ).prebuiltVoice;
         if (movedVoice !== lastVoice) {
           prev.cues.pop();
@@ -320,24 +367,47 @@ export function useAudioDramaPlayer(
     [activeStory, trackIndex]
   );
 
+  const effectiveDefaultVoice = useMemo<PrebuiltVoiceName>(
+    () => (activeStory ? inferStoryDefaultVoice(activeStory) : 'Puck'),
+    [activeStory]
+  );
+
   const trackBlocks = useMemo(
     () =>
       buildTrackSceneBlocks(
         activeTrack,
-        activeStory?.defaultVoice ?? 'Puck'
+        effectiveDefaultVoice,
+        activeStory?.characterDirections
       ),
-    [activeStory?.defaultVoice, activeTrack]
+    [activeStory?.characterDirections, activeTrack, effectiveDefaultVoice]
   );
 
   const activeBlock = trackBlocks[activeBlockIndex] ?? trackBlocks[0] ?? null;
+
+  const getStoryFemaleVoiceOverride = useCallback(
+    (story: AudioStory): PrebuiltVoiceName | undefined => {
+      if (story.isBuiltIn) return undefined;
+      const inferred = inferStoryDefaultVoice(story);
+      return isFemaleVoiceName(inferred) ? inferred : undefined;
+    },
+    []
+  );
 
   const getSceneCacheKey = useCallback(
     (
       block: SceneBlock,
       useExpressive: boolean,
-      lang: AudioLanguageCode = audioLanguage
-    ) => buildSceneCacheKey(block.id, useExpressive, lang),
-    [audioLanguage]
+      lang: AudioLanguageCode = audioLanguage,
+      story: AudioStory | undefined = activeStory
+    ) =>
+      buildSceneCacheKey(
+        block.id,
+        useExpressive,
+        lang,
+        story ? getStoryFemaleVoiceOverride(story) : undefined,
+        story && !story.isBuiltIn ? 'v2' : undefined
+      ),
+    [activeStory, audioLanguage, getStoryFemaleVoiceOverride]
   );
 
   const revokeActiveObjectUrl = useCallback(() => {
@@ -407,8 +477,8 @@ export function useAudioDramaPlayer(
       providerUsed: string;
     }> => {
       const mode = useExpressive ? 'exp' : 'lite';
-      const sceneKey = getSceneCacheKey(block, useExpressive, targetLang);
-      const altSceneKey = getSceneCacheKey(block, !useExpressive, targetLang);
+      const sceneKey = getSceneCacheKey(block, useExpressive, targetLang, story);
+      const altSceneKey = getSceneCacheKey(block, !useExpressive, targetLang, story);
 
       // 1. Offline local cache first (checks both exp & lite so already-listened Gemini 3.8 clips NEVER spend another credit)
       const localCached = await resolveAnyModeCachedSceneAudio(
@@ -451,24 +521,37 @@ export function useAudioDramaPlayer(
         text: string;
       }> = [];
 
+      const effectiveVoice = inferStoryDefaultVoice(story);
       for (const cue of block.cues) {
-        const profile = resolveVoiceForSpeaker(cue.speaker, story.defaultVoice);
+        const profile = resolveVoiceForSpeaker(
+          cue.speaker,
+          effectiveVoice,
+          undefined,
+          story.characterDirections
+        );
         const speakerTag = toSafeSpeakerTag(cue.speaker);
-        const style = `${profile.styleDirective}. Delivery: ${cue.delivery}`;
+        const { cleanText, direction: inlineDir } = extractInlineActingDirection(
+          cue.text
+        );
+        if (!cleanText) continue;
+        const deliveryParts = [cue.delivery, inlineDir].filter(Boolean).join(', ');
+        const style = deliveryParts
+          ? `${profile.styleDirective}. Delivery: ${deliveryParts}`
+          : profile.styleDirective;
         const prev = parts[parts.length - 1];
         if (
           prev &&
           prev.speakerTag === speakerTag &&
           prev.voiceName === profile.prebuiltVoice
         ) {
-          prev.text = `${prev.text} ${cue.text}`;
+          prev.text = `${prev.text} ${cleanText}`;
         } else {
           parts.push({
             speakerTag,
             voiceName: profile.prebuiltVoice,
             gender: profile.gender,
             style,
-            text: cue.text,
+            text: cleanText,
           });
         }
       }
@@ -678,7 +761,8 @@ export function useAudioDramaPlayer(
           },
         },
         audioLanguage,
-        targetStory.defaultVoice
+        inferStoryDefaultVoice(targetStory),
+        targetStory.characterDirections
       );
     },
     [audioLanguage, scheduleNextAfterBlock]
@@ -700,7 +784,12 @@ export function useAudioDramaPlayer(
         setIsLoading(false);
         return;
       }
-      const blocks = buildTrackSceneBlocks(track, targetStory.defaultVoice);
+      const effectiveVoice = inferStoryDefaultVoice(targetStory);
+      const blocks = buildTrackSceneBlocks(
+        track,
+        effectiveVoice,
+        targetStory.characterDirections
+      );
       const block = blocks[targetBlockIdx];
       if (!block) {
         setIsPlaying(false);
@@ -745,8 +834,18 @@ export function useAudioDramaPlayer(
       }
 
       // Check local offline cache first across both Drama & Lite modes so already-saved clips never call the API
-      const sceneKey = getSceneCacheKey(block, useExpressive, audioLanguage);
-      const altSceneKey = getSceneCacheKey(block, !useExpressive, audioLanguage);
+      const sceneKey = getSceneCacheKey(
+        block,
+        useExpressive,
+        audioLanguage,
+        targetStory
+      );
+      const altSceneKey = getSceneCacheKey(
+        block,
+        !useExpressive,
+        audioLanguage,
+        targetStory
+      );
       const preCached = await resolveAnyModeCachedSceneAudio(
         sceneKey,
         altSceneKey

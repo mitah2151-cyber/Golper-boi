@@ -1,6 +1,11 @@
 import { App as CapApp } from '@capacitor/app';
 import { SplashScreen } from '@capacitor/splash-screen';
-import { Archive, BookOpen, Headphones, Settings } from 'lucide-react';
+import {
+  Archive,
+  BookOpen,
+  Headphones,
+  Settings,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AddStoryModal } from './components/AddStoryModal';
 import { AudioPlayerShell } from './components/AudioPlayerShell';
@@ -23,6 +28,7 @@ import {
   deleteTrackAudio,
   formatBytesBn,
   getAudioStorageSummary,
+  requestPersistentBrowserStorage,
   type StoryStorageBreakdown,
 } from './services/audioStorage';
 import {
@@ -99,6 +105,7 @@ export default function App() {
     (async () => {
       try {
         const initialStories = await initDatabaseAndLoadStories();
+        void requestPersistentBrowserStorage();
         if (active && initialStories.length > 0) {
           setStories(initialStories);
         }
@@ -243,27 +250,31 @@ export default function App() {
       : strings.deviceVoiceActive;
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#11100F] text-[#F4F1EA]">
-      {/* Compact Safe-Area Top Header */}
+    <div className="mx-auto flex min-h-screen w-full max-w-lg flex-col bg-[#11100F] text-[#F4F1EA] sm:border-x sm:border-[#221F1D]">
+      {/* Compact Safe-Area Phone Top Header */}
       <header className="sticky top-0 z-30 border-b border-[#262320] bg-[#11100F]/95 pt-[env(safe-area-inset-top)] backdrop-blur-xs">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+        <div className="flex items-center justify-between gap-2 px-4 py-3">
           <div className="min-w-0">
-            <span className="block truncate font-serif text-lg font-bold tracking-tight text-[#F4F1EA] sm:text-xl">
+            <span className="block truncate font-serif text-lg font-bold tracking-tight text-[#F4F1EA]">
               {strings.appName}
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-3 text-xs sm:gap-4">
+          <div className="flex shrink-0 items-center gap-2.5 text-[11px]">
             {totalClips > 0 && (
-              <span className="hidden text-[#A8A29E] tabular-nums md:inline">
-                {strings.offlineLabel}: {formatBytesBn(totalBytes)}
-              </span>
+              <button
+                type="button"
+                onClick={() => setActiveTab('backup')}
+                className="hidden cursor-pointer text-[#A8A29E] tabular-nums hover:text-[#F4F1EA] min-[390px]:inline"
+              >
+                {formatBytesBn(totalBytes)}
+              </button>
             )}
 
             <div
               role="group"
               aria-label={strings.uiLanguageTitle}
-              className="flex items-center gap-1.5 text-[11px]"
+              className="flex items-center gap-1.5"
             >
               {UI_LANGUAGE_OPTIONS.map((opt, idx) => (
                 <span key={opt.code} className="inline-flex items-center gap-1.5">
@@ -295,7 +306,7 @@ export default function App() {
       </header>
 
       {/* Main Scrollable Content (Bottom Padding for Mobile Tab Bar) */}
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-5 pb-28 sm:px-6">
+      <main className="w-full flex-1 px-4 pt-4 pb-28">
         {!dbInitialized ? (
           <div className="py-16 text-center text-xs text-[#A8A29E]">
             {strings.loadingLibrary}
@@ -405,7 +416,7 @@ export default function App() {
         aria-label="প্রধান নেভিগেশন"
         className="fixed inset-x-0 bottom-0 z-40 border-t border-[#262320] bg-[#161412]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xs"
       >
-        <div className="mx-auto grid max-w-5xl grid-cols-4">
+        <div className="mx-auto grid max-w-lg grid-cols-4 sm:border-x sm:border-[#221F1D]">
           <button
             type="button"
             onClick={() => setActiveTab('player')}

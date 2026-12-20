@@ -1,6 +1,10 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorSQLite } from '@capacitor-community/sqlite';
-import { BUILTIN_STORIES } from '../data/storiesRegistry';
+import {
+  BUILTIN_STORIES,
+  inferStoryDefaultVoice,
+  sanitizeStoryForStoryOnly,
+} from '../data/storiesRegistry';
 import type {
   AmbienceKind,
   AudioStory,
@@ -254,21 +258,61 @@ export async function getAllStories(): Promise<AudioStory[]> {
       tracksByStory.set(sId, list);
     }
 
-    return (storyRows.values ?? []).map((row) => ({
-      id: String(row.id),
-      title: String(row.title),
-      author: String(row.author),
-      subtitle: String(row.subtitle),
-      defaultVoice: (row.default_voice as PrebuiltVoiceName) || 'Puck',
-      isBuiltIn: Number(row.is_builtin) === 1,
-      createdAt: String(row.created_at),
-      tracks: tracksByStory.get(String(row.id)) ?? [],
-    }));
+    const loadedStories = (storyRows.values ?? []).map((row) => {
+      const id = String(row.id);
+      const builtinMatch = BUILTIN_STORIES.find((b) => b.id === id);
+      const story: AudioStory = {
+        id,
+        title: String(row.title),
+        author: String(row.author),
+        subtitle: String(row.subtitle),
+        defaultVoice: (row.default_voice as PrebuiltVoiceName) || 'Puck',
+        isBuiltIn: Number(row.is_builtin) === 1,
+        createdAt: String(row.created_at),
+        characterDirections: builtinMatch?.characterDirections,
+        tracks: tracksByStory.get(id) ?? [],
+      };
+      return {
+        ...story,
+        defaultVoice: inferStoryDefaultVoice(story),
+      };
+    });
+
+    const sanitizedStories: AudioStory[] = [];
+    for (const st of loadedStories) {
+      const { story: cleanStory, changedTrackIds } = sanitizeStoryForStoryOnly(st);
+      if (changedTrackIds.length > 0) {
+        await upsertNativeStory(cleanStory).catch(() => undefined);
+        for (const trId of changedTrackIds) {
+          await deleteAudioCacheRecordsByTrack(trId).catch(() => undefined);
+        }
+      }
+      sanitizedStories.push({
+        ...cleanStory,
+        defaultVoice: inferStoryDefaultVoice(cleanStory),
+      });
+    }
+    return sanitizedStories;
   }
 
   const db = await openWebIdb();
   const stories = await idbGetAll<AudioStory>(db, 'stories');
-  return stories.sort((a, b) => {
+  const sanitizedWebStories: AudioStory[] = [];
+  for (const st of stories) {
+    const { story: cleanStory, changedTrackIds } = sanitizeStoryForStoryOnly(st);
+    const normalized: AudioStory = {
+      ...cleanStory,
+      defaultVoice: inferStoryDefaultVoice(cleanStory),
+    };
+    if (changedTrackIds.length > 0) {
+      await idbPut(db, 'stories', normalized).catch(() => undefined);
+      for (const trId of changedTrackIds) {
+        await deleteAudioCacheRecordsByTrack(trId).catch(() => undefined);
+      }
+    }
+    sanitizedWebStories.push(normalized);
+  }
+  return sanitizedWebStories.sort((a, b) => {
     if (a.isBuiltIn !== b.isBuiltIn) return a.isBuiltIn ? -1 : 1;
     return a.createdAt.localeCompare(b.createdAt);
   });

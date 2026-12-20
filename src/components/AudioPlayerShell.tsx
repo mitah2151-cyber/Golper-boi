@@ -176,12 +176,12 @@ export function AudioPlayerShell({
         </div>
       </section>
 
-      {/* Main 2-Column Audio Deck & Playlist (Zero Images, Zero Script Text) */}
-      <div className="grid items-start gap-6 lg:grid-cols-12">
+      {/* Main Single-Column Phone Audio Deck & Playlist */}
+      <div className="grid items-start gap-5">
         {/* Audio Player Deck */}
         <section
           aria-label="এখন বাজছে"
-          className="border border-[#262320] bg-[#181614] p-5 sm:p-7 lg:col-span-7"
+          className="border border-[#262320] bg-[#181614] p-5"
         >
           <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-[#A8A29E] tabular-nums">
             <span>
@@ -489,7 +489,7 @@ export function AudioPlayerShell({
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-1.5">
                 <span className="text-[#78716C]">{strings.speedLabel}</span>
                 <div className="flex gap-1">
@@ -571,7 +571,7 @@ export function AudioPlayerShell({
         {/* Playlist / Tracklist */}
         <aside
           aria-label={strings.playlistTitle}
-          className="border border-[#262320] bg-[#161412] lg:col-span-5"
+          className="border border-[#262320] bg-[#161412]"
         >
           <div className="flex items-center justify-between border-b border-[#262320] px-5 py-4">
             <h2 className="font-serif text-lg font-bold text-[#F4F1EA]">
