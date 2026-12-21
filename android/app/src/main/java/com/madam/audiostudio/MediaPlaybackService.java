@@ -29,7 +29,7 @@ public class MediaPlaybackService extends Service {
 
     private MediaSession mediaSession;
     private PowerManager.WakeLock wakeLock;
-    private String currentTitle = "ম্যাডাম অডিও স্টুডিও";
+    private String currentTitle = "Golper Boi";
     private String currentSubtitle = "অডিও ড্রামা";
     private boolean currentIsPlaying = false;
 
@@ -144,7 +144,7 @@ public class MediaPlaybackService extends Service {
         MediaMetadata metadata = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, currentSubtitle)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, "ম্যাডাম অডিও স্টুডিও")
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, "Golper Boi")
                 .build();
         mediaSession.setMetadata(metadata);
 

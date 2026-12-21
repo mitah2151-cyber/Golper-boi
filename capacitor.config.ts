@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.madam.audiostudio',
-  appName: 'ম্যাডাম অডিও স্টুডিও',
+  appName: 'Golper Boi',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

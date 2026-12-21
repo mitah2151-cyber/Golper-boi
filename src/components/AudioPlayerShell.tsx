@@ -27,6 +27,7 @@ import type {
   QuotaErrorInfo,
   SceneBlock,
 } from '../hooks/useAudioDramaPlayer';
+import type { AtmosphereSnapshot } from '../utils/ambienceEngine';
 
 interface AudioPlayerShellProps {
   stories: AudioStory[];
@@ -50,6 +51,7 @@ interface AudioPlayerShellProps {
   playbackRate: number;
   expressive: boolean;
   ambienceEnabled: boolean;
+  atmosphereSnapshot?: AtmosphereSnapshot;
   autoAdvance: boolean;
   cachedTrackCounts: Map<string, number>;
   onSelectStory: (storyId: string) => void;
@@ -104,6 +106,7 @@ export function AudioPlayerShell({
   playbackRate,
   expressive,
   ambienceEnabled,
+  atmosphereSnapshot,
   autoAdvance,
   cachedTrackCounts,
   onSelectStory,
@@ -541,6 +544,14 @@ export function AudioPlayerShell({
                     </>
                   )}
                 </button>
+                {ambienceEnabled && atmosphereSnapshot && (
+                  <span className="truncate text-[10px] text-[#A8A29E]">
+                    {atmosphereSnapshot.moodLabelBn}
+                    {atmosphereSnapshot.activeSfxLabelBn
+                      ? ` · SFX: ${atmosphereSnapshot.activeSfxLabelBn}`
+                      : ''}
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-col gap-1.5">

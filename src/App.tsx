@@ -336,6 +336,7 @@ export default function App() {
             playbackRate={player.playbackRate}
             expressive={player.expressive}
             ambienceEnabled={player.ambienceEnabled}
+            atmosphereSnapshot={player.atmosphereSnapshot}
             autoAdvance={player.autoAdvance}
             cachedTrackCounts={byTrackId}
             onSelectStory={(id) => player.selectStory(id, false)}

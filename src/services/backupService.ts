@@ -87,6 +87,8 @@ const SPEAKER_TAG_MAP: Record<string, string> = {
   রানা: 'Rana',
   'কালু কাকা': 'KaluKaka',
   'গ্রামের মানুষ': 'Villager',
+  বিষ্ণু: 'Bishnu',
+  নকুল: 'Nokul',
 };
 
 function toSafeTag(speaker: string): string {
@@ -303,7 +305,7 @@ export async function exportBackupZip(options: {
     onProgress?.(100, 'শেয়ার মেনু খোলা হচ্ছে...');
     try {
       await Share.share({
-        title: 'ম্যাডাম অডিও স্টুডিও অডিও ব্যাকআপ',
+        title: 'Golper Boi অডিও ব্যাকআপ',
         text: `গল্প ও ${audioRecords.length}টি অডিও ফাইল ব্যাকআপ ZIP (API Key বাদে)`,
         url: saved.uri,
         dialogTitle: 'অডিও ব্যাকআপ ZIP সংরক্ষণ বা শেয়ার করুন',

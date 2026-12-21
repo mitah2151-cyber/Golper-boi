@@ -58,7 +58,7 @@ export interface AppStrings {
 }
 
 const BN_STRINGS: AppStrings = {
-  appName: 'ম্যাডাম অডিও স্টুডিও',
+  appName: 'Golper Boi',
   navPlayer: 'প্লেয়ার',
   navLibrary: 'গল্পসমূহ',
   navBackup: 'স্টোরেজ',
@@ -120,7 +120,7 @@ const BN_STRINGS: AppStrings = {
 };
 
 const EN_STRINGS: AppStrings = {
-  appName: 'Madam Audio Studio',
+  appName: 'Golper Boi',
   navPlayer: 'Player',
   navLibrary: 'Stories',
   navBackup: 'Storage',

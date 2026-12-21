@@ -75,7 +75,7 @@ export async function updateLockScreenNotification(params: {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: params.title,
         artist: params.subtitle,
-        album: 'ম্যাডাম অডিও স্টুডিও',
+        album: 'Golper Boi',
       });
       navigator.mediaSession.playbackState = params.isPlaying
         ? 'playing'

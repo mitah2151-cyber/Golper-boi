@@ -53,7 +53,7 @@ public class MediaControlPlugin extends Plugin {
 
     @PluginMethod
     public void updatePlaybackState(PluginCall call) {
-        String title = call.getString("title", "ম্যাডাম অডিও স্টুডিও");
+        String title = call.getString("title", "Golper Boi");
         String subtitle = call.getString("subtitle", "অডিও ড্রামা");
         boolean isPlaying = Boolean.TRUE.equals(call.getBoolean("isPlaying", false));
 

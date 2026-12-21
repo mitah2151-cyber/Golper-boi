@@ -312,10 +312,10 @@ export function SettingsView({
         <div className="flex items-center justify-between gap-4 py-4">
           <div>
             <p className="text-sm font-semibold text-[#F4F1EA]">
-              পটভূমি আবহসংগীত (Ambience)
+              পরিবেশভিত্তিক মিউজিক ও প্রাসঙ্গিক SFX
             </p>
             <p className="text-xs text-[#A8A29E]">
-              দৃশ্য অনুযায়ী হালকা সাগরতীর, ক্লাসরুম বা রাতের আবহ
+              সাধারণ বর্ণনায় শান্ত আবহ থাকে; প্রয়োজন অনুযায়ী হাঁটার শব্দ, পানির উপর হাঁটা, রাতের ঝিঁঝিঁ পোকা, দরজায় ধাক্কা, পালানোর সময় পেছনে ভয়ংকর হাসি ও বজ্রপাত বাজে
             </p>
           </div>
           <button

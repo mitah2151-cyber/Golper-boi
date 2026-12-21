@@ -17,6 +17,10 @@ import {
   EK_MUTHO_BHALOBASHA_VOICE_CAST,
 } from './ekMuthoBhalobashaStory';
 import {
+  NOKUL_STORY,
+  NOKUL_VOICE_CAST,
+} from './nokulStory';
+import {
   OSHORIRI_STORY,
   OSHORIRI_VOICE_CAST,
 } from './oshoririStory';
@@ -58,6 +62,7 @@ export const BUILTIN_STORIES: AudioStory[] = [
   PETNIR_JAMAI_STORY,
   EK_MUTHO_BHALOBASHA_STORY,
   OSHORIRI_STORY,
+  NOKUL_STORY,
 ];
 
 const ALL_KNOWN_VOICE_CAST = [
@@ -65,6 +70,7 @@ const ALL_KNOWN_VOICE_CAST = [
   ...PETNIR_JAMAI_VOICE_CAST,
   ...EK_MUTHO_BHALOBASHA_VOICE_CAST,
   ...OSHORIRI_VOICE_CAST,
+  ...NOKUL_VOICE_CAST,
 ];
 
 export function isFemaleVoiceName(voice: PrebuiltVoiceName): boolean {

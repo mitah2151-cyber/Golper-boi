@@ -42,10 +42,25 @@ import {
   clearLockScreenNotification,
   updateLockScreenNotification,
 } from '../services/mediaSessionBridge';
-import { ambienceEngine } from '../utils/ambienceEngine';
+import {
+  ambienceEngine,
+  type AtmosphereSnapshot,
+} from '../utils/ambienceEngine';
 
 const VOICE_SOURCE_PREF_KEY = 'madam_voice_source_pref_v1';
 const AUDIO_LANG_PREF_KEY = 'madam_audio_lang_pref_v1';
+const AMBIENCE_PREF_KEY = 'madam_ambience_enabled_v1';
+
+function loadAmbiencePref(): boolean {
+  try {
+    const raw = localStorage.getItem(AMBIENCE_PREF_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    if (raw === '1' || raw === 'true') return true;
+  } catch {
+    // Ignore storage issues
+  }
+  return true;
+}
 
 export type VoiceSourcePreference =
   | 'auto'
@@ -152,6 +167,8 @@ const SPEAKER_TAG_MAP: Record<string, string> = {
   রানা: 'Rana',
   'কালু কাকা': 'KaluKaka',
   'গ্রামের মানুষ': 'Villager',
+  বিষ্ণু: 'Bishnu',
+  নকুল: 'Nokul',
 };
 
 function toSafeSpeakerTag(speaker: string): string {
@@ -313,7 +330,13 @@ export function useAudioDramaPlayer(
 
   const [playbackRate, setPlaybackRate] = useState(1);
   const [expressive, setExpressive] = useState(true);
-  const [ambienceEnabled, setAmbienceEnabled] = useState(false);
+  const [ambienceEnabled, setAmbienceEnabled] = useState<boolean>(() => {
+    const initial = loadAmbiencePref();
+    ambienceEngine.setEnabled(initial, 'hotel_night');
+    return initial;
+  });
+  const [atmosphereSnapshot, setAtmosphereSnapshot] =
+    useState<AtmosphereSnapshot>(() => ambienceEngine.getSnapshot());
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [voiceSourcePreference, setVoiceSourcePreferenceState] =
     useState<VoiceSourcePreference>(() => loadVoiceSourcePref());
@@ -447,6 +470,8 @@ export function useAudioDramaPlayer(
       audio.currentTime = 0;
     }
     revokeActiveObjectUrl();
+    ambienceEngine.setPlaybackActive(false);
+    ambienceEngine.resetCueTrigger();
   }, [clearScheduledPause, revokeActiveObjectUrl]);
 
   const setAudioLanguage = useCallback(
@@ -820,7 +845,13 @@ export function useAudioDramaPlayer(
       setIsLoading(true);
       setIsPlaying(true);
 
-      ambienceEngine.setScene(track.ambience);
+      ambienceEngine.resetCueTrigger();
+      ambienceEngine.setScene(track.ambience, {
+        storyId: targetStory.id,
+        storyTitle: targetStory.title,
+        cue: block.cues[0],
+      });
+      ambienceEngine.setPlaybackActive(true);
 
       // Direct Device TTS mode or forced zero-key fallback
       if (forceDeviceTts || voiceSourcePreference === 'device') {
@@ -1170,7 +1201,12 @@ export function useAudioDramaPlayer(
       void clearLockScreenNotification();
 
       if (target.tracks[0]) {
-        ambienceEngine.setScene(target.tracks[0].ambience);
+        ambienceEngine.resetCueTrigger();
+        ambienceEngine.setScene(target.tracks[0].ambience, {
+          storyId: target.id,
+          storyTitle: target.title,
+          cue: target.tracks[0].cues[0],
+        });
       }
       if (autoStart) {
         void playBlockAt(target, 0, 0, expressive, playbackRate, autoAdvance);
@@ -1228,6 +1264,7 @@ export function useAudioDramaPlayer(
       if (isPlaying) {
         void deviceTtsSequencer.pause();
         setIsPlaying(false);
+        ambienceEngine.setPlaybackActive(false);
         void updateLockScreenNotification({
           title: activeTrack.title,
           subtitle: `${activeStory.title} · বিরতি`,
@@ -1238,6 +1275,7 @@ export function useAudioDramaPlayer(
       if (deviceTtsSequencer.getDuration() > 0) {
         void deviceTtsSequencer.resume();
         setIsPlaying(true);
+        ambienceEngine.setPlaybackActive(true);
         void updateLockScreenNotification({
           title: activeTrack.title,
           subtitle: `${activeStory.title} · ডিভাইস ভয়েস`,
@@ -1252,6 +1290,7 @@ export function useAudioDramaPlayer(
       if (isPlaying) {
         audio.pause();
         setIsPlaying(false);
+        ambienceEngine.setPlaybackActive(false);
         void updateLockScreenNotification({
           title: activeTrack.title,
           subtitle: `${activeStory.title} · বিরতি`,
@@ -1266,6 +1305,7 @@ export function useAudioDramaPlayer(
       ) {
         void audio.play();
         setIsPlaying(true);
+        ambienceEngine.setPlaybackActive(true);
         void updateLockScreenNotification({
           title: activeTrack.title,
           subtitle: `${activeStory.title} · অংশ ${activeBlockIndex + 1}/${trackBlocks.length}`,
@@ -1423,16 +1463,64 @@ export function useAudioDramaPlayer(
     if (!activeTrack) return;
     setAmbienceEnabled((prev) => {
       const next = !prev;
+      try {
+        localStorage.setItem(AMBIENCE_PREF_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage issues
+      }
       ambienceEngine.setEnabled(next, activeTrack.ambience);
       return next;
     });
   }, [activeTrack]);
 
   useEffect(() => {
-    if (ambienceEnabled && activeTrack) {
-      ambienceEngine.setScene(activeTrack.ambience);
+    return ambienceEngine.subscribe(setAtmosphereSnapshot);
+  }, []);
+
+  // Dynamically sync background music mood & SFX to the active scene cue as audio progresses
+  useEffect(() => {
+    if (!activeTrack) return;
+    const block = trackBlocks[activeBlockIndex];
+    if (!block || block.cues.length === 0) {
+      ambienceEngine.setScene(activeTrack.ambience, {
+        storyId: activeStory?.id,
+        storyTitle: activeStory?.title,
+      });
+      return;
     }
-  }, [activeTrack, ambienceEnabled]);
+
+    let estimatedCue = block.cues[0];
+    if (duration > 0 && currentTime > 0) {
+      const ratio = Math.max(0, Math.min(0.9999, currentTime / duration));
+      const targetChar = ratio * Math.max(1, block.totalChars);
+      let acc = 0;
+      for (const cue of block.cues) {
+        acc += cue.text.length;
+        if (targetChar <= acc) {
+          estimatedCue = cue;
+          break;
+        }
+      }
+    }
+
+    ambienceEngine.updateCueContext({
+      fallbackAmbience: activeTrack.ambience,
+      storyId: activeStory?.id,
+      storyTitle: activeStory?.title,
+      cue: estimatedCue,
+      isPlaying: isPlaying && ambienceEnabled,
+    });
+  }, [
+    activeBlockIndex,
+    activeStory?.id,
+    activeStory?.title,
+    activeTrack,
+    ambienceEnabled,
+    currentTime,
+    duration,
+    isPlaying,
+    trackBlocks,
+  ]);
 
   useEffect(() => {
     let cleanup: (() => void) | null = null;
@@ -1509,6 +1597,7 @@ export function useAudioDramaPlayer(
     playbackRate,
     expressive,
     ambienceEnabled,
+    atmosphereSnapshot,
     autoAdvance,
     setVoiceSourcePreference,
     setAudioLanguage,
