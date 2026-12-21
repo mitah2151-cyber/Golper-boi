@@ -47,10 +47,16 @@ import { ambienceEngine } from '../utils/ambienceEngine';
 const VOICE_SOURCE_PREF_KEY = 'madam_voice_source_pref_v1';
 const AUDIO_LANG_PREF_KEY = 'madam_audio_lang_pref_v1';
 
-export type VoiceSourcePreference = 'auto' | 'gemini' | 'google_free' | 'device';
+export type VoiceSourcePreference =
+  | 'auto'
+  | 'gemini'
+  | 'cartesia'
+  | 'google_free'
+  | 'device';
 export type ActivePlaybackEngine =
   | 'cache'
   | 'gemini'
+  | 'cartesia'
   | 'google_free'
   | 'device'
   | null;
@@ -60,6 +66,7 @@ function loadVoiceSourcePref(): VoiceSourcePreference {
     const raw = localStorage.getItem(VOICE_SOURCE_PREF_KEY);
     if (
       raw === 'gemini' ||
+      raw === 'cartesia' ||
       raw === 'google_free' ||
       raw === 'device' ||
       raw === 'auto'
@@ -314,6 +321,7 @@ export function useAudioDramaPlayer(
     () => loadAudioLanguagePref()
   );
   const [serverGeminiAvailable, setServerGeminiAvailable] = useState(false);
+  const [serverCartesiaAvailable, setServerCartesiaAvailable] = useState(false);
   const [freeApisStatus, setFreeApisStatus] =
     useState<ServerFreeApiStatus | null>(null);
   const [activePlaybackEngine, setActivePlaybackEngine] =
@@ -342,6 +350,7 @@ export function useAudioDramaPlayer(
     void fetchServerFreeApiStatus(true).then((status) => {
       setFreeApisStatus(status);
       setServerGeminiAvailable(status.serverGeminiAvailable);
+      setServerCartesiaAvailable(status.serverCartesiaAvailable);
     });
   }, []);
 
@@ -863,6 +872,7 @@ export function useAudioDramaPlayer(
       const status = await fetchServerFreeApiStatus();
       setFreeApisStatus(status);
       setServerGeminiAvailable(status.serverGeminiAvailable);
+      setServerCartesiaAvailable(status.serverCartesiaAvailable);
       const serverReachable = await checkServerReachable();
 
       if (!preCached && !serverReachable) {
@@ -896,9 +906,11 @@ export function useAudioDramaPlayer(
       const preferredProvider: ServerTtsProviderMode =
         voiceSourcePreference === 'google_free'
           ? 'google_free'
-          : voiceSourcePreference === 'gemini'
-            ? 'gemini'
-            : 'auto';
+          : voiceSourcePreference === 'cartesia'
+            ? 'cartesia'
+            : voiceSourcePreference === 'gemini'
+              ? 'gemini'
+              : 'auto';
 
       try {
         const { url, isObjectUrl, fromCache, translated, providerUsed } =
@@ -920,22 +932,41 @@ export function useAudioDramaPlayer(
         }
 
         const isGoogleFree = providerUsed === 'google-free-tts';
+        const isCartesia =
+          providerUsed === 'cartesia-sonic' ||
+          providerUsed.toLowerCase().startsWith('cartesia');
         setActivePlaybackEngine(
-          fromCache ? 'cache' : isGoogleFree ? 'google_free' : 'gemini'
+          fromCache
+            ? 'cache'
+            : isGoogleFree
+              ? 'google_free'
+              : isCartesia
+                ? 'cartesia'
+                : 'gemini'
         );
         setActiveProviderUsed(
           fromCache
             ? 'স্টোরে সংরক্ষিত (০ ক্রেডিট)'
             : isGoogleFree
               ? 'Google Free TTS'
-              : providerUsed
+              : isCartesia
+                ? 'Cartesia Sonic TTS'
+                : providerUsed
         );
 
         if (!fromCache && translated) {
           const langLabel = getAudioLanguageOption(audioLanguage).nativeLabel;
-          const engineTag = isGoogleFree ? 'Google Free MP3 TTS' : 'Gemini TTS';
+          const engineTag = isGoogleFree
+            ? 'Google Free MP3 TTS'
+            : isCartesia
+              ? 'Cartesia Sonic TTS'
+              : 'Gemini TTS';
           setFallbackNotice(
             `মাল্টি-ল্যাঙ্গুয়েজ ডাবিং (${langLabel}) তৈরি ও সংরক্ষণ হয়েছে · ${engineTag}`
+          );
+        } else if (!fromCache && isCartesia && voiceSourcePreference === 'auto') {
+          setFallbackNotice(
+            'Cartesia Sonic TTS দিয়ে অডিও তৈরি ও স্থায়ীভাবে সংরক্ষণ হয়েছে।'
           );
         } else if (!fromCache && isGoogleFree && voiceSourcePreference === 'auto') {
           setFallbackNotice(
@@ -1473,6 +1504,7 @@ export function useAudioDramaPlayer(
     voiceSourcePreference,
     audioLanguage,
     serverGeminiAvailable,
+    serverCartesiaAvailable,
     freeApisStatus,
     playbackRate,
     expressive,

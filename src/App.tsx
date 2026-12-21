@@ -245,9 +245,11 @@ export default function App() {
 
   const keyStatusLabel = player.serverGeminiAvailable
     ? strings.serverApiReady
-    : hasServerFreeMultiLang
-      ? 'ফ্রি মাল্টি-ল্যাঙ্গুয়েজ API'
-      : strings.deviceVoiceActive;
+    : player.serverCartesiaAvailable
+      ? 'Cartesia API সক্রিয়'
+      : hasServerFreeMultiLang
+        ? 'ফ্রি মাল্টি-ল্যাঙ্গুয়েজ API'
+        : strings.deviceVoiceActive;
 
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-lg flex-col bg-[#11100F] text-[#F4F1EA] sm:border-x sm:border-[#221F1D]">
@@ -399,6 +401,7 @@ export default function App() {
             audioLanguage={player.audioLanguage}
             uiLanguage={uiLanguage}
             serverGeminiAvailable={player.serverGeminiAvailable}
+            serverCartesiaAvailable={player.serverCartesiaAvailable}
             freeApisStatus={player.freeApisStatus}
             strings={strings}
             onChangeVoiceSourcePreference={player.setVoiceSourcePreference}

@@ -218,6 +218,14 @@ export function AudioPlayerShell({
                   </span>
                 </>
               )}
+              {activePlaybackEngine === 'cartesia' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#D95D39]">
+                    {activeProviderUsed || 'Cartesia Sonic TTS'}
+                  </span>
+                </>
+              )}
               {activePlaybackEngine === 'google_free' && (
                 <>
                   <span aria-hidden="true">·</span>

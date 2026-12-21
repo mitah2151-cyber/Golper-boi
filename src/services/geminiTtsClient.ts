@@ -21,6 +21,7 @@ export interface FreeApiCatalogItem {
 
 export interface ServerFreeApiStatus {
   serverGeminiAvailable: boolean;
+  serverCartesiaAvailable: boolean;
   multiLanguageSupported: boolean;
   freeApis: {
     tts: FreeApiCatalogItem[];
@@ -28,7 +29,7 @@ export interface ServerFreeApiStatus {
   };
 }
 
-export type ServerTtsProviderMode = 'auto' | 'gemini' | 'google_free';
+export type ServerTtsProviderMode = 'auto' | 'gemini' | 'cartesia' | 'google_free';
 
 export class OfflineError extends Error {
   constructor() {
@@ -90,11 +91,14 @@ function getApiBaseUrl(): string {
 }
 
 function redactSecretPatterns(text: string): string {
-  return text.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]');
+  return text
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+    .replace(/sk_car_[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]');
 }
 
 const OFFLINE_STATUS: ServerFreeApiStatus = {
   serverGeminiAvailable: false,
+  serverCartesiaAvailable: false,
   multiLanguageSupported: true,
   freeApis: {
     tts: [
@@ -149,6 +153,7 @@ export async function fetchServerFreeApiStatus(
     const json = (await res.json()) as Partial<ServerFreeApiStatus>;
     const normalized: ServerFreeApiStatus = {
       serverGeminiAvailable: Boolean(json.serverGeminiAvailable),
+      serverCartesiaAvailable: Boolean(json.serverCartesiaAvailable),
       multiLanguageSupported: Boolean(json.multiLanguageSupported ?? true),
       freeApis: json.freeApis ?? OFFLINE_STATUS.freeApis,
     };
@@ -175,6 +180,7 @@ export async function checkServerReachable(
   const status = await fetchServerFreeApiStatus(forceRefresh);
   return (
     status.serverGeminiAvailable ||
+    status.serverCartesiaAvailable ||
     status.freeApis.tts.some((t) => t.id === 'google-free-tts')
   );
 }

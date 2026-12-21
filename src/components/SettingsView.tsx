@@ -17,6 +17,7 @@ interface SettingsViewProps {
   audioLanguage: AudioLanguageCode;
   uiLanguage: UiLanguageCode;
   serverGeminiAvailable: boolean;
+  serverCartesiaAvailable: boolean;
   freeApisStatus: ServerFreeApiStatus | null;
   strings: AppStrings;
   onChangeVoiceSourcePreference: (pref: VoiceSourcePreference) => void;
@@ -34,8 +35,13 @@ const VOICE_ENGINE_OPTIONS: Array<{
 }> = [
   {
     value: 'auto',
-    title: 'সব ফ্রি API অটো ক্যাসকেড (সুপারিশকৃত)',
-    desc: 'আগে স্থায়ী স্টোরেজ ক্যাশ (০ ক্রেডিট), এরপর Gemini 3.8 TTS → সীমা পূর্ণ হলে স্বয়ংক্রিয়ভাবে Google Free TTS → এবং অফলাইনে ফ্রি ডিভাইস TTS চলে',
+    title: 'সব API অটো ক্যাসকেড (সুপারিশকৃত)',
+    desc: 'আগে ফোনের স্থায়ী ক্যাশ (০ ক্রেডিট), এরপর Gemini 3.8 TTS → Cartesia Sonic TTS (কী থাকলে) → Google Free TTS → অফলাইনে ডিভাইস TTS',
+  },
+  {
+    value: 'cartesia',
+    title: 'শুধু Cartesia Sonic TTS (বাংলা ও ইংরেজি)',
+    desc: 'দ্রুত ও স্পষ্ট বাংলা/ইংরেজি কণ্ঠ (.wav); একবার শোনা হলে ফোনে স্থায়ীভাবে সেভ থাকে — পরে শুনতে নতুন ক্রেডিট লাগে না (সার্ভার CARTESIA_API_KEY প্রয়োজন)',
   },
   {
     value: 'google_free',
@@ -62,6 +68,7 @@ export function SettingsView({
   audioLanguage,
   uiLanguage,
   serverGeminiAvailable,
+  serverCartesiaAvailable,
   freeApisStatus,
   strings,
   onChangeVoiceSourcePreference,
@@ -86,6 +93,7 @@ export function SettingsView({
           <CheckCircle2
             className={`mt-0.5 h-5 w-5 shrink-0 ${
               serverGeminiAvailable ||
+              serverCartesiaAvailable ||
               (freeApisStatus?.freeApis.tts.length ?? 0) > 1
                 ? 'text-[#74C69D]'
                 : 'text-[#A8A29E]'
@@ -96,10 +104,22 @@ export function SettingsView({
               ফোন স্টোরেজই সার্ভার · ভয়েস API (বাংলা ও ইংরেজি)
             </p>
             <p className="text-[#D6CFC4]">
-              {serverGeminiAvailable
-                ? 'কোনো PC সার্ভারের প্রয়োজন নেই — যে অংশ একবার শোনা হবে তা সরাসরি ফোনের স্থায়ী স্টোরেজে সংরক্ষিত থাকবে, পরে অফলাইনে শুনতে কোনো ক্রেডিট বা ইন্টারনেট লাগবে না।'
+              {serverGeminiAvailable || serverCartesiaAvailable
+                ? `সক্রিয় ইঞ্জিন: ${[
+                    serverGeminiAvailable ? 'Gemini 3.8' : null,
+                    serverCartesiaAvailable ? 'Cartesia Sonic' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' + ')}। যে অংশ একবার শোনা হবে তা ফোনের স্থায়ী স্টোরেজে সেভ থাকবে, পরে অফলাইনে শুনতে কোনো ক্রেডিট লাগবে না।`
                 : strings.serverStatusDescOffline}
             </p>
+            {!serverCartesiaAvailable && (
+              <p className="text-[#A8A29E]">
+                Cartesia চালু করতে Settings → Secrets-এ{' '}
+                <span className="font-mono text-[#F4F1EA]">CARTESIA_API_KEY</span>{' '}
+                যুক্ত করুন (কী সম্পূর্ণ সার্ভারে নিরাপদ থাকে)।
+              </p>
+            )}
           </div>
         </div>
 
