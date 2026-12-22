@@ -185,6 +185,15 @@ export async function checkServerReachable(
   );
 }
 
+export async function checkAutoEnginesAvailable(
+  forceRefresh = false
+): Promise<boolean> {
+  const apiBase = getApiBaseUrl();
+  if (Capacitor.isNativePlatform() && !apiBase) return false;
+  const status = await fetchServerFreeApiStatus(forceRefresh);
+  return status.serverCartesiaAvailable || status.serverGeminiAvailable;
+}
+
 function enqueueModelRequest<T>(
   model: string,
   task: () => Promise<T>
@@ -420,12 +429,70 @@ export async function translateTextsForDubbing(params: {
   return texts;
 }
 
+export async function deleteServerCachedScenes(
+  scenes: Array<{
+    parts: SceneSynthesisPart[];
+    targetLanguageCode?: AudioLanguageCode;
+  }>
+): Promise<{ deletedCount: number; freedBytes: number }> {
+  if (scenes.length === 0) return { deletedCount: 0, freedBytes: 0 };
+  const apiBase = getApiBaseUrl();
+  if (Capacitor.isNativePlatform() && !apiBase) {
+    return { deletedCount: 0, freedBytes: 0 };
+  }
+  try {
+    const res = await fetch(`${apiBase}/api/audio-cache/delete-scenes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenes }),
+    });
+    if (!res.ok) return { deletedCount: 0, freedBytes: 0 };
+    const data = (await res.json()) as {
+      deletedCount?: number;
+      freedBytes?: number;
+    };
+    return {
+      deletedCount: Number(data.deletedCount ?? 0),
+      freedBytes: Number(data.freedBytes ?? 0),
+    };
+  } catch {
+    return { deletedCount: 0, freedBytes: 0 };
+  }
+}
+
+export async function clearServerAudioCache(): Promise<{
+  deletedCount: number;
+  freedBytes: number;
+}> {
+  const apiBase = getApiBaseUrl();
+  if (Capacitor.isNativePlatform() && !apiBase) {
+    return { deletedCount: 0, freedBytes: 0 };
+  }
+  try {
+    const res = await fetch(`${apiBase}/api/audio-cache/clear`, {
+      method: 'POST',
+    });
+    if (!res.ok) return { deletedCount: 0, freedBytes: 0 };
+    const data = (await res.json()) as {
+      deletedCount?: number;
+      freedBytes?: number;
+    };
+    return {
+      deletedCount: Number(data.deletedCount ?? 0),
+      freedBytes: Number(data.freedBytes ?? 0),
+    };
+  } catch {
+    return { deletedCount: 0, freedBytes: 0 };
+  }
+}
+
 export async function synthesizeSceneViaGeminiDirect(params: {
   parts: SceneSynthesisPart[];
   useLiteForSingle: boolean;
   audioLanguage?: AudioLanguageCode;
   sceneCachePrefix?: string;
   preferredTtsProvider?: ServerTtsProviderMode;
+  forceRegenerate?: boolean;
 }): Promise<{
   base64Wav: string;
   mimeType: string;
@@ -504,6 +571,7 @@ export async function synthesizeSceneViaGeminiDirect(params: {
           targetLanguageCode: effectiveLang,
           targetLanguageLabel: langMeta.englishName,
           preferredTtsProvider: preferredProvider,
+          forceRegenerate: Boolean(params.forceRegenerate),
         }),
       });
     } catch {

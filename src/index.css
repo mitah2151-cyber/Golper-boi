@@ -1,23 +1,104 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-serif: "Noto Serif Bengali", "Cormorant Garamond", Georgia, serif;
-  --font-sans: "Hind Siliguri", "DM Sans", system-ui, sans-serif;
+  --font-serif: "Noto Serif Bengali", "Noto Sans Bengali", Georgia, serif;
+  --font-sans: "Hind Siliguri", "Noto Sans Bengali", "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+:root {
+  --gb-bg: #f6f7fa;
+  --gb-surface: #ffffff;
+  --gb-surface-alt: #eef2f7;
+  --gb-surface-hover: #e6ecf4;
+  --gb-border: #e2e8f0;
+  --gb-border-strong: #cbd5e1;
+  --gb-text: #0f172a;
+  --gb-text-secondary: #475569;
+  --gb-text-muted: #64748b;
+  --gb-accent: #d97706;
+  --gb-accent-hover: #b45309;
+  --gb-accent-fg: #ffffff;
+  --gb-accent-soft: rgba(217, 119, 6, 0.12);
+  --gb-success: #059669;
+  --gb-success-soft: rgba(5, 150, 105, 0.1);
+  --gb-danger: #e11d48;
+  --gb-danger-soft: rgba(225, 29, 72, 0.08);
+  --gb-shadow: 0 12px 30px -16px rgba(15, 23, 42, 0.16);
+  --gb-shadow-soft: 0 4px 16px -8px rgba(15, 23, 42, 0.1);
+}
+
+.dark {
+  --gb-bg: #0b0f17;
+  --gb-surface: #131a26;
+  --gb-surface-alt: #1a2333;
+  --gb-surface-hover: #212c40;
+  --gb-border: #243044;
+  --gb-border-strong: #33435d;
+  --gb-text: #f1f5f9;
+  --gb-text-secondary: #cbd5e1;
+  --gb-text-muted: #94a3b8;
+  --gb-accent: #f59e0b;
+  --gb-accent-hover: #fbbf24;
+  --gb-accent-fg: #0b0f17;
+  --gb-accent-soft: rgba(245, 158, 11, 0.14);
+  --gb-success: #34d399;
+  --gb-success-soft: rgba(52, 211, 153, 0.12);
+  --gb-danger: #fb7185;
+  --gb-danger-soft: rgba(251, 113, 133, 0.12);
+  --gb-shadow: 0 16px 36px -16px rgba(0, 0, 0, 0.55);
+  --gb-shadow-soft: 0 6px 20px -10px rgba(0, 0, 0, 0.42);
 }
 
 @layer base {
   html {
-    background-color: #11100F;
-    color: #F4F1EA;
+    background-color: var(--gb-bg);
+    color: var(--gb-text);
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    transition: background-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 200ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   body {
     margin: 0;
+    background-color: var(--gb-bg);
+    color: var(--gb-text);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+
+  button:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--gb-accent);
+    outline-offset: 2px;
+  }
+}
+
+.gb-card {
+  background-color: var(--gb-surface);
+  border: 1px solid var(--gb-border);
+  box-shadow: var(--gb-shadow-soft);
+}
+
+.gb-card-elevated {
+  background-color: var(--gb-surface);
+  border: 1px solid var(--gb-border);
+  box-shadow: var(--gb-shadow);
+}
+
+.gb-btn-press {
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 150ms ease;
+}
+
+.gb-btn-press:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .tabular-nums {
@@ -26,7 +107,7 @@
 
 @keyframes eqPulse {
   0%, 100% {
-    transform: scaleY(0.35);
+    transform: scaleY(0.3);
   }
   50% {
     transform: scaleY(1);
@@ -36,4 +117,75 @@
 .eq-bar {
   transform-origin: bottom;
   animation: eqPulse 0.9s ease-in-out infinite;
+}
+
+@keyframes gbTabEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.gb-tab-enter {
+  animation: gbTabEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes gbShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.gb-progress-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent);
+  animation: gbShimmer 1.6s ease-in-out infinite;
+}
+
+input[type="range"].gb-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+}
+
+input[type="range"].gb-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--gb-accent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+
+input[type="range"].gb-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 9999px;
+  background: var(--gb-accent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gb-tab-enter,
+  .eq-bar,
+  .gb-progress-shimmer::after {
+    animation: none;
+  }
+  .gb-btn-press {
+    transition: none;
+  }
 }

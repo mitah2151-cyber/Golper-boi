@@ -25,8 +25,7 @@ export type SceneSfxKind =
   | 'water_splash'
   | 'match_fire'
   | 'fall_thud'
-  | 'morning_birds'
-  | 'soft_chime';
+  | 'morning_birds';
 
 export interface AtmosphereSnapshot {
   mood: AtmosphereMood;
@@ -37,14 +36,14 @@ export interface AtmosphereSnapshot {
 }
 
 const MOOD_LABELS: Record<AtmosphereMood, { bn: string; en: string }> = {
-  horror_river: { bn: 'রাতের নদী ও মৃদু সুর', en: 'Night River Score' },
-  horror_storm: { bn: 'ঝড়ের রাত ও আতঙ্কের সুর', en: 'Stormy Night Score' },
-  horror_forest: { bn: 'নিস্তব্ধ গ্রাম ও রাতের আবহ', en: 'Quiet Haunted Village' },
-  morning_calm: { bn: 'সকালের শান্ত আবহ', en: 'Calm Morning' },
-  romantic_dusk: { bn: 'কোমল আবহসংগীত', en: 'Warm Dusk Score' },
-  classroom: { bn: 'শান্ত কক্ষের আবহ', en: 'Quiet Room Tone' },
-  shore_dusk: { bn: 'সমুদ্রসৈকতের ঢেউ', en: 'Ocean Surf' },
-  hotel_night: { bn: 'রাতের নীরব আবহ', en: 'Midnight Quiet' },
+  horror_river: { bn: 'রাতের নদী · শুধু প্রয়োজনীয় SFX', en: 'Night River SFX Only' },
+  horror_storm: { bn: 'ঝড়ের রাত · শুধু প্রয়োজনীয় SFX', en: 'Stormy Night SFX Only' },
+  horror_forest: { bn: 'নিস্তব্ধ গ্রাম · শুধু প্রয়োজনীয় SFX', en: 'Village Night SFX Only' },
+  morning_calm: { bn: 'সকালের দৃশ্য · শুধু প্রয়োজনীয় SFX', en: 'Morning SFX Only' },
+  romantic_dusk: { bn: 'নীরব · শুধু প্রয়োজনীয় SFX', en: 'Quiet · SFX Only' },
+  classroom: { bn: 'নীরব · শুধু প্রয়োজনীয় SFX', en: 'Quiet · SFX Only' },
+  shore_dusk: { bn: 'নীরব · শুধু প্রয়োজনীয় SFX', en: 'Quiet · SFX Only' },
+  hotel_night: { bn: 'নীরব · শুধু প্রয়োজনীয় SFX', en: 'Quiet · SFX Only' },
 };
 
 const SFX_LABELS: Record<SceneSfxKind, { bn: string; en: string }> = {
@@ -61,7 +60,6 @@ const SFX_LABELS: Record<SceneSfxKind, { bn: string; en: string }> = {
   match_fire: { bn: 'ম্যাচ ও মশাল', en: 'Match & Torch' },
   fall_thud: { bn: 'পতন / হোঁচট', en: 'Fall Thud' },
   morning_birds: { bn: 'পাখির ডাক', en: 'Morning Birds' },
-  soft_chime: { bn: 'মৃদু সুর', en: 'Soft Chime' },
 };
 
 export function detectAtmosphereMood(params: {
@@ -144,21 +142,19 @@ export function detectSceneSfxForCue(
   mood: AtmosphereMood,
   cueText: string,
   cueDelivery = '',
-  options?: { isNarration?: boolean; speakerChanged?: boolean }
+  _options?: { isNarration?: boolean; speakerChanged?: boolean }
 ): SceneSfxKind[] {
   const textOnly = cueText || '';
   const combined = `${textOnly} ${cueDelivery}`;
   const isHorror = mood.startsWith('horror');
   const isMorning = mood === 'morning_calm';
-  const speakerChanged = options?.speakerChanged ?? false;
-  const isNarration = options?.isNarration ?? true;
 
   const picked: SceneSfxKind[] = [];
 
   // 1. Eerie horror laugh behind the protagonist (fleeing অশরীরী / নকুল)
   if (
     isHorror &&
-    /(পৈশাচিক হাসি|অপার্থিব হাসি|অশরীরীর.*হাসি|ভয়ংকর হাসি|অশরীরী.*হাসতে|হা হা হা করে হেসে|প্রতিধ্বনিময়|আমি কি মরা না)/i.test(
+    /(পৈশাচিক হাসি|অপার্থিব হাসি|অশরীরীর.*হাসি|ভয়ংকর হাসি|ভয়ংকর হাসি|ভয়ানক হাসি|ভয়ানক হাসি|বিকট হাসি|অট্টহাসি|হাসির শব্দ|অশরীরী.*হাসতে|হা হা হা করে হেসে|প্রতিধ্বনিময়|আমি কি মরা না)/i.test(
       combined
     )
   ) {
@@ -176,7 +172,7 @@ export function detectSceneSfxForCue(
   // 3. Wading / running through water (পানির উপর হাঁটার / ছুটে যাওয়ার শব্দ)
   if (
     !isMorning &&
-    /(হাঁটু পানি|বুক পানি|পানি ভেঙে|পানির মধ্যে দিয়ে|পানির মধ্যে ছুটে|মাঠের মধ্যে হাঁটু|তীরের দিকে ছুট|তীরের দিকে দৌড়|তীরের দিকে এগিয়ে)/i.test(
+    /(হাঁটু পানি|বুক পানি|পানি ভেঙে|পানির মধ্যে দিয়ে|পানির মধ্যে ছুটে|পানির উপর|পানির ওপর|পানিতে হেঁটে|জল ভেঙে|জলে হেঁটে|মাঠের মধ্যে হাঁটু|তীরের দিকে ছুট|তীরের দিকে দৌড়|তীরের দিকে এগিয়ে)/i.test(
       textOnly
     )
   ) {
@@ -211,10 +207,12 @@ export function detectSceneSfxForCue(
     picked.push('thunder');
   }
 
-  // 8. Water plunge / submerging (active event, never in morning aftermath summary)
+  // 8. Water plunge / splash / water sound
   if (
     !isMorning &&
-    /(ডুব দিলে|পানিতে নামছি|পানিতে নামলাম|পানির মধ্যে থেকে.*ভেসে)/i.test(textOnly)
+    /(ডুব দিলে|পানিতে নামছি|পানিতে নামলাম|পানিতে পড়|পানিতে পড়|জলে পড়|জলে পড়|পানির শব্দ|স্রোতের শব্দ|নদীর জল|ঢেউ আছড়|ঢেউ আছড়|পানির মধ্যে থেকে.*ভেসে)/i.test(
+      textOnly
+    )
   ) {
     picked.push('water_splash');
   }
@@ -244,7 +242,7 @@ export function detectSceneSfxForCue(
     picked.push('morning_birds');
   }
 
-  // 12. Subtle night crickets only when entering an explicitly dark/quiet night scene
+  // 12. Night crickets only on explicit dark/cricket scene cues (no background loop)
   if (
     picked.length === 0 &&
     isHorror &&
@@ -253,35 +251,66 @@ export function detectSceneSfxForCue(
     picked.push('night_crickets');
   }
 
-  // 13. Rare gentle chime only on genuine affectionate dialogue lines (never from voice-cast description)
-  if (
-    picked.length === 0 &&
-    !isNarration &&
-    speakerChanged &&
-    mood === 'romantic_dusk' &&
-    /(ভালোবাসি|তোমাকে ভালোবাস|জড়িয়ে ধর|জড়িয়ে ধর|হাসিমুখে|মায়া লাগে)/i.test(textOnly)
-  ) {
-    picked.push('soft_chime');
-  }
-
-  // Cap at max 2 tasteful SFX per cue
+  // Cap at max 2 crisp, necessary SFX per cue (zero soft background fillers)
   return Array.from(new Set(picked)).slice(0, 2);
 }
 
 class AmbienceEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private activeCleanup: (() => void) | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
   private currentKind: AmbienceKind = 'hotel_night';
   private currentMood: AtmosphereMood | null = null;
   private activeSfx: SceneSfxKind | null = null;
   private sfxClearTimer: number | null = null;
+  private secondSfxTimer: number | null = null;
+  private previewTimer: number | null = null;
   private lastCueTriggerId: string | null = null;
   private lastSpeaker: string | null = null;
   private enabled = true;
   private isAudioPlaying = false;
+  private isPreviewing = false;
+  private userVolume = 0.7;
+  private unlockListenerBound = false;
   private listeners = new Set<(snap: AtmosphereSnapshot) => void>();
   private pinkNoiseBuf: AudioBuffer | null = null;
+
+  constructor() {
+    this.bindAutoUnlockListeners();
+  }
+
+  private bindAutoUnlockListeners(): void {
+    if (typeof window === 'undefined' || this.unlockListenerBound) return;
+    this.unlockListenerBound = true;
+    const handleGesture = () => {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => undefined);
+      }
+    };
+    window.addEventListener('pointerdown', handleGesture, { passive: true });
+    window.addEventListener('keydown', handleGesture, { passive: true });
+  }
+
+  public unlock(): void {
+    const ctx = this.ensureContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+  }
+
+  public getVolume(): number {
+    return this.userVolume;
+  }
+
+  public setVolume(level: number): void {
+    const clamped = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0.7;
+    this.userVolume = clamped;
+    if (this.masterGain && this.ctx && (this.isPreviewing || this.enabled)) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(this.getSfxMasterLevel(), now, 0.05);
+    }
+  }
 
   public subscribe(listener: (snap: AtmosphereSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -318,14 +347,12 @@ class AmbienceEngine {
     this.enabled = next;
     this.currentKind = kind;
     if (!next) {
+      this.isPreviewing = false;
       this.stopNodesOnly();
-      this.emitSnapshot();
-      return;
-    }
-    const targetMood =
-      this.currentMood ?? detectAtmosphereMood({ fallbackAmbience: kind });
-    if (this.isAudioPlaying) {
-      this.playMood(targetMood);
+    } else if (this.masterGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(this.getSfxMasterLevel(), now, 0.04);
     }
     this.emitSnapshot();
   }
@@ -333,18 +360,93 @@ class AmbienceEngine {
   public setPlaybackActive(active: boolean): void {
     this.isAudioPlaying = active;
     if (!active) {
-      if (this.masterGain && this.ctx) {
+      if (this.secondSfxTimer !== null) {
+        window.clearTimeout(this.secondSfxTimer);
+        this.secondSfxTimer = null;
+      }
+      if (!this.isPreviewing && this.masterGain && this.ctx) {
         const now = this.ctx.currentTime;
         this.masterGain.gain.cancelScheduledValues(now);
-        this.masterGain.gain.setTargetAtTime(0.0001, now, 0.3);
+        this.masterGain.gain.setTargetAtTime(0.0001, now, 0.12);
       }
       return;
     }
     if (this.enabled) {
-      const targetMood =
-        this.currentMood ?? detectAtmosphereMood({ fallbackAmbience: this.currentKind });
-      this.playMood(targetMood);
+      this.unlock();
+      if (this.masterGain && this.ctx) {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setTargetAtTime(this.getSfxMasterLevel(), now, 0.04);
+      }
     }
+  }
+
+  public previewMood(
+    kind?: AmbienceKind,
+    context?: { storyId?: string; storyTitle?: string; cue?: ScriptCue }
+  ): void {
+    this.unlock();
+    const targetKind = kind ?? this.currentKind;
+    this.currentKind = targetKind;
+    const targetMood = detectAtmosphereMood({
+      fallbackAmbience: targetKind,
+      storyId: context?.storyId,
+      storyTitle: context?.storyTitle,
+      cueText: context?.cue?.text,
+      cueDelivery: context?.cue?.delivery,
+    });
+    this.currentMood = targetMood;
+
+    if (this.previewTimer !== null) {
+      window.clearTimeout(this.previewTimer);
+      this.previewTimer = null;
+    }
+
+    const ctx = this.ensureContext();
+    if (ctx && this.masterGain) {
+      const now = ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(this.getSfxMasterLevel(), now, 0.02);
+    }
+
+    // Play a clear, necessary SFX sample matching the story (no soft melody or hum)
+    const previewSfx: SceneSfxKind =
+      targetMood === 'horror_storm'
+        ? 'thunder'
+        : targetMood === 'horror_river'
+          ? 'water_footsteps'
+          : targetMood === 'horror_forest'
+            ? 'eerie_laugh'
+            : targetMood === 'shore_dusk'
+              ? 'water_splash'
+              : targetMood === 'morning_calm'
+                ? 'morning_birds'
+                : targetMood === 'hotel_night'
+                  ? 'door_knock'
+                  : 'footsteps';
+
+    this.isPreviewing = true;
+    this.playSfxInternal(previewSfx, false);
+    this.activeSfx = previewSfx;
+    this.emitSnapshot();
+
+    if (this.sfxClearTimer !== null) {
+      window.clearTimeout(this.sfxClearTimer);
+    }
+    this.sfxClearTimer = window.setTimeout(() => {
+      this.activeSfx = null;
+      this.sfxClearTimer = null;
+      this.emitSnapshot();
+    }, 3000);
+
+    this.previewTimer = window.setTimeout(() => {
+      this.previewTimer = null;
+      this.isPreviewing = false;
+      if (!this.isAudioPlaying || !this.enabled) {
+        this.stopNodesOnly();
+        this.emitSnapshot();
+      }
+    }, 3200);
   }
 
   public setScene(
@@ -361,10 +463,6 @@ class AmbienceEngine {
     });
     const moodChanged = this.currentMood !== nextMood;
     this.currentMood = nextMood;
-
-    if (this.enabled && this.isAudioPlaying && (moodChanged || !this.activeCleanup)) {
-      this.playMood(nextMood);
-    }
     if (moodChanged) {
       this.emitSnapshot();
     }
@@ -398,8 +496,16 @@ class AmbienceEngine {
     this.currentKind = params.fallbackAmbience;
     this.currentMood = mood;
 
-    if (this.enabled && params.isPlaying && (moodChanged || !this.activeCleanup)) {
-      this.playMood(mood);
+    if (!params.isPlaying) {
+      if (!this.isPreviewing && this.masterGain && this.ctx) {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      }
+    } else if (this.enabled && this.masterGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(this.getSfxMasterLevel(), now, 0.04);
     }
 
     if (params.isPlaying && this.enabled && this.lastCueTriggerId !== params.cue.id) {
@@ -417,7 +523,11 @@ class AmbienceEngine {
         this.triggerSfx(sfxList[0]);
         if (sfxList[1]) {
           const cueId = params.cue.id;
-          window.setTimeout(() => {
+          if (this.secondSfxTimer !== null) {
+            window.clearTimeout(this.secondSfxTimer);
+          }
+          this.secondSfxTimer = window.setTimeout(() => {
+            this.secondSfxTimer = null;
             if (this.enabled && this.isAudioPlaying && this.lastCueTriggerId === cueId) {
               this.triggerSfx(sfxList[1]);
             }
@@ -438,6 +548,7 @@ class AmbienceEngine {
 
   public stop(): void {
     this.isAudioPlaying = false;
+    this.isPreviewing = false;
     this.stopNodesOnly();
     this.lastCueTriggerId = null;
     this.lastSpeaker = null;
@@ -445,9 +556,13 @@ class AmbienceEngine {
   }
 
   private stopNodesOnly(): void {
-    if (this.activeCleanup) {
-      this.activeCleanup();
-      this.activeCleanup = null;
+    if (this.previewTimer !== null) {
+      window.clearTimeout(this.previewTimer);
+      this.previewTimer = null;
+    }
+    if (this.secondSfxTimer !== null) {
+      window.clearTimeout(this.secondSfxTimer);
+      this.secondSfxTimer = null;
     }
     if (this.sfxClearTimer !== null) {
       window.clearTimeout(this.sfxClearTimer);
@@ -457,7 +572,7 @@ class AmbienceEngine {
     if (this.masterGain && this.ctx) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(0.0001, now, 0.25);
+      this.masterGain.gain.setTargetAtTime(0.0001, now, 0.12);
     }
   }
 
@@ -472,7 +587,14 @@ class AmbienceEngine {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 0.0001;
-      this.masterGain.connect(this.ctx.destination);
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.compressor.threshold.value = -14;
+      this.compressor.knee.value = 12;
+      this.compressor.ratio.value = 4;
+      this.compressor.attack.value = 0.01;
+      this.compressor.release.value = 0.2;
+      this.masterGain.connect(this.compressor);
+      this.compressor.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => undefined);
@@ -503,224 +625,25 @@ class AmbienceEngine {
       b3 = 0.8665 * b3 + white * 0.3104856;
       b4 = 0.55 * b4 + white * 0.5329522;
       b5 = -0.7616 * b5 - white * 0.016898;
-      output[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.08;
+      output[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.18;
       b6 = white * 0.115926;
     }
     this.pinkNoiseBuf = buffer;
     return buffer;
   }
 
-  private getMoodTargetLevel(mood: AtmosphereMood): number {
-    switch (mood) {
-      case 'horror_storm':
-        return 0.095;
-      case 'horror_river':
-        return 0.085;
-      case 'horror_forest':
-        return 0.075;
-      case 'shore_dusk':
-        return 0.075;
-      case 'romantic_dusk':
-        return 0.06;
-      case 'morning_calm':
-        return 0.055;
-      case 'hotel_night':
-        return 0.055;
-      case 'classroom':
-        return 0.04;
-    }
-  }
-
-  private playMood(mood: AtmosphereMood): void {
-    const ctx = this.ensureContext();
-    if (!ctx || !this.masterGain) return;
-
-    if (this.activeCleanup) {
-      this.activeCleanup();
-      this.activeCleanup = null;
-    }
-
-    this.currentMood = mood;
-    const now = ctx.currentTime;
-    const disposers: Array<() => void> = [];
-
-    // 1. Subtle Environmental Bed (never masks Bengali speech)
-    const noiseSrc = ctx.createBufferSource();
-    noiseSrc.buffer = this.getPinkNoiseBuffer(ctx);
-    noiseSrc.loop = true;
-
-    const filter = ctx.createBiquadFilter();
-    const lfo = ctx.createOscillator();
-    const lfoGain = ctx.createGain();
-    const bedGain = ctx.createGain();
-
-    if (mood === 'horror_storm') {
-      filter.type = 'bandpass';
-      filter.frequency.value = 620;
-      filter.Q.value = 0.6;
-      lfo.frequency.value = 0.12;
-      lfoGain.gain.value = 240;
-      bedGain.gain.value = 0.85;
-    } else if (mood === 'horror_river') {
-      filter.type = 'lowpass';
-      filter.frequency.value = 430;
-      filter.Q.value = 0.85;
-      lfo.frequency.value = 0.09;
-      lfoGain.gain.value = 160;
-      bedGain.gain.value = 0.8;
-    } else if (mood === 'horror_forest') {
-      filter.type = 'bandpass';
-      filter.frequency.value = 360;
-      filter.Q.value = 1.0;
-      lfo.frequency.value = 0.07;
-      lfoGain.gain.value = 95;
-      bedGain.gain.value = 0.5;
-    } else if (mood === 'shore_dusk') {
-      filter.type = 'lowpass';
-      filter.frequency.value = 500;
-      filter.Q.value = 0.85;
-      lfo.frequency.value = 0.11;
-      lfoGain.gain.value = 230;
-      bedGain.gain.value = 0.9;
-    } else if (mood === 'morning_calm') {
-      filter.type = 'lowpass';
-      filter.frequency.value = 400;
-      filter.Q.value = 0.6;
-      lfo.frequency.value = 0.07;
-      lfoGain.gain.value = 65;
-      bedGain.gain.value = 0.3;
-    } else if (mood === 'romantic_dusk') {
-      filter.type = 'lowpass';
-      filter.frequency.value = 340;
-      filter.Q.value = 0.7;
-      lfo.frequency.value = 0.06;
-      lfoGain.gain.value = 50;
-      bedGain.gain.value = 0.22;
-    } else if (mood === 'classroom') {
-      filter.type = 'lowpass';
-      filter.frequency.value = 300;
-      filter.Q.value = 0.7;
-      lfo.frequency.value = 0.06;
-      lfoGain.gain.value = 30;
-      bedGain.gain.value = 0.4;
-    } else {
-      filter.type = 'bandpass';
-      filter.frequency.value = 230;
-      filter.Q.value = 1.1;
-      lfo.frequency.value = 0.05;
-      lfoGain.gain.value = 35;
-      bedGain.gain.value = 0.48;
-    }
-
-    lfo.connect(lfoGain);
-    lfoGain.connect(filter.frequency);
-    noiseSrc.connect(filter);
-    filter.connect(bedGain);
-    bedGain.connect(this.masterGain);
-    noiseSrc.start(now);
-    lfo.start(now);
-
-    disposers.push(() => {
-      try {
-        noiseSrc.stop();
-        lfo.stop();
-        noiseSrc.disconnect();
-        lfo.disconnect();
-        lfoGain.disconnect();
-        filter.disconnect();
-        bedGain.disconnect();
-      } catch {
-        // Ignore stopped nodes
-      }
-    });
-
-    // 2. Story-Matched Gentle Background Music Pad
-    const chordMap: Record<
-      AtmosphereMood,
-      { freqs: number[]; type: OscillatorType; level: number; cutoff: number }
-    > = {
-      horror_river: { freqs: [73.42, 110.0], type: 'sawtooth', level: 0.09, cutoff: 220 },
-      horror_storm: { freqs: [65.41, 77.78, 92.5], type: 'sawtooth', level: 0.11, cutoff: 210 },
-      horror_forest: { freqs: [82.41, 123.47], type: 'triangle', level: 0.1, cutoff: 300 },
-      morning_calm: { freqs: [130.81, 164.81, 196.0], type: 'sine', level: 0.11, cutoff: 580 },
-      romantic_dusk: { freqs: [174.61, 220.0, 261.63], type: 'triangle', level: 0.085, cutoff: 520 },
-      shore_dusk: { freqs: [110.0, 164.81], type: 'sine', level: 0.085, cutoff: 440 },
-      hotel_night: { freqs: [98.0, 146.83], type: 'sine', level: 0.075, cutoff: 360 },
-      classroom: { freqs: [130.81, 196.0], type: 'sine', level: 0.035, cutoff: 360 },
-    };
-
-    const chord = chordMap[mood];
-    const padFilter = ctx.createBiquadFilter();
-    padFilter.type = 'lowpass';
-    padFilter.frequency.value = chord.cutoff;
-    padFilter.Q.value = 0.7;
-
-    const padGain = ctx.createGain();
-    padGain.gain.setValueAtTime(0.0005, now);
-    padGain.gain.linearRampToValueAtTime(chord.level, now + 1.8);
-
-    const padOscs: OscillatorNode[] = chord.freqs.map((freq, idx) => {
-      const osc = ctx.createOscillator();
-      osc.type = chord.type;
-      osc.frequency.value = freq;
-      osc.detune.value = (idx - 0.5) * (mood.startsWith('horror') ? 6 : 2);
-      osc.connect(padFilter);
-      osc.start(now);
-      return osc;
-    });
-
-    padFilter.connect(padGain);
-    padGain.connect(this.masterGain);
-
-    disposers.push(() => {
-      try {
-        for (const osc of padOscs) {
-          osc.stop();
-          osc.disconnect();
-        }
-        padFilter.disconnect();
-        padGain.disconnect();
-      } catch {
-        // Ignore stopped nodes
-      }
-    });
-
-    // 3. Restrained natural texture ONLY for night crickets (night horror moods) and soft morning birds
-    let ambientTimer: number | null = null;
-    if (mood === 'horror_river' || mood === 'horror_forest' || mood === 'morning_calm') {
-      const scheduleTexture = () => {
-        const delayMs = 9500 + Math.random() * 8500;
-        ambientTimer = window.setTimeout(() => {
-          if (!this.enabled || !this.isAudioPlaying || this.currentMood !== mood) return;
-          if (mood === 'morning_calm') {
-            this.playSfxInternal('morning_birds', true);
-          } else {
-            this.playSfxInternal('night_crickets', true);
-          }
-          scheduleTexture();
-        }, delayMs);
-      };
-      scheduleTexture();
-    }
-
-    disposers.push(() => {
-      if (ambientTimer !== null) {
-        window.clearTimeout(ambientTimer);
-        ambientTimer = null;
-      }
-    });
-
-    const targetLevel = this.getMoodTargetLevel(mood);
-    this.masterGain.gain.cancelScheduledValues(now);
-    this.masterGain.gain.setTargetAtTime(targetLevel, now, 0.5);
-
-    this.activeCleanup = () => {
-      for (const fn of disposers) fn();
-    };
+  private getSfxMasterLevel(): number {
+    return Math.max(0.0001, 0.55 * this.userVolume);
   }
 
   public triggerSfx(kind: SceneSfxKind): void {
     if (!this.enabled || !this.isAudioPlaying) return;
+    const ctx = this.ensureContext();
+    if (ctx && this.masterGain) {
+      const now = ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(this.getSfxMasterLevel(), now, 0.02);
+    }
     this.playSfxInternal(kind, false);
     this.activeSfx = kind;
     this.emitSnapshot();
@@ -999,7 +922,7 @@ class AmbienceEngine {
         osc.type = 'sine';
         osc.frequency.value = 3900 + Math.random() * 240;
         g.gain.setValueAtTime(0.0005, now + offset);
-        g.gain.linearRampToValueAtTime(0.06 * scale, now + offset + 0.02);
+        g.gain.linearRampToValueAtTime(0.18 * scale, now + offset + 0.02);
         g.gain.exponentialRampToValueAtTime(0.0005, now + offset + 0.09);
         osc.connect(g);
         connectWithPan(g, Math.random() * 0.8 - 0.4);
@@ -1022,7 +945,7 @@ class AmbienceEngine {
         osc.frequency.setValueAtTime(c.f1, now + c.t);
         osc.frequency.exponentialRampToValueAtTime(c.f2, now + c.t + 0.13);
         g.gain.setValueAtTime(0.0005, now + c.t);
-        g.gain.linearRampToValueAtTime(0.1 * scale, now + c.t + 0.03);
+        g.gain.linearRampToValueAtTime(0.24 * scale, now + c.t + 0.03);
         g.gain.exponentialRampToValueAtTime(0.0005, now + c.t + 0.16);
         osc.connect(g);
         connectWithPan(g, c.pan);
@@ -1030,22 +953,6 @@ class AmbienceEngine {
         osc.stop(now + c.t + 0.18);
       });
       return;
-    }
-
-    if (kind === 'soft_chime') {
-      const notes = [349.23, 440.0, 523.25];
-      const freq = notes[Math.floor(Math.random() * notes.length)];
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      g.gain.setValueAtTime(0.0005, now);
-      g.gain.linearRampToValueAtTime(0.12 * scale, now + 0.08);
-      g.gain.exponentialRampToValueAtTime(0.0005, now + 2.0);
-      osc.connect(g);
-      g.connect(this.masterGain);
-      osc.start(now);
-      osc.stop(now + 2.1);
     }
   }
 }

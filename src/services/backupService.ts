@@ -107,6 +107,7 @@ export async function downloadStoryAudioOfflineBatch(params: {
   story: AudioStory;
   expressive: boolean;
   audioLanguage?: AudioLanguageCode;
+  forceRegenerate?: boolean;
   shouldCancel: () => boolean;
   onProgress: (percent: number, label: string) => void;
 }): Promise<{ downloaded: number; skippedCached: number; totalScenes: number }> {
@@ -114,6 +115,7 @@ export async function downloadStoryAudioOfflineBatch(params: {
     story,
     expressive,
     audioLanguage = 'auto',
+    forceRegenerate = false,
     shouldCancel,
     onProgress,
   } = params;
@@ -189,16 +191,18 @@ export async function downloadStoryAudioOfflineBatch(params: {
     const item = queue[i];
     const pct = Math.max(1, Math.round(((i + 1) / totalScenes) * 100));
 
-    const altKey = buildSceneCacheKey(item.blockId, !expressive, audioLanguage);
-    const cached = await resolveAnyModeCachedSceneAudio(item.sceneKey, altKey);
-    if (cached) {
-      if (cached.isObjectUrl) URL.revokeObjectURL(cached.url);
-      skippedCached++;
-      onProgress(
-        pct,
-        `আগে থেকেই ডাউনলোড করা (${i + 1}/${totalScenes}): ${item.trackTitle}`
-      );
-      continue;
+    if (!forceRegenerate) {
+      const altKey = buildSceneCacheKey(item.blockId, !expressive, audioLanguage);
+      const cached = await resolveAnyModeCachedSceneAudio(item.sceneKey, altKey);
+      if (cached) {
+        if (cached.isObjectUrl) URL.revokeObjectURL(cached.url);
+        skippedCached++;
+        onProgress(
+          pct,
+          `আগে থেকেই ডাউনলোড করা (${i + 1}/${totalScenes}): ${item.trackTitle}`
+        );
+        continue;
+      }
     }
 
     onProgress(
@@ -211,6 +215,8 @@ export async function downloadStoryAudioOfflineBatch(params: {
       useLiteForSingle: !expressive,
       audioLanguage,
       sceneCachePrefix: item.blockId,
+      preferredTtsProvider: 'auto',
+      forceRegenerate,
     });
     await saveSceneAudioToStorage({
       sceneKey: item.sceneKey,

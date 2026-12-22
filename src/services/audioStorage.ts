@@ -14,6 +14,59 @@ import {
   saveWebAudioBlob,
   upsertAudioCacheRecord,
 } from './localDatabase';
+import { clearServerAudioCache } from './geminiTtsClient';
+
+const FORCE_REGEN_BLOCKS_KEY = 'golper_boi_force_regen_blocks_v1';
+
+function readForceRegenBlocks(): Set<string> {
+  try {
+    const raw = localStorage.getItem(FORCE_REGEN_BLOCKS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((x): x is string => typeof x === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+function writeForceRegenBlocks(set: Set<string>): void {
+  try {
+    if (set.size === 0) {
+      localStorage.removeItem(FORCE_REGEN_BLOCKS_KEY);
+    } else {
+      localStorage.setItem(FORCE_REGEN_BLOCKS_KEY, JSON.stringify(Array.from(set)));
+    }
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+export function markBlocksForFreshRegenerate(blockIds: string[]): void {
+  if (blockIds.length === 0) return;
+  const set = readForceRegenBlocks();
+  for (const id of blockIds) {
+    if (id) set.add(id);
+  }
+  writeForceRegenBlocks(set);
+}
+
+export function clearBlockFreshRegenerate(blockId: string): void {
+  if (!blockId) return;
+  const set = readForceRegenBlocks();
+  if (set.delete(blockId)) {
+    writeForceRegenBlocks(set);
+  }
+}
+
+export function shouldForceRegenerateBlock(blockId: string): boolean {
+  if (!blockId) return false;
+  return readForceRegenBlocks().has(blockId);
+}
+
+export function clearAllFreshRegenerateMarks(): void {
+  writeForceRegenBlocks(new Set());
+}
 
 function sanitizeSegment(input: string): string {
   const clean = input.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -67,6 +120,22 @@ function base64AudioToObjectUrl(base64: string, filePath: string): string {
     ? 'audio/mpeg'
     : 'audio/wav';
   const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
+  return URL.createObjectURL(blob);
+}
+
+/**
+ * Creates a temporary in-memory Blob URL for online-only engines (e.g. Google Free TTS)
+ * without writing anything to phone Filesystem, SQLite, or IndexedDB.
+ */
+export function createEphemeralAudioObjectUrl(
+  base64: string,
+  mimeType: string = 'audio/mpeg'
+): string {
+  const bytes = base64ToUint8Array(base64);
+  const normalizedMime = mimeType.includes('mpeg') || mimeType.includes('mp3')
+    ? 'audio/mpeg'
+    : 'audio/wav';
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: normalizedMime });
   return URL.createObjectURL(blob);
 }
 
@@ -356,6 +425,9 @@ export async function saveSceneAudioToStorage(params: {
   base64Wav: string;
   mimeType?: string;
 }): Promise<AudioCacheRecord> {
+  if (!isGeminiOrCartesiaModel(params.modelUsed)) {
+    throw new Error('শুধু Gemini এবং Cartesia ভয়েস অফলাইনে সংরক্ষণ করা হয়।');
+  }
   const filePath = buildSceneAudioFilePath(
     params.storyId,
     params.trackId,
@@ -460,14 +532,11 @@ export async function resolveAnyModeCachedSceneAudio(
   primaryKey: string,
   alternateKey?: string
 ): Promise<ResolvedAudioSource | null> {
-  const isOnline =
-    typeof navigator === 'undefined' || navigator.onLine !== false;
-
   const checkKey = async (key: string): Promise<ResolvedAudioSource | null> => {
     const found = await resolveCachedSceneAudio(key);
     if (!found) return null;
-    // Never invalidate Gemini 3.8 or gendered free clips; only refresh legacy un-gendered free clips when online
-    if (found.record.modelUsed === 'google-free-tts' && isOnline) {
+    // Only Gemini and Cartesia voices are kept/served offline; ignore any legacy non-Gemini/Cartesia clips
+    if (!isGeminiOrCartesiaModel(found.record.modelUsed)) {
       if (found.isObjectUrl) URL.revokeObjectURL(found.url);
       return null;
     }
@@ -558,6 +627,83 @@ export async function clearAllAudioStorage(): Promise<void> {
     await clearWebAudioBlobs();
   }
   await clearAudioCacheRecords();
+  clearAllFreshRegenerateMarks();
+  await clearServerAudioCache();
+}
+
+export function isGeminiOrCartesiaModel(modelUsed?: string): boolean {
+  const m = String(modelUsed ?? '').trim().toLowerCase();
+  if (!m) return false;
+  return (
+    m.startsWith('gemini') ||
+    m.includes('cartesia') ||
+    m.startsWith('sonic')
+  );
+}
+
+/**
+ * Deletes every locally saved voice clip created by engines other than
+ * Gemini TTS or Cartesia Sonic TTS (e.g., Google Free TTS / legacy clips).
+ */
+export async function deleteNonGeminiCartesiaAudio(): Promise<{
+  deletedCount: number;
+  freedBytes: number;
+}> {
+  const all = await listAudioCacheRecords();
+  const toDelete = all.filter((rec) => !isGeminiOrCartesiaModel(rec.modelUsed));
+  if (toDelete.length === 0) {
+    return { deletedCount: 0, freedBytes: 0 };
+  }
+
+  let freedBytes = 0;
+  const affectedTrackIds = new Set<string>();
+  const keptRecords: AudioCacheRecord[] = [];
+  const deleteKeys = new Set<string>();
+  const keptFilePaths = new Set<string>();
+
+  for (const rec of all) {
+    if (isGeminiOrCartesiaModel(rec.modelUsed)) {
+      keptRecords.push(rec);
+      keptFilePaths.add(rec.filePath);
+    }
+  }
+
+  for (const rec of all) {
+    if (!isGeminiOrCartesiaModel(rec.modelUsed)) {
+      deleteKeys.add(rec.sceneKey);
+      freedBytes += rec.sizeBytes;
+      affectedTrackIds.add(rec.trackId);
+      if (!keptFilePaths.has(rec.filePath)) {
+        await removePhysicalFile(rec.filePath);
+      }
+    }
+  }
+
+  // Rewrite metadata cleanly by clearing records and re-inserting only Gemini/Cartesia records
+  // (or deleting per-track if all clips in a track were non-Gemini/Cartesia).
+  if (keptRecords.length === 0) {
+    await clearAudioCacheRecords();
+  } else {
+    const keptTrackIds = new Set(keptRecords.map((r) => r.trackId));
+    const fullyDeletedTracks = Array.from(affectedTrackIds).filter(
+      (tid) => !keptTrackIds.has(tid)
+    );
+    const mixedTracks = Array.from(affectedTrackIds).filter((tid) =>
+      keptTrackIds.has(tid)
+    );
+    for (const tid of fullyDeletedTracks) {
+      await deleteAudioCacheRecordsByTrack(tid);
+    }
+    for (const tid of mixedTracks) {
+      await deleteAudioCacheRecordsByTrack(tid);
+      const keepForTrack = keptRecords.filter((r) => r.trackId === tid);
+      for (const rec of keepForTrack) {
+        await upsertAudioCacheRecord(rec);
+      }
+    }
+  }
+
+  return { deletedCount: deleteKeys.size, freedBytes };
 }
 
 export interface StoryStorageBreakdown {
@@ -569,6 +715,8 @@ export interface StoryStorageBreakdown {
 export async function getAudioStorageSummary(): Promise<{
   totalClips: number;
   totalBytes: number;
+  otherClipsCount: number;
+  otherBytes: number;
   byStory: StoryStorageBreakdown[];
   byTrackId: Map<string, number>;
 }> {
@@ -576,9 +724,15 @@ export async function getAudioStorageSummary(): Promise<{
   const storyMap = new Map<string, StoryStorageBreakdown>();
   const byTrackId = new Map<string, number>();
   let totalBytes = 0;
+  let otherClipsCount = 0;
+  let otherBytes = 0;
 
   for (const r of records) {
     totalBytes += r.sizeBytes;
+    if (!isGeminiOrCartesiaModel(r.modelUsed)) {
+      otherClipsCount += 1;
+      otherBytes += r.sizeBytes;
+    }
     const existing = storyMap.get(r.storyId) ?? {
       storyId: r.storyId,
       clipCount: 0,
@@ -594,6 +748,8 @@ export async function getAudioStorageSummary(): Promise<{
   return {
     totalClips: records.length,
     totalBytes,
+    otherClipsCount,
+    otherBytes,
     byStory: Array.from(storyMap.values()),
     byTrackId,
   };

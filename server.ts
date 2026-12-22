@@ -115,6 +115,120 @@ function writeServerAudioCache(
   }
 }
 
+function deleteServerAudioCache(hash: string): {
+  deletedCount: number;
+  freedBytes: number;
+} {
+  let deletedCount = 0;
+  let freedBytes = 0;
+  const namespaces: Array<'cartesia' | 'gemini' | 'free'> = [
+    'cartesia',
+    'gemini',
+    'free',
+  ];
+  for (const ns of namespaces) {
+    try {
+      const filePath = path.join(AUDIO_CACHE_DIR, `${ns}_${hash}.json`);
+      if (fs.existsSync(filePath)) {
+        const stat = fs.statSync(filePath);
+        fs.unlinkSync(filePath);
+        deletedCount += 1;
+        freedBytes += stat.size;
+      }
+    } catch {
+      // Ignore individual unlink failures
+    }
+  }
+  return { deletedCount, freedBytes };
+}
+
+function clearAllServerAudioCache(): {
+  deletedCount: number;
+  freedBytes: number;
+} {
+  let deletedCount = 0;
+  let freedBytes = 0;
+  try {
+    if (!fs.existsSync(AUDIO_CACHE_DIR)) {
+      return { deletedCount, freedBytes };
+    }
+    const files = fs.readdirSync(AUDIO_CACHE_DIR);
+    for (const file of files) {
+      if (!file.endsWith('.json') || file.startsWith('tr_')) continue;
+      const fullPath = path.join(AUDIO_CACHE_DIR, file);
+      try {
+        const stat = fs.statSync(fullPath);
+        fs.unlinkSync(fullPath);
+        deletedCount += 1;
+        freedBytes += stat.size;
+      } catch {
+        // Ignore individual unlink failures
+      }
+    }
+  } catch {
+    // Non-fatal if disk is read-only
+  }
+  return { deletedCount, freedBytes };
+}
+
+function isGeminiOrCartesiaId(value?: string): boolean {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized.startsWith('gemini') ||
+    normalized.includes('cartesia') ||
+    normalized.startsWith('sonic')
+  );
+}
+
+function purgeNonGeminiCartesiaServerCache(): {
+  deletedCount: number;
+  freedBytes: number;
+} {
+  let deletedCount = 0;
+  let freedBytes = 0;
+  try {
+    if (!fs.existsSync(AUDIO_CACHE_DIR)) {
+      return { deletedCount, freedBytes };
+    }
+    const files = fs.readdirSync(AUDIO_CACHE_DIR);
+    for (const file of files) {
+      if (!file.endsWith('.json') || file.startsWith('tr_')) continue;
+      const fullPath = path.join(AUDIO_CACHE_DIR, file);
+      let shouldDelete = file.startsWith('free_');
+      if (!shouldDelete) {
+        try {
+          const parsed = JSON.parse(
+            fs.readFileSync(fullPath, 'utf8')
+          ) as Partial<CachedAudioDiskEntry>;
+          if (
+            !isGeminiOrCartesiaId(parsed.modelUsed) &&
+            !isGeminiOrCartesiaId(parsed.providerUsed)
+          ) {
+            shouldDelete = true;
+          }
+        } catch {
+          // Skip unreadable or non-audio JSON files
+          continue;
+        }
+      }
+      if (shouldDelete) {
+        try {
+          const stat = fs.statSync(fullPath);
+          fs.unlinkSync(fullPath);
+          deletedCount += 1;
+          freedBytes += stat.size;
+        } catch {
+          // Ignore individual unlink failures
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+  return { deletedCount, freedBytes };
+}
+
 function buildTranslationHash(
   parts: TtsPartInput[],
   dstIso: string
@@ -1181,6 +1295,7 @@ interface SynthesizeCoreParams {
   targetLanguageCode?: string;
   targetLanguageLabel?: string;
   preferredTtsProvider?: 'auto' | 'gemini' | 'cartesia' | 'google_free';
+  forceRegenerate?: boolean;
   primaryModel?: GeminiTtsModelId;
   secondaryModel?: GeminiTtsModelId;
   bengaliPronunciationBoost?: boolean;
@@ -1205,18 +1320,25 @@ async function synthesizeSceneCore(
   const preferredProvider = params.preferredTtsProvider ?? 'auto';
   const targetLangCode = params.targetLanguageCode?.trim() || 'auto';
   const contentHash = buildSceneContentHash(parts, targetLangCode);
+  const forceRegenerate = Boolean(params.forceRegenerate);
+
+  if (forceRegenerate) {
+    deleteServerAudioCache(contentHash);
+  }
 
   // Direct Cartesia Sonic TTS mode when selected
   if (preferredProvider === 'cartesia') {
-    const cachedCartesia = readServerAudioCache('cartesia', contentHash);
-    if (cachedCartesia) {
-      return {
-        audioBase64: cachedCartesia.audioBase64,
-        modelUsed: cachedCartesia.modelUsed,
-        mimeType: cachedCartesia.mimeType,
-        providerUsed: cachedCartesia.providerUsed,
-        fromServerCache: true,
-      };
+    if (!forceRegenerate) {
+      const cachedCartesia = readServerAudioCache('cartesia', contentHash);
+      if (cachedCartesia) {
+        return {
+          audioBase64: cachedCartesia.audioBase64,
+          modelUsed: cachedCartesia.modelUsed,
+          mimeType: cachedCartesia.mimeType,
+          providerUsed: cachedCartesia.providerUsed,
+          fromServerCache: true,
+        };
+      }
     }
     const cartesiaRes = await synthesizeWithCartesiaTts(parts, targetLangCode);
     writeServerAudioCache('cartesia', contentHash, {
@@ -1233,18 +1355,8 @@ async function synthesizeSceneCore(
     };
   }
 
-  // 0. Check permanent server-side Gemini 3.8 disk cache first (ZERO repeat credits!)
-  if (preferredProvider !== 'google_free') {
-    const cachedGemini = readServerAudioCache('gemini', contentHash);
-    if (cachedGemini) {
-      return {
-        audioBase64: cachedGemini.audioBase64,
-        modelUsed: cachedGemini.modelUsed,
-        mimeType: cachedGemini.mimeType,
-        providerUsed: cachedGemini.providerUsed,
-        fromServerCache: true,
-      };
-    }
+  // 0. Check permanent server-side disk cache first (ZERO repeat credits!) unless regenerating
+  if (!forceRegenerate && preferredProvider !== 'google_free') {
     if (preferredProvider === 'auto') {
       const cachedCartesia = readServerAudioCache('cartesia', contentHash);
       if (cachedCartesia) {
@@ -1257,33 +1369,49 @@ async function synthesizeSceneCore(
         };
       }
     }
-  }
-
-  // Direct Google Free Multi-Language TTS mode when selected
-  if (preferredProvider === 'google_free') {
-    const cachedFree = readServerAudioCache('free', contentHash);
-    if (cachedFree) {
+    const cachedGemini = readServerAudioCache('gemini', contentHash);
+    if (cachedGemini) {
       return {
-        audioBase64: cachedFree.audioBase64,
-        modelUsed: cachedFree.modelUsed,
-        mimeType: cachedFree.mimeType,
-        providerUsed: cachedFree.providerUsed,
+        audioBase64: cachedGemini.audioBase64,
+        modelUsed: cachedGemini.modelUsed,
+        mimeType: cachedGemini.mimeType,
+        providerUsed: cachedGemini.providerUsed,
         fromServerCache: true,
       };
     }
+  }
+
+  // Direct Google Free Multi-Language TTS mode ONLY when manually selected (online-only, NEVER cached on disk)
+  if (preferredProvider === 'google_free') {
     const freeRes = await synthesizeWithGoogleFreeTts(parts, targetLangCode);
-    writeServerAudioCache('free', contentHash, {
-      audioBase64: freeRes.audioBase64,
-      modelUsed: freeRes.modelUsed,
-      mimeType: freeRes.mimeType,
-      providerUsed: 'google-free-tts',
-      createdAt: new Date().toISOString(),
-    });
     return {
       ...freeRes,
       providerUsed: 'google-free-tts',
       fromServerCache: false,
     };
+  }
+
+  // 1. In 'auto' (Gemini + Cartesia) mode, try Cartesia Sonic TTS FIRST if CARTESIA_API_KEY is configured
+  let lastCartesiaErr: unknown = null;
+  if (preferredProvider === 'auto' && getServerCartesiaKey()) {
+    try {
+      const cartesiaRes = await synthesizeWithCartesiaTts(parts, targetLangCode);
+      writeServerAudioCache('cartesia', contentHash, {
+        audioBase64: cartesiaRes.audioBase64,
+        modelUsed: cartesiaRes.modelUsed,
+        mimeType: cartesiaRes.mimeType,
+        providerUsed: 'cartesia-sonic',
+        createdAt: new Date().toISOString(),
+      });
+      return {
+        ...cartesiaRes,
+        providerUsed: 'cartesia-sonic',
+        fromServerCache: false,
+      };
+    } catch (err) {
+      lastCartesiaErr = err;
+      // Fall through strictly to Gemini TTS (never Google Free TTS)
+    }
   }
 
   const speakerVoiceMap = new Map<string, string>();
@@ -1416,60 +1544,46 @@ async function synthesizeSceneCore(
     throw lastGeminiErr ?? new Error('Server GEMINI_API_KEY is not configured.');
   }
 
-  // Try Cartesia Sonic TTS in auto cascade if CARTESIA_API_KEY is configured
-  if (preferredProvider === 'auto' && getServerCartesiaKey()) {
-    try {
-      const cartesiaRes = await synthesizeWithCartesiaTts(parts, targetLangCode);
-      writeServerAudioCache('cartesia', contentHash, {
-        audioBase64: cartesiaRes.audioBase64,
-        modelUsed: cartesiaRes.modelUsed,
-        mimeType: cartesiaRes.mimeType,
-        providerUsed: 'cartesia-sonic',
-        createdAt: new Date().toISOString(),
-      });
-      return {
-        ...cartesiaRes,
-        providerUsed: 'cartesia-sonic',
-        fromServerCache: false,
-      };
-    } catch {
-      // Continue gracefully to Google Free TTS fallback
+  // Strictly NO fallback to Google Free TTS in 'auto' (Gemini + Cartesia) mode!
+  const hasCartesia = Boolean(getServerCartesiaKey());
+  const hasGemini = Boolean(getServerGeminiKey());
+  if (!hasCartesia && !hasGemini) {
+    throw Object.assign(
+      new Error(
+        'Cartesia বা Gemini কোনো API Key সার্ভারে সেট করা নেই। অনুগ্রহ করে সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন অথবা সার্ভারে কী যুক্ত করুন।'
+      ),
+      { status: 503 }
+    );
+  }
+  if (lastGeminiErr) {
+    const parsedGemini = parseGeminiError(lastGeminiErr, getServerGeminiKey());
+    if (parsedGemini.status === 429) {
+      throw Object.assign(
+        new Error(
+          hasCartesia
+            ? 'Cartesia ও Gemini দুটো ইঞ্জিনই ব্যর্থ হয়েছে (Gemini কোটা সীমা পূর্ণ)। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'
+            : 'Gemini TTS-এর কোটা সীমা পূর্ণ হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'
+        ),
+        {
+          status: 429,
+          quotaType: parsedGemini.quotaType,
+          retryAfterSeconds: parsedGemini.retryAfterSeconds,
+        }
+      );
     }
   }
-
-  // Automatic Free Multi-Language Google TTS cascade when Gemini quota/503 is hit
-  try {
-    const cachedFree = readServerAudioCache('free', contentHash);
-    if (cachedFree) {
-      return {
-        audioBase64: cachedFree.audioBase64,
-        modelUsed: cachedFree.modelUsed,
-        mimeType: cachedFree.mimeType,
-        providerUsed: cachedFree.providerUsed,
-        fromServerCache: true,
-      };
-    }
-    const freeRes = await synthesizeWithGoogleFreeTts(parts, targetLangCode);
-    writeServerAudioCache('free', contentHash, {
-      audioBase64: freeRes.audioBase64,
-      modelUsed: freeRes.modelUsed,
-      mimeType: freeRes.mimeType,
-      providerUsed: 'google-free-tts',
-      createdAt: new Date().toISOString(),
-    });
-    return {
-      ...freeRes,
-      providerUsed: 'google-free-tts',
-      fromServerCache: false,
-    };
-  } catch {
-    if (lastGeminiErr) {
-      throw lastGeminiErr;
-    }
-    throw Object.assign(new Error('No free TTS provider responded right now.'), {
-      status: 503,
-    });
-  }
+  const errSummary = [
+    hasCartesia ? (lastCartesiaErr ? 'Cartesia ব্যর্থ' : null) : null,
+    hasGemini ? (lastGeminiErr ? 'Gemini ব্যর্থ' : 'Gemini সাময়িক বিরতিতে') : null,
+  ]
+    .filter(Boolean)
+    .join(' এবং ');
+  throw Object.assign(
+    new Error(
+      `${errSummary || 'Cartesia ও Gemini দুটোই ব্যর্থ হয়েছে'}। স্বয়ংক্রিয়ভাবে অন্য কোনো ফ্রি ইঞ্জিন চালানো হয়নি—আবার চেষ্টা করুন।`
+    ),
+    { status: 502 }
+  );
 }
 
 async function createApp() {
@@ -1704,6 +1818,52 @@ async function createApp() {
     }
   });
 
+
+  app.post('/api/audio-cache/purge-other', (_req: Request, res: Response) => {
+    const result = purgeNonGeminiCartesiaServerCache();
+    res.json(result);
+  });
+
+  app.post('/api/audio-cache/delete-scenes', (req: Request, res: Response) => {
+    const body = req.body as {
+      scenes?: Array<{ parts?: TtsPartInput[]; targetLanguageCode?: string }>;
+    };
+    const scenes = Array.isArray(body?.scenes) ? body.scenes : [];
+    let deletedCount = 0;
+    let freedBytes = 0;
+    const seenHashes = new Set<string>();
+
+    for (const scene of scenes) {
+      const parts = Array.isArray(scene?.parts) ? scene.parts : [];
+      if (parts.length === 0) continue;
+      const requestedLang =
+        typeof scene?.targetLanguageCode === 'string' && scene.targetLanguageCode.trim()
+          ? scene.targetLanguageCode.trim()
+          : 'auto';
+      const candidateLangs = new Set<string>([requestedLang, 'auto']);
+      if (requestedLang === 'auto') {
+        candidateLangs.add(detectSourceIso(parts.map((p) => p.text || '').join(' ')));
+      }
+      for (const lang of candidateLangs) {
+        const hash = buildSceneContentHash(parts, lang);
+        if (seenHashes.has(hash)) continue;
+        seenHashes.add(hash);
+        const del = deleteServerAudioCache(hash);
+        deletedCount += del.deletedCount;
+        freedBytes += del.freedBytes;
+      }
+    }
+
+    res.json({ deletedCount, freedBytes });
+  });
+
+  app.post('/api/audio-cache/clear', (_req: Request, res: Response) => {
+    const result = clearAllServerAudioCache();
+    res.json(result);
+  });
+
+  // Remove any leftover non-Gemini/Cartesia audio cache files on boot
+  purgeNonGeminiCartesiaServerCache();
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {

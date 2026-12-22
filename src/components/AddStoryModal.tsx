@@ -19,7 +19,7 @@ interface AddStoryModalProps {
   existingCustomStories: AudioStory[];
   onClose: () => void;
   onSaveNewStory: (story: AudioStory) => Promise<void>;
-  onUpdateStory: (story: AudioStory) => Promise<void>;
+  onUpdateStory: (story: AudioStory, changedTrackIds?: string[]) => Promise<void>;
   onAppendEpisodeToStory: (
     storyId: string,
     rawText: string,
@@ -213,12 +213,14 @@ export function AddStoryModal({
       }
       setSaving(true);
       try {
+        const changedTrackIds: string[] = [];
         const finalTracks: StoryTrack[] = editableTracks.map((tr, idx) => {
           const draft = (trackDraftTexts.get(tr.id) ?? '').trim();
           const orig = (trackOriginalTexts.get(tr.id) ?? '').trim();
           const baseTrack = { ...tr, number: idx + 1 };
           if (!draft) return baseTrack;
           if (draft !== orig) {
+            changedTrackIds.push(tr.id);
             return rebuildTrackCues(
               editingStory.id,
               baseTrack,
@@ -238,7 +240,7 @@ export function AddStoryModal({
           defaultVoice: voice,
           tracks: finalTracks,
         };
-        await onUpdateStory(updated);
+        await onUpdateStory(updated, changedTrackIds);
         onClose();
       } catch (err) {
         setFormError(
@@ -325,10 +327,10 @@ export function AddStoryModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-story-title"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-xs sm:items-center sm:p-4"
     >
-      <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto border border-[#2F2B28] bg-[#191715] p-5 text-[#F4F1EA] sm:p-6">
-        <div className="flex items-center justify-between border-b border-[#2A2623] pb-4">
+      <div className="gb-card-elevated max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-t-3xl p-5 text-[var(--gb-text)] sm:rounded-3xl sm:p-6">
+        <div className="flex items-center justify-between border-b border-[var(--gb-border)] pb-4">
           <h2 id="add-story-title" className="font-serif text-xl font-bold">
             {isEditMode ? 'গল্প সম্পাদনা করুন' : 'নতুন অডিও গল্প যোগ করুন'}
           </h2>
@@ -336,21 +338,21 @@ export function AddStoryModal({
             type="button"
             onClick={onClose}
             aria-label="বন্ধ করুন"
-            className="inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center text-[#A8A29E] hover:text-[#F4F1EA]"
+            className="inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-xl text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {!isEditMode && existingCustomStories.length > 0 && (
-          <div className="mt-4 flex flex-wrap gap-2 border-b border-[#2A2623] pb-4">
+          <div className="mt-4 flex flex-wrap gap-2 border-b border-[var(--gb-border)] pb-4">
             <button
               type="button"
               onClick={() => setMode('new')}
-              className={`min-h-[40px] cursor-pointer border px-3 py-1.5 text-xs font-semibold ${
+              className={`gb-btn-press min-h-[40px] cursor-pointer rounded-xl border px-3.5 py-1.5 text-xs font-bold ${
                 mode === 'new'
-                  ? 'border-[#D95D39] bg-[#D95D39] text-[#11100F]'
-                  : 'border-[#2F2B28] text-[#A8A29E]'
+                  ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                  : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
               }`}
             >
               সম্পূর্ণ নতুন গল্প
@@ -358,10 +360,10 @@ export function AddStoryModal({
             <button
               type="button"
               onClick={() => setMode('append')}
-              className={`min-h-[40px] cursor-pointer border px-3 py-1.5 text-xs font-semibold ${
+              className={`gb-btn-press min-h-[40px] cursor-pointer rounded-xl border px-3.5 py-1.5 text-xs font-bold ${
                 mode === 'append'
-                  ? 'border-[#D95D39] bg-[#D95D39] text-[#11100F]'
-                  : 'border-[#2F2B28] text-[#A8A29E]'
+                  ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                  : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
               }`}
             >
               পুরোনো গল্পে পর্ব যোগ করুন
@@ -373,13 +375,13 @@ export function AddStoryModal({
           {!isEditMode && mode === 'append' && existingCustomStories.length > 0 ? (
             <>
               <div>
-                <label className="block text-xs font-semibold text-[#A8A29E]">
+                <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                   কোন গল্পে পর্ব যোগ করবেন?
                 </label>
                 <select
                   value={targetStoryId || existingCustomStories[0].id}
                   onChange={(e) => setTargetStoryId(e.target.value)}
-                  className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] px-3 py-2.5 text-sm text-[#F4F1EA] focus:border-[#D95D39] focus:outline-none"
+                  className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] focus:border-[var(--gb-accent)] focus:outline-none"
                 >
                   {existingCustomStories.map((st) => (
                     <option key={st.id} value={st.id}>
@@ -390,7 +392,7 @@ export function AddStoryModal({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#A8A29E]">
+                <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                   নতুন পর্বের নাম (ঐচ্ছিক)
                 </label>
                 <input
@@ -398,7 +400,7 @@ export function AddStoryModal({
                   value={episodeTitle}
                   onChange={(e) => setEpisodeTitle(e.target.value)}
                   placeholder="যেমন: পর্ব ০২ — শেষ বিকেল"
-                  className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] px-3 py-2.5 text-sm text-[#F4F1EA] placeholder:text-[#57534E] focus:border-[#D95D39] focus:outline-none"
+                  className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] focus:border-[var(--gb-accent)] focus:outline-none"
                 />
               </div>
             </>
@@ -406,7 +408,7 @@ export function AddStoryModal({
             <>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-[#A8A29E]">
+                  <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                     গল্পের নাম *
                   </label>
                   <input
@@ -415,12 +417,12 @@ export function AddStoryModal({
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder="যেমন: শেষের কবিতা"
-                    className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] px-3 py-2.5 text-sm text-[#F4F1EA] placeholder:text-[#57534E] focus:border-[#D95D39] focus:outline-none"
+                    className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] focus:border-[var(--gb-accent)] focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#A8A29E]">
+                  <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                     লেখকের নাম
                   </label>
                   <input
@@ -428,14 +430,14 @@ export function AddStoryModal({
                     value={author}
                     onChange={(e) => setAuthor(e.target.value)}
                     placeholder="লেখকের নাম"
-                    className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] px-3 py-2.5 text-sm text-[#F4F1EA] placeholder:text-[#57534E] focus:border-[#D95D39] focus:outline-none"
+                    className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] focus:border-[var(--gb-accent)] focus:outline-none"
                   />
                 </div>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-[#A8A29E]">
+                  <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                     মূল কণ্ঠস্বর
                   </label>
                   <select
@@ -444,7 +446,7 @@ export function AddStoryModal({
                       setVoice(e.target.value as PrebuiltVoiceName);
                       setVoiceManuallySet(true);
                     }}
-                    className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] px-3 py-2.5 text-sm text-[#F4F1EA] focus:border-[#D95D39] focus:outline-none"
+                    className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] focus:border-[var(--gb-accent)] focus:outline-none"
                   >
                     {VOICE_OPTIONS.map((v) => (
                       <option key={v.value} value={v.value}>
@@ -456,7 +458,7 @@ export function AddStoryModal({
 
                 {!isEditMode && (
                   <div>
-                    <label className="block text-xs font-semibold text-[#A8A29E]">
+                    <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                       আবহসংগীত পরিবেশ
                     </label>
                     <select
@@ -464,7 +466,7 @@ export function AddStoryModal({
                       onChange={(e) =>
                         setAmbience(e.target.value as AmbienceKind)
                       }
-                      className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] px-3 py-2.5 text-sm text-[#F4F1EA] focus:border-[#D95D39] focus:outline-none"
+                      className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] focus:border-[var(--gb-accent)] focus:outline-none"
                     >
                       {AMBIENCE_OPTIONS.map((a) => (
                         <option key={a.value} value={a.value}>
@@ -479,16 +481,16 @@ export function AddStoryModal({
           )}
 
           {isEditMode && selectedTrack ? (
-            <div className="space-y-4 border-t border-[#262320] pt-4">
+            <div className="space-y-4 border-t border-[var(--gb-border)] pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-xs font-semibold text-[#A8A29E]">
+                <label className="text-xs font-semibold text-[var(--gb-text-secondary)]">
                   সম্পাদনার পর্ব বাছুন ({editableTracks.length}টি)
                 </label>
                 {editableTracks.length > 1 && (
                   <button
                     type="button"
                     onClick={() => handleRemoveTrackInEdit(selectedTrackIdx)}
-                    className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[#F4A28C] hover:text-[#D95D39]"
+                    className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[var(--gb-danger)] hover:underline"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     <span>এই পর্ব মুছুন</span>
@@ -499,7 +501,7 @@ export function AddStoryModal({
               <select
                 value={selectedTrackIdx}
                 onChange={(e) => setSelectedTrackIdx(Number(e.target.value))}
-                className="w-full border border-[#2F2B28] bg-[#121110] px-3 py-2.5 text-sm text-[#F4F1EA] focus:border-[#D95D39] focus:outline-none"
+                className="w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] focus:border-[var(--gb-accent)] focus:outline-none"
               >
                 {editableTracks.map((tr, i) => (
                   <option key={tr.id} value={i}>
@@ -510,7 +512,7 @@ export function AddStoryModal({
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-[#A8A29E]">
+                  <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                     পর্বের শিরোনাম
                   </label>
                   <input
@@ -524,12 +526,12 @@ export function AddStoryModal({
                         )
                       );
                     }}
-                    className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] px-3 py-2 text-sm text-[#F4F1EA] focus:border-[#D95D39] focus:outline-none"
+                    className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2 text-sm text-[var(--gb-text)] focus:border-[var(--gb-accent)] focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#A8A29E]">
+                  <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                     পর্বের আবহসংগীত
                   </label>
                   <select
@@ -542,7 +544,7 @@ export function AddStoryModal({
                         )
                       );
                     }}
-                    className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] px-3 py-2 text-sm text-[#F4F1EA] focus:border-[#D95D39] focus:outline-none"
+                    className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2 text-sm text-[var(--gb-text)] focus:border-[var(--gb-accent)] focus:outline-none"
                   >
                     {AMBIENCE_OPTIONS.map((a) => (
                       <option key={a.value} value={a.value}>
@@ -555,10 +557,10 @@ export function AddStoryModal({
 
               <div>
                 <div className="flex items-center justify-between">
-                  <label className="block text-xs font-semibold text-[#A8A29E]">
+                  <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                     পর্বের স্ক্রিপ্ট (পরিবর্তন করলে নতুন অডিও তৈরি হবে)
                   </label>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-[#D95D39] hover:underline">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-bold text-[var(--gb-accent)] hover:underline">
                     <Upload className="h-3.5 w-3.5" />
                     <span>.txt নিন</span>
                     <input
@@ -580,17 +582,17 @@ export function AddStoryModal({
                       return next;
                     });
                   }}
-                  className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] p-3 text-sm text-[#F4F1EA] focus:border-[#D95D39] focus:outline-none"
+                  className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] p-3 text-sm text-[var(--gb-text)] focus:border-[var(--gb-accent)] focus:outline-none"
                 />
               </div>
             </div>
           ) : (
             <div>
               <div className="flex items-center justify-between">
-                <label className="block text-xs font-semibold text-[#A8A29E]">
+                <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                   গল্পের টেক্সট (.txt আপলোড বা সরাসরি পেস্ট)
                 </label>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-[#D95D39] hover:underline">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-bold text-[var(--gb-accent)] hover:underline">
                   <Upload className="h-3.5 w-3.5" />
                   <span>.txt ফাইল নিন</span>
                   <input
@@ -620,36 +622,42 @@ export function AddStoryModal({
                     }
                   }
                 }}
-                placeholder="গল্প বা অডিওবুক স্ক্রিপ্ট পেস্ট করুন। প্রোডাকশন নির্দেশনা, ভয়েস কাস্ট, [SFX: ...] ও [বক্তা: ...] ট্যাগ অটো বাদ দিয়ে শুধু সংলাপ ও বর্ণনা থেকে গল্প তৈরি হবে..."
-                className="mt-1.5 w-full border border-[#2F2B28] bg-[#121110] p-3 text-sm text-[#F4F1EA] placeholder:text-[#57534E] focus:border-[#D95D39] focus:outline-none"
+                placeholder="গল্প বা অডিওবুক স্ক্রিপ্ট পেস্ট করুন। প্রোডাকশন নির্দেশনা, ভয়েস কাস্ট, [SFX: ...] ও [বক্তা: ...] ট্যাগ অটো বাদ দিয়ে শুধু সংলাপ ও বর্ণনা থেকে গল্প তৈরি হবে..."
+                className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] p-3 text-sm text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] focus:border-[var(--gb-accent)] focus:outline-none"
               />
             </div>
           )}
 
           {formError && (
-            <p className="border border-[#D95D39] bg-[#241613] px-3 py-2 text-xs text-[#F4A28C]">
+            <p className="rounded-xl border border-[var(--gb-danger)] bg-[var(--gb-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--gb-danger)]">
               {formError}
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-[#2A2623] pt-4">
+          {!isEditMode && (
+            <p className="text-xs leading-relaxed text-[var(--gb-text-muted)]">
+              আপলোড বা যোগ করার সাথে সাথেই Cartesia বা Gemini ইঞ্জিন ব্যবহার করে গল্পটি ব্যাকগ্রাউন্ডে স্বয়ংক্রিয়ভাবে অডিও হয়ে ফোনে সংরক্ষিত হবে।
+            </p>
+          )}
+
+          <div className="flex items-center justify-end gap-3 border-t border-[var(--gb-border)] pt-4">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] cursor-pointer border border-[#2F2B28] px-4 py-2 text-xs font-semibold text-[#A8A29E] hover:text-[#F4F1EA]"
+              className="gb-btn-press min-h-[44px] cursor-pointer rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-4 py-2 text-xs font-bold text-[var(--gb-text-secondary)] hover:text-[var(--gb-text)]"
             >
               বাতিল
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="min-h-[44px] cursor-pointer bg-[#D95D39] px-5 py-2 text-xs font-bold text-[#11100F] transition-colors hover:bg-[#E46F4D] disabled:opacity-50"
+              className="gb-btn-press min-h-[44px] cursor-pointer rounded-xl bg-[var(--gb-accent)] px-5 py-2 text-xs font-bold text-[var(--gb-accent-fg)] hover:bg-[var(--gb-accent-hover)] disabled:opacity-50"
             >
               {saving
                 ? 'সংরক্ষণ হচ্ছে...'
                 : isEditMode
                   ? 'পরিবর্তন সংরক্ষণ'
-                  : 'লাইব্রেরিতে যোগ করুন'}
+                  : 'যোগ ও অডিও তৈরি শুরু'}
             </button>
           </div>
         </form>

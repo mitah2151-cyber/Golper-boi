@@ -27,6 +27,41 @@ export interface AudioCacheRecord {
 const DB_NAME = 'madam_audiobook_db';
 const WEB_IDB_NAME = 'madam_audiobook_web_v1';
 const WEB_IDB_VERSION = 1;
+const DELETED_BUILTIN_KEY = 'golper_boi_deleted_builtin_ids_v1';
+
+const BUILTIN_ID_SET = new Set(BUILTIN_STORIES.map((s) => s.id));
+
+export function getDeletedBuiltinIds(): string[] {
+  try {
+    const raw = localStorage.getItem(DELETED_BUILTIN_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function markBuiltinDeleted(storyId: string): void {
+  if (!BUILTIN_ID_SET.has(storyId)) return;
+  try {
+    const next = new Set(getDeletedBuiltinIds());
+    next.add(storyId);
+    localStorage.setItem(DELETED_BUILTIN_KEY, JSON.stringify(Array.from(next)));
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+function clearDeletedBuiltinIds(): void {
+  try {
+    localStorage.removeItem(DELETED_BUILTIN_KEY);
+  } catch {
+    // Ignore storage issues
+  }
+}
 
 let nativeDbReadyPromise: Promise<void> | null = null;
 let webIdbPromise: Promise<IDBDatabase> | null = null;
@@ -123,9 +158,12 @@ async function ensureNativeSqliteReady(): Promise<void> {
       `,
     });
 
-    // Always sync all built-in stories so new stories & script/voice fixes apply immediately
+    // Sync built-in stories that the user has not deleted
+    const deletedSet = new Set(getDeletedBuiltinIds());
     for (const story of BUILTIN_STORIES) {
-      await upsertNativeStory(story);
+      if (!deletedSet.has(story.id)) {
+        await upsertNativeStory(story);
+      }
     }
   })();
 
@@ -196,8 +234,11 @@ export async function initDatabaseAndLoadStories(): Promise<AudioStory[]> {
     await ensureNativeSqliteReady();
   } else {
     const db = await openWebIdb();
+    const deletedSet = new Set(getDeletedBuiltinIds());
     for (const story of BUILTIN_STORIES) {
-      await idbPut(db, 'stories', story);
+      if (!deletedSet.has(story.id)) {
+        await idbPut(db, 'stories', story);
+      }
     }
   }
 
@@ -329,17 +370,36 @@ export async function saveStoryToDb(story: AudioStory): Promise<void> {
 }
 
 export async function deleteStoryFromDb(storyId: string): Promise<void> {
+  markBuiltinDeleted(storyId);
   if (Capacitor.isNativePlatform()) {
     await ensureNativeSqliteReady();
     await CapacitorSQLite.run({
       database: DB_NAME,
-      statement: 'DELETE FROM stories WHERE id = ? AND is_builtin = 0;',
+      statement: 'DELETE FROM stories WHERE id = ?;',
       values: [storyId],
     });
     return;
   }
   const db = await openWebIdb();
   await idbDelete(db, 'stories', storyId);
+}
+
+export async function restoreDeletedBuiltinStories(): Promise<void> {
+  const deletedIds = getDeletedBuiltinIds();
+  if (deletedIds.length === 0) return;
+  clearDeletedBuiltinIds();
+  const toRestore = BUILTIN_STORIES.filter((s) => deletedIds.includes(s.id));
+  if (Capacitor.isNativePlatform()) {
+    await ensureNativeSqliteReady();
+    for (const story of toRestore) {
+      await upsertNativeStory(story);
+    }
+    return;
+  }
+  const db = await openWebIdb();
+  for (const story of toRestore) {
+    await idbPut(db, 'stories', story);
+  }
 }
 
 export async function getAudioCacheRecord(
