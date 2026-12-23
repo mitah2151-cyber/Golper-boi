@@ -2037,11 +2037,71 @@ function resolveInworldVoiceId(part: TtsPartInput, voiceOverride?: string): stri
   return gender === 'female' ? 'Salma' : 'Dennis';
 }
 
+type InworldDeliveryMode = 'STABLE' | 'BALANCED' | 'CREATIVE';
+type InworldTimestampType = 'WORD' | 'CHARACTER';
+
+interface InworldWordTimestamp {
+  word: string;
+  startTimeSeconds: number;
+  endTimeSeconds: number;
+}
+
+function normalizeInworldDeliveryMode(value?: string): InworldDeliveryMode {
+  const v = String(value || '').toUpperCase();
+  if (v === 'STABLE' || v === 'CREATIVE' || v === 'BALANCED') return v;
+  return 'BALANCED';
+}
+
+function normalizeInworldTimestampType(
+  value?: string
+): InworldTimestampType | undefined {
+  const v = String(value || '').toUpperCase();
+  if (v === 'WORD' || v === 'CHARACTER') return v;
+  return undefined;
+}
+
+function parseInworldWordTimestamps(raw: unknown): InworldWordTimestamp[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const info = raw as {
+    wordAlignment?: {
+      words?: string[];
+      wordStartTimeSeconds?: number[];
+      wordEndTimeSeconds?: number[];
+    };
+  };
+  const words = info.wordAlignment?.words;
+  const starts = info.wordAlignment?.wordStartTimeSeconds;
+  const ends = info.wordAlignment?.wordEndTimeSeconds;
+  if (!Array.isArray(words)) return [];
+  const out: InworldWordTimestamp[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = String(words[i] ?? '').trim();
+    if (!word) continue;
+    out.push({
+      word,
+      startTimeSeconds: Number(starts?.[i] ?? 0),
+      endTimeSeconds: Number(ends?.[i] ?? starts?.[i] ?? 0),
+    });
+  }
+  return out;
+}
+
 async function synthesizeWithInworldTts(
   parts: TtsPartInput[],
   _targetLangCode: string,
-  opts?: { voiceOverride?: string; modelOverride?: string }
-): Promise<{ audioBase64: string; modelUsed: string; mimeType: string }> {
+  opts?: {
+    voiceOverride?: string;
+    modelOverride?: string;
+    deliveryMode?: string;
+    timestampType?: string;
+    audioFormat?: 'wav' | 'mp3';
+  }
+): Promise<{
+  audioBase64: string;
+  modelUsed: string;
+  mimeType: string;
+  wordTimestamps?: InworldWordTimestamp[];
+}> {
   const apiKey = getServerInworldKey();
   if (!apiKey) {
     throw Object.assign(
@@ -2053,7 +2113,11 @@ async function synthesizeWithInworldTts(
   }
 
   const modelId = getServerInworldModel(opts?.modelOverride);
-  const wavChunks: string[] = [];
+  const deliveryMode = normalizeInworldDeliveryMode(opts?.deliveryMode);
+  const timestampType = normalizeInworldTimestampType(opts?.timestampType);
+  const wantMp3 = opts?.audioFormat === 'mp3';
+  const audioChunks: string[] = [];
+  const collectedTimestamps: InworldWordTimestamp[] = [];
 
   for (const rawPart of parts) {
     const cleanText = sanitizeTextForTts(rawPart.text || '');
@@ -2065,6 +2129,21 @@ async function synthesizeWithInworldTts(
       const controller = new AbortController();
       const tid = setTimeout(() => controller.abort(), 30_000);
       let res: globalThis.Response;
+      const reqPayload: Record<string, unknown> = {
+        text: chunkText,
+        voiceId,
+        modelId,
+        deliveryMode,
+      };
+      if (timestampType) {
+        reqPayload.timestampType = timestampType;
+      }
+      if (!wantMp3) {
+        reqPayload.audioConfig = {
+          audioEncoding: 'LINEAR16',
+          sampleRateHertz: 24000,
+        };
+      }
       try {
         res = await fetch(INWORLD_TTS_ENDPOINT, {
           method: 'POST',
@@ -2072,15 +2151,7 @@ async function synthesizeWithInworldTts(
             'Content-Type': 'application/json',
             Authorization: `Basic ${apiKey}`,
           },
-          body: JSON.stringify({
-            text: chunkText,
-            voiceId,
-            modelId,
-            audioConfig: {
-              audioEncoding: 'LINEAR16',
-              sampleRateHertz: 24000,
-            },
-          }),
+          body: JSON.stringify(reqPayload),
           signal: controller.signal,
         });
       } catch (err) {
@@ -2134,9 +2205,12 @@ async function synthesizeWithInworldTts(
         );
       }
 
-      let parsed: { audioContent?: string } = {};
+      let parsed: { audioContent?: string; timestampInfo?: unknown } = {};
       try {
-        parsed = JSON.parse(rawText) as { audioContent?: string };
+        parsed = JSON.parse(rawText) as {
+          audioContent?: string;
+          timestampInfo?: unknown;
+        };
       } catch {
         throw Object.assign(new Error('Inworld TTS থেকে অবৈধ JSON উত্তর এসেছে।'), {
           status: 502,
@@ -2152,8 +2226,20 @@ async function synthesizeWithInworldTts(
         });
       }
 
+      if (timestampType && parsed.timestampInfo) {
+        collectedTimestamps.push(...parseInworldWordTimestamps(parsed.timestampInfo));
+      }
+
       const decoded = Buffer.from(b64, 'base64');
-      if (!isValidAudioBuffer(decoded, 'audio/wav')) {
+      if (wantMp3) {
+        if (!decoded.length || decoded.length < 128) {
+          throw Object.assign(new Error('Inworld TTS থেকে বৈধ MP3 অডিও তৈরি হয়নি।'), {
+            status: 502,
+            errorCode: 'invalid_audio_response' as TtsErrorCode,
+          });
+        }
+        audioChunks.push(b64);
+      } else if (!isValidAudioBuffer(decoded, 'audio/wav')) {
         // Fallback if Inworld returns headerless LINEAR16 PCM
         const wrapped = wrapRawPcmToWavBuffer(decoded, 24000, 1, 16);
         if (!isValidAudioBuffer(wrapped, 'audio/wav')) {
@@ -2162,23 +2248,37 @@ async function synthesizeWithInworldTts(
             errorCode: 'invalid_audio_response' as TtsErrorCode,
           });
         }
-        wavChunks.push(wrapped.toString('base64'));
+        audioChunks.push(wrapped.toString('base64'));
       } else {
-        wavChunks.push(b64);
+        audioChunks.push(b64);
       }
     }
   }
 
-  if (wavChunks.length === 0) {
+  if (audioChunks.length === 0) {
     throw Object.assign(new Error('পড়ার মতো কোনো টেক্সট পাওয়া যায়নি।'), {
       status: 400,
     });
   }
 
+  if (wantMp3) {
+    const mergedMp3 =
+      audioChunks.length === 1
+        ? audioChunks[0]
+        : Buffer.concat(audioChunks.map((c) => Buffer.from(c, 'base64'))).toString('base64');
+    return {
+      audioBase64: mergedMp3,
+      modelUsed: modelId,
+      mimeType: 'audio/mpeg',
+      ...(collectedTimestamps.length > 0 ? { wordTimestamps: collectedTimestamps } : {}),
+    };
+  }
+
   return {
-    audioBase64: mergeWavBase64Server(wavChunks),
+    audioBase64: mergeWavBase64Server(audioChunks),
     modelUsed: modelId,
     mimeType: 'audio/wav',
+    ...(collectedTimestamps.length > 0 ? { wordTimestamps: collectedTimestamps } : {}),
   };
 }
 
@@ -2983,6 +3083,9 @@ async function createApp() {
         preferredTtsProvider?: PreferredTtsProvider;
         modelId?: string;
         targetLanguageCode?: string;
+        deliveryMode?: string;
+        timestampType?: string;
+        audioFormat?: 'wav' | 'mp3';
       };
       const preferred: PreferredTtsProvider = body?.preferredTtsProvider ?? 'auto';
       const cleanText = sanitizeTextForTts(String(body?.text || '').slice(0, 220));
@@ -3002,6 +3105,9 @@ async function createApp() {
         const inworldRes = await synthesizeWithInworldTts(previewParts, targetLang, {
           voiceOverride: voiceName,
           modelOverride: body?.modelId,
+          deliveryMode: body?.deliveryMode,
+          timestampType: body?.timestampType,
+          audioFormat: body?.audioFormat === 'mp3' ? 'mp3' : 'wav',
         });
         res.json({
           ...inworldRes,

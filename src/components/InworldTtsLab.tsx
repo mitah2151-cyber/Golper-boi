@@ -24,6 +24,9 @@ export function InworldTtsLab() {
 
   const [modelId, setModelId] = useState('inworld-tts-2');
   const [voiceId, setVoiceId] = useState('Salma');
+  const [deliveryMode, setDeliveryMode] = useState<'STABLE' | 'BALANCED' | 'CREATIVE'>('BALANCED');
+  const [audioFormat, setAudioFormat] = useState<'mp3' | 'wav'>('mp3');
+  const [includeWordTimestamps, setIncludeWordTimestamps] = useState(true);
   const [sampleText, setSampleText] = useState(
     'নমস্কার! গল্পের বই স্টুডিওতে ইনওয়ার্ল্ড বাংলা ভয়েস পরীক্ষা চলছে।'
   );
@@ -102,6 +105,9 @@ export function InworldTtsLab() {
         preferredTtsProvider: 'inworld',
         modelId,
         targetLanguageCode: 'bn-IN',
+        deliveryMode,
+        timestampType: includeWordTimestamps ? 'WORD' : undefined,
+        audioFormat,
       });
       stopAudio();
       const url = createEphemeralAudioObjectUrl(res.audioBase64, res.mimeType);
@@ -115,8 +121,11 @@ export function InworldTtsLab() {
       audio.onerror = () => stopAudio();
       setPlaying(true);
       await audio.play();
+      const tsNote = res.wordTimestamps?.length
+        ? ` · ${res.wordTimestamps.length}টি শব্দের টাইমস্ট্যাম্প`
+        : '';
       setMessage(
-        `Inworld AI (${modelId} · ${voiceId}) অস্থায়ী প্রিভিউ চলছে (গল্পে প্লে করলে অফলাইনে সেভ হবে)।`
+        `Inworld AI (${modelId} · ${voiceId} · ${deliveryMode} · ${audioFormat.toUpperCase()}${tsNote}) অস্থায়ী প্রিভিউ চলছে।`
       );
     } catch (err) {
       setError(
@@ -203,6 +212,39 @@ export function InworldTtsLab() {
               </option>
             ))}
           </select>
+
+          <select
+            value={deliveryMode}
+            onChange={(e) =>
+              setDeliveryMode(e.target.value as 'STABLE' | 'BALANCED' | 'CREATIVE')
+            }
+            aria-label="Inworld Delivery Mode"
+            className="min-h-[38px] rounded-lg border border-[var(--gb-border)] bg-[var(--gb-surface)] px-2.5 text-xs text-[var(--gb-text)]"
+          >
+            <option value="STABLE">STABLE (স্থির)</option>
+            <option value="BALANCED">BALANCED (ডিফল্ট)</option>
+            <option value="CREATIVE">CREATIVE (আবেগপ্রবণ)</option>
+          </select>
+
+          <select
+            value={audioFormat}
+            onChange={(e) => setAudioFormat(e.target.value as 'mp3' | 'wav')}
+            aria-label="Inworld Audio Format"
+            className="min-h-[38px] rounded-lg border border-[var(--gb-border)] bg-[var(--gb-surface)] px-2.5 text-xs text-[var(--gb-text)]"
+          >
+            <option value="mp3">MP3</option>
+            <option value="wav">WAV</option>
+          </select>
+
+          <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-surface)] px-2.5 text-[11px] font-medium text-[var(--gb-text)]">
+            <input
+              type="checkbox"
+              checked={includeWordTimestamps}
+              onChange={(e) => setIncludeWordTimestamps(e.target.checked)}
+              className="accent-[var(--gb-accent)]"
+            />
+            <span>WORD টাইমস্ট্যাম্প</span>
+          </label>
 
           <button
             type="button"

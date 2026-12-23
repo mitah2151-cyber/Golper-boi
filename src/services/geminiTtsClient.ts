@@ -754,10 +754,18 @@ export async function previewVoiceSample(params: {
   preferredTtsProvider?: ServerTtsProviderMode;
   modelId?: string;
   targetLanguageCode?: AudioLanguageCode | string;
+  deliveryMode?: 'STABLE' | 'BALANCED' | 'CREATIVE';
+  timestampType?: 'WORD' | 'CHARACTER';
+  audioFormat?: 'wav' | 'mp3';
 }): Promise<{
   audioBase64: string;
   mimeType: string;
   providerUsed: string;
+  wordTimestamps?: Array<{
+    word: string;
+    startTimeSeconds: number;
+    endTimeSeconds: number;
+  }>;
 }> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new OfflineError();
@@ -776,6 +784,9 @@ export async function previewVoiceSample(params: {
         preferredTtsProvider: params.preferredTtsProvider ?? 'auto',
         modelId: params.modelId,
         targetLanguageCode: params.targetLanguageCode ?? 'bn-BD',
+        ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
+        ...(params.timestampType ? { timestampType: params.timestampType } : {}),
+        ...(params.audioFormat ? { audioFormat: params.audioFormat } : {}),
       }),
     });
   } catch {
@@ -797,6 +808,11 @@ export async function previewVoiceSample(params: {
     audioBase64?: string;
     mimeType?: string;
     providerUsed?: string;
+    wordTimestamps?: Array<{
+      word: string;
+      startTimeSeconds: number;
+      endTimeSeconds: number;
+    }>;
   };
   if (!data.audioBase64) {
     throw new Error('প্রিভিউ অডিও পাওয়া যায়নি।');
@@ -805,6 +821,7 @@ export async function previewVoiceSample(params: {
     audioBase64: data.audioBase64,
     mimeType: data.mimeType ?? 'audio/wav',
     providerUsed: data.providerUsed ?? 'tts-preview',
+    ...(data.wordTimestamps ? { wordTimestamps: data.wordTimestamps } : {}),
   };
 }
 
