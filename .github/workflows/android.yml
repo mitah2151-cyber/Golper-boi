@@ -29,7 +29,9 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Build web app and sync Android
+      -       - name: Build web app and sync Android
+        env:
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
         run: npm run cap:sync
 
       - name: Build APK
