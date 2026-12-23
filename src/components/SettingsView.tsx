@@ -52,10 +52,10 @@ const VOICE_ENGINE_OPTIONS: Array<{
 }> = [
   {
     value: 'auto',
-    title: 'Cartesia + Inworld + Gemini — অফলাইন সাপোর্টেড (স্বয়ংক্রিয়)',
+    title: 'Gemini + Inworld + Cartesia — অফলাইন সাপোর্টেড (স্বয়ংক্রিয়)',
     badge: 'ডিফল্ট',
     storageTag: 'offline',
-    desc: 'আগে ফোনের সংরক্ষিত ক্যাশ দেখবে, না থাকলে Cartesia Sonic, তারপর Inworld AI TTS, তারপর Gemini 3.8 TTS। তৈরি অডিও স্থায়ীভাবে অফলাইনে সেভ থাকে।',
+    desc: 'আগে ফোনের সংরক্ষিত ক্যাশ দেখবে, না থাকলে সবার আগে Gemini TTS; Gemini-এর ক্রেডিট/কোটা শেষ হলে Inworld AI TTS, তারপর Cartesia Sonic। সব অডিও স্থায়ীভাবে অফলাইনে সেভ থাকে।',
   },
   {
     value: 'gemini_25_flash',
@@ -154,7 +154,7 @@ export function SettingsView({
             </h2>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-[var(--gb-text-muted)]">
-            ব্যাকগ্রাউন্ডে স্বয়ংক্রিয় অডিও তৈরি Cartesia, Inworld ও Gemini দিয়ে হয় এবং অফলাইনে সেভ থাকে। Google Free ও ডিভাইস TTS কখনো স্বয়ংক্রিয় ফলব্যাক হিসেবে চলে না।
+            স্বয়ংক্রিয় মোডে সবার আগে Gemini ব্যবহার হয়; Gemini-এর ক্রেডিট শেষ হলে Inworld ও Cartesia চলে এবং সব অডিও অফলাইনে সেভ থাকে। Google Free ও ডিভাইস TTS কখনো স্বয়ংক্রিয় ফলব্যাক হিসেবে চলে না।
           </p>
 
           <div className="mt-4 grid gap-3">
@@ -266,13 +266,13 @@ export function SettingsView({
                 <p className="text-[var(--gb-text-secondary)]">
                   {autoReady
                     ? `স্বয়ংক্রিয় ইঞ্জিন সক্রিয়: ${[
-                        serverCartesiaAvailable ? 'Cartesia Sonic' : null,
-                        freeApisStatus?.serverInworldConfigured ? 'Inworld AI' : null,
                         serverGeminiAvailable ? 'Gemini TTS' : null,
+                        freeApisStatus?.serverInworldConfigured ? 'Inworld AI' : null,
+                        serverCartesiaAvailable ? 'Cartesia Sonic' : null,
                       ]
                         .filter(Boolean)
                         .join(' → ')}। যে অংশ একবার তৈরি হবে তা ফোনে স্থায়ীভাবে সংরক্ষিত থাকবে।`
-                    : 'Cartesia, Inworld বা Gemini API কী সার্ভারে যুক্ত নেই। অটো অডিও তৈরির জন্য Secrets-এ কী যোগ করুন অথবা ম্যানুয়াল ইঞ্জিন বেছে নিন।'}
+                    : 'Gemini, Inworld বা Cartesia API কী সার্ভারে যুক্ত নেই। অটো অডিও তৈরির জন্য Secrets-এ কী যোগ করুন অথবা ম্যানুয়াল ইঞ্জিন বেছে নিন।'}
                 </p>
                 {!serverCartesiaAvailable && (
                   <p className="text-[var(--gb-text-muted)]">

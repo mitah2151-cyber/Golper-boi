@@ -23,7 +23,7 @@
 
 ## TTS আর্কিটেকচার ও এরর হ্যান্ডলিং
 - **সার্ভার-সাইড কী নিরাপত্তা**: `GEMINI_API_KEY`, `CARTESIA_API_KEY` ও `INWORLD_API_KEY` কেবল সার্ভারে ব্যবহৃত হয়; ফ্রন্টএন্ডে কখনো এক্সপোজ হয় না।
-- **ডিফল্ট (auto) ইঞ্জিন ক্রম**: ক্যাশ চেক করার পর `Cartesia Sonic → Inworld AI TTS → Gemini 3.8 TTS`। তিনটি প্রোভাইডারেরই অডিও স্থায়ীভাবে অফলাইনে সংরক্ষিত থাকে।
+- **ডিফল্ট (auto) ইঞ্জিন ক্রম**: ক্যাশ চেক করার পর সবার আগে `Gemini 3.8 TTS`। Gemini-এর ক্রেডিট/কোটা শেষ হলে `Inworld AI TTS`, তারপর `Cartesia Sonic`। তিনটি প্রোভাইডারেরই অডিও স্থায়ীভাবে অফলাইনে সংরক্ষিত থাকে।
 - **Gemini 2.5 Experimental TTS**: `models.generateContent` (`v1beta`) দিয়ে চলে এবং রিটার্নকৃত raw PCM (`audio/L16;codec=pcm;rate=24000`) কে স্বয়ংক্রিয়ভাবে বৈধ ৪৪-বাইট `RIFF/WAVE` হেডারে মুড়িয়ে দেয়। দীর্ঘ বাংলা গল্পের জন্য নিরাপদ চাঙ্কিং ও অফলাইন লাইব্রেরি স্টোরেজ চালু আছে।
 - **Inworld AI TTS (ডিফল্ট ও অফলাইন সাপোর্টেড)**: `POST https://api.inworld.ai/tts/v1/voice` (`Authorization: Basic <INWORLD_API_KEY>`, `audioEncoding: LINEAR16`) দিয়ে রিয়েল-টাইম বাংলা/মাল্টিলিঙ্গুয়াল অডিও তৈরি করে এবং অফলাইন লাইব্রেরিতে স্থায়ীভাবে সংরক্ষণ করে।
 - **Gemini 3.8 TTS**: বিদ্যমান `ai.interactions.create` (`v1beta`) অক্ষুণ্ণ রাখা হয়েছে।

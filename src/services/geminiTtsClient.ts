@@ -256,6 +256,20 @@ export async function checkServerGeminiAvailability(
   return status.serverGeminiAvailable;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const tid = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(tid);
+  }
+}
+
 export async function checkServerReachable(
   forceRefresh = false
 ): Promise<boolean> {
@@ -265,6 +279,7 @@ export async function checkServerReachable(
   return (
     status.serverGeminiAvailable ||
     status.serverCartesiaAvailable ||
+    Boolean(status.serverInworldConfigured) ||
     status.freeApis.tts.some((t) => t.id === 'google-free-tts')
   );
 }
@@ -480,15 +495,19 @@ export async function translateTextsForDubbing(params: {
   const serverReachable = await checkServerReachable();
   if (serverReachable) {
     try {
-      const res = await fetch(`${apiBase}/api/translate-scene`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          parts,
-          targetLanguageCode,
-          targetLanguageName: langOption.englishName,
-        }),
-      });
+      const res = await fetchWithTimeout(
+        `${apiBase}/api/translate-scene`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            parts,
+            targetLanguageCode,
+            targetLanguageName: langOption.englishName,
+          }),
+        },
+        15_000
+      );
       if (res.ok) {
         const data = (await res.json()) as { translatedTexts?: string[] };
         if (
@@ -654,20 +673,36 @@ export async function synthesizeSceneViaGeminiDirect(params: {
 
   const runFetch = async () => {
     let res: Response;
+    if (Capacitor.isNativePlatform() && !apiBase) {
+      throw new ServerUnavailableError(
+        'অ্যাপটিতে সার্ভার URL (VITE_API_BASE_URL) সেট করা নেই। অনলাইন অডিও তৈরির জন্য সার্ভার সংযোগ প্রয়োজন।'
+      );
+    }
     try {
-      res = await fetch(`${apiBase}/api/tts-scene`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          parts: workingParts,
-          useLiteForSingle: params.useLiteForSingle,
-          targetLanguageCode: effectiveLang,
-          targetLanguageLabel: langMeta.englishName,
-          preferredTtsProvider: preferredProvider,
-          forceRegenerate: Boolean(params.forceRegenerate),
-        }),
-      });
-    } catch {
+      res = await fetchWithTimeout(
+        `${apiBase}/api/tts-scene`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            parts: workingParts,
+            useLiteForSingle: params.useLiteForSingle,
+            targetLanguageCode: effectiveLang,
+            targetLanguageLabel: langMeta.englishName,
+            preferredTtsProvider: preferredProvider,
+            forceRegenerate: Boolean(params.forceRegenerate),
+          }),
+        },
+        45_000
+      );
+    } catch (err) {
+      const isAbort =
+        err instanceof DOMException && err.name === 'AbortError';
+      if (isAbort) {
+        throw new ServerUnavailableError(
+          'সার্ভার থেকে উত্তর আসতে বেশি সময় লাগছে (টাইমআউট)। ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।'
+        );
+      }
       throw new ServerUnavailableError();
     }
 
@@ -771,25 +806,40 @@ export async function previewVoiceSample(params: {
     throw new OfflineError();
   }
   const apiBase = getApiBaseUrl();
+  if (Capacitor.isNativePlatform() && !apiBase) {
+    throw new ServerUnavailableError(
+      'অ্যাপটিতে সার্ভার URL (VITE_API_BASE_URL) সেট করা নেই।'
+    );
+  }
   let res: Response;
   try {
-    res = await fetch(`${apiBase}/api/tts-preview`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: params.text,
-        voiceName: params.voiceName,
-        gender: params.gender,
-        style: params.style ?? 'Natural expressive voice',
-        preferredTtsProvider: params.preferredTtsProvider ?? 'auto',
-        modelId: params.modelId,
-        targetLanguageCode: params.targetLanguageCode ?? 'bn-BD',
-        ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
-        ...(params.timestampType ? { timestampType: params.timestampType } : {}),
-        ...(params.audioFormat ? { audioFormat: params.audioFormat } : {}),
-      }),
-    });
-  } catch {
+    res = await fetchWithTimeout(
+      `${apiBase}/api/tts-preview`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: params.text,
+          voiceName: params.voiceName,
+          gender: params.gender,
+          style: params.style ?? 'Natural expressive voice',
+          preferredTtsProvider: params.preferredTtsProvider ?? 'auto',
+          modelId: params.modelId,
+          targetLanguageCode: params.targetLanguageCode ?? 'bn-BD',
+          ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
+          ...(params.timestampType ? { timestampType: params.timestampType } : {}),
+          ...(params.audioFormat ? { audioFormat: params.audioFormat } : {}),
+        }),
+      },
+      25_000
+    );
+  } catch (err) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    if (isAbort) {
+      throw new ServerUnavailableError(
+        'প্রিভিউ অডিও তৈরি হতে বেশি সময় লাগছে। আবার চেষ্টা করুন।'
+      );
+    }
     throw new ServerUnavailableError();
   }
 

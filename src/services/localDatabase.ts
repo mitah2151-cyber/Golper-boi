@@ -69,25 +69,56 @@ let webIdbPromise: Promise<IDBDatabase> | null = null;
 function openWebIdb(): Promise<IDBDatabase> {
   if (webIdbPromise) return webIdbPromise;
   webIdbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(WEB_IDB_NAME, WEB_IDB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains('stories')) {
-        db.createObjectStore('stories', { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains('audio_cache')) {
-        const store = db.createObjectStore('audio_cache', {
-          keyPath: 'sceneKey',
-        });
-        store.createIndex('storyId', 'storyId', { unique: false });
-        store.createIndex('trackId', 'trackId', { unique: false });
-      }
-      if (!db.objectStoreNames.contains('audio_blobs')) {
-        db.createObjectStore('audio_blobs', { keyPath: 'filePath' });
-      }
+    let settled = false;
+    const finishErr = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(tid);
+      webIdbPromise = null;
+      reject(err instanceof Error ? err : new Error(String(err ?? 'IndexedDB error')));
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    const tid = window.setTimeout(() => {
+      finishErr(new Error('IndexedDB open timeout'));
+    }, 5000);
+    try {
+      const req = indexedDB.open(WEB_IDB_NAME, WEB_IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('stories')) {
+          db.createObjectStore('stories', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('audio_cache')) {
+          const store = db.createObjectStore('audio_cache', {
+            keyPath: 'sceneKey',
+          });
+          store.createIndex('storyId', 'storyId', { unique: false });
+          store.createIndex('trackId', 'trackId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('audio_blobs')) {
+          db.createObjectStore('audio_blobs', { keyPath: 'filePath' });
+        }
+      };
+      req.onblocked = () => finishErr(new Error('IndexedDB blocked'));
+      req.onsuccess = () => {
+        if (settled) {
+          req.result.close();
+          return;
+        }
+        settled = true;
+        window.clearTimeout(tid);
+        req.result.onclose = () => {
+          webIdbPromise = null;
+        };
+        req.result.onversionchange = () => {
+          req.result.close();
+          webIdbPromise = null;
+        };
+        resolve(req.result);
+      };
+      req.onerror = () => finishErr(req.error);
+    } catch (err) {
+      finishErr(err);
+    }
   });
   return webIdbPromise;
 }

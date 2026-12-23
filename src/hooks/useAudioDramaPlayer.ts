@@ -963,18 +963,30 @@ export function useAudioDramaPlayer(
           return sceneKey;
         }
 
-        await saveSceneAudioToStorage({
-          sceneKey,
-          storyId: story.id,
-          trackId: track.id,
-          blockIndex: block.blockIndex,
-          mode,
-          modelUsed,
-          base64Wav,
-          mimeType,
-        });
-        clearBlockFreshRegenerate(block.id);
-        onStorageMutated?.();
+        try {
+          await saveSceneAudioToStorage({
+            sceneKey,
+            storyId: story.id,
+            trackId: track.id,
+            blockIndex: block.blockIndex,
+            mode,
+            modelUsed,
+            base64Wav,
+            mimeType,
+          });
+          clearBlockFreshRegenerate(block.id);
+          onStorageMutated?.();
+        } catch {
+          // If phone storage is full/restricted (e.g. private mode or WebView quota),
+          // still play the freshly generated audio in-memory instead of failing or hanging.
+          ephemeralResult = {
+            url: createEphemeralAudioObjectUrl(base64Wav, mimeType),
+            isObjectUrl: true,
+            fromCache: false,
+            translated,
+            providerUsed,
+          };
+        }
         return sceneKey;
       })();
 
@@ -1217,6 +1229,28 @@ export function useAudioDramaPlayer(
 
       const token = ++sessionTokenRef.current;
       stopAudioElement();
+      // Synchronously prime HTMLAudioElement inside the user tap gesture so
+      // mobile Chrome / iOS Safari / Android WebView allow playback after async TTS fetch.
+      if (!forceDeviceTts && voiceSourcePreference !== 'device') {
+        try {
+          if (!audioRef.current) {
+            audioRef.current = new Audio();
+          }
+          const el = audioRef.current;
+          el.preload = 'auto';
+          el.setAttribute('playsinline', 'true');
+          el.setAttribute('webkit-playsinline', 'true');
+          el.src =
+            'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+          el.volume = 0;
+          const p = el.play();
+          if (p && typeof p.catch === 'function') {
+            p.catch(() => undefined);
+          }
+        } catch {
+          // Ignore synchronous unlock issues
+        }
+      }
       setError(null);
       setQuotaError(null);
       setFallbackNotice(null);
@@ -1304,7 +1338,9 @@ export function useAudioDramaPlayer(
       const preCached =
         blockMustRegen || isOnlineOnlyPref
           ? null
-          : await resolveAnyModeCachedSceneAudio(sceneKey, altSceneKey);
+          : await resolveAnyModeCachedSceneAudio(sceneKey, altSceneKey).catch(
+              () => null
+            );
       if (sessionTokenRef.current !== token) {
         if (preCached?.isObjectUrl) URL.revokeObjectURL(preCached.url);
         return;
@@ -1340,7 +1376,7 @@ export function useAudioDramaPlayer(
             setPlaybackState('failed');
             void clearLockScreenNotification();
             setError(
-              'Cartesia, Inworld বা Gemini ইঞ্জিন পাওয়া যাচ্ছে না। স্বয়ংক্রিয়ভাবে অন্য ফ্রি ইঞ্জিন চালানো হয়নি—আবার চেষ্টা করুন অথবা সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন।'
+              'Gemini, Inworld বা Cartesia ইঞ্জিন পাওয়া যাচ্ছে না। স্বয়ংক্রিয়ভাবে অন্য ফ্রি ইঞ্জিন চালানো হয়নি—আবার চেষ্টা করুন অথবা সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন।'
             );
             return;
           }
@@ -1448,9 +1484,17 @@ export function useAudioDramaPlayer(
           audioRef.current = new Audio();
         }
         const audio = audioRef.current;
+        audio.preload = 'auto';
+        audio.setAttribute('playsinline', 'true');
+        audio.setAttribute('webkit-playsinline', 'true');
         audio.src = url;
         audio.playbackRate = rate;
         audio.volume = audioVolume;
+        try {
+          audio.load();
+        } catch {
+          // Ignore load errors on WebViews that auto-load on src assignment
+        }
 
         audio.onloadedmetadata = () => {
           if (sessionTokenRef.current === token && Number.isFinite(audio.duration)) {
@@ -1526,7 +1570,30 @@ export function useAudioDramaPlayer(
           void clearLockScreenNotification();
         };
 
-        await audio.play();
+        // Guard mobile WebView audio.play() with a timeout so it can never hang forever on "loading".
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const finish = (err?: unknown) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(playTimer);
+            if (err) reject(err);
+            else resolve();
+          };
+          const playTimer = window.setTimeout(() => {
+            finish(new Error('AUDIO_PLAY_TIMEOUT'));
+          }, 10_000);
+          try {
+            const playPromise = audio.play();
+            if (playPromise && typeof playPromise.then === 'function') {
+              playPromise.then(() => finish()).catch((e) => finish(e));
+            } else {
+              finish();
+            }
+          } catch (e) {
+            finish(e);
+          }
+        });
         if (sessionTokenRef.current === token) {
           setIsLoading(false);
           setPlaybackState('playing');
@@ -1575,6 +1642,21 @@ export function useAudioDramaPlayer(
         ) {
           setError(
             'Cartesia ও Gemini কোনোটিই এই মুহূর্তে ব্যবহার করা যাচ্ছে না। আবার চেষ্টা করুন অথবা সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন।'
+          );
+          return;
+        }
+
+        const errName = err instanceof Error ? err.name : '';
+        const errMsg = err instanceof Error ? err.message : '';
+        if (errName === 'NotAllowedError') {
+          setError(
+            'ফোনের ব্রাউজার অটোপ্লে আটকে দিয়েছে। অডিও তৈরি হয়ে গেছে—আবার প্লে বাটনে ট্যাপ করুন।'
+          );
+          return;
+        }
+        if (errMsg === 'AUDIO_PLAY_TIMEOUT') {
+          setError(
+            'ফোনে অডিও প্লে শুরু হতে বেশি সময় নিচ্ছে। আবার প্লে বাটনে ট্যাপ করুন।'
           );
           return;
         }

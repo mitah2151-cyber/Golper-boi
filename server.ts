@@ -467,6 +467,7 @@ function getServerCartesiaKey(): string {
 const CARTESIA_API_BASE = 'https://api.cartesia.ai';
 const CARTESIA_API_VERSION = '2026-08-14';
 const CARTESIA_DEFAULT_MODEL = 'sonic-3.6';
+let cartesiaAutoCooldownUntil = 0;
 const CARTESIA_FALLBACK_MODEL = 'sonic-3';
 
 interface CartesiaVoiceEntry {
@@ -2127,7 +2128,7 @@ async function synthesizeWithInworldTts(
 
     for (const chunkText of chunks) {
       const controller = new AbortController();
-      const tid = setTimeout(() => controller.abort(), 30_000);
+      const tid = setTimeout(() => controller.abort(), 20_000);
       let res: globalThis.Response;
       const reqPayload: Record<string, unknown> = {
         text: chunkText,
@@ -2369,17 +2370,17 @@ async function synthesizeSceneCore(
 
   // 0. Check permanent server-side disk cache first (ZERO repeat credits!) unless regenerating
   if (!forceRegenerate && preferredProvider !== 'google_free') {
+    const cachedGemini = readServerAudioCache('gemini', contentHash);
+    if (cachedGemini) {
+      return {
+        audioBase64: cachedGemini.audioBase64,
+        modelUsed: cachedGemini.modelUsed,
+        mimeType: cachedGemini.mimeType,
+        providerUsed: cachedGemini.providerUsed,
+        fromServerCache: true,
+      };
+    }
     if (preferredProvider === 'auto') {
-      const cachedCartesia = readServerAudioCache('cartesia', contentHash);
-      if (cachedCartesia) {
-        return {
-          audioBase64: cachedCartesia.audioBase64,
-          modelUsed: cachedCartesia.modelUsed,
-          mimeType: cachedCartesia.mimeType,
-          providerUsed: cachedCartesia.providerUsed,
-          fromServerCache: true,
-        };
-      }
       const cachedInworld = readServerAudioCache('inworld', contentHash);
       if (cachedInworld) {
         return {
@@ -2390,16 +2391,16 @@ async function synthesizeSceneCore(
           fromServerCache: true,
         };
       }
-    }
-    const cachedGemini = readServerAudioCache('gemini', contentHash);
-    if (cachedGemini) {
-      return {
-        audioBase64: cachedGemini.audioBase64,
-        modelUsed: cachedGemini.modelUsed,
-        mimeType: cachedGemini.mimeType,
-        providerUsed: cachedGemini.providerUsed,
-        fromServerCache: true,
-      };
+      const cachedCartesia = readServerAudioCache('cartesia', contentHash);
+      if (cachedCartesia) {
+        return {
+          audioBase64: cachedCartesia.audioBase64,
+          modelUsed: cachedCartesia.modelUsed,
+          mimeType: cachedCartesia.mimeType,
+          providerUsed: cachedCartesia.providerUsed,
+          fromServerCache: true,
+        };
+      }
     }
   }
 
@@ -2413,52 +2414,10 @@ async function synthesizeSceneCore(
     };
   }
 
-  // 1. In 'auto' (Cartesia + Inworld + Gemini) mode, try Cartesia Sonic TTS FIRST if configured
+  // In 'auto' mode, strictly prioritize: 1. Gemini -> 2. Inworld AI -> 3. Cartesia Sonic
+  // (Never auto-fallback to Google Free or Device TTS)
   let lastCartesiaErr: unknown = null;
-  if (preferredProvider === 'auto' && getServerCartesiaKey()) {
-    try {
-      const cartesiaRes = await synthesizeWithCartesiaTts(parts, targetLangCode);
-      writeServerAudioCache('cartesia', contentHash, {
-        audioBase64: cartesiaRes.audioBase64,
-        modelUsed: cartesiaRes.modelUsed,
-        mimeType: cartesiaRes.mimeType,
-        providerUsed: 'cartesia-sonic',
-        createdAt: new Date().toISOString(),
-      });
-      return {
-        ...cartesiaRes,
-        providerUsed: 'cartesia-sonic',
-        fromServerCache: false,
-      };
-    } catch (err) {
-      lastCartesiaErr = err;
-      // Fall through to Inworld or Gemini TTS (never Google Free TTS)
-    }
-  }
-
-  // 2. In 'auto' mode, try Inworld AI TTS NEXT if INWORLD_API_KEY is configured
   let lastInworldErr: unknown = null;
-  if (preferredProvider === 'auto' && getServerInworldKey()) {
-    try {
-      const inworldRes = await synthesizeWithInworldTts(parts, targetLangCode);
-      const providerTag = `inworld-${inworldRes.modelUsed}`;
-      writeServerAudioCache('inworld', contentHash, {
-        audioBase64: inworldRes.audioBase64,
-        modelUsed: inworldRes.modelUsed,
-        mimeType: inworldRes.mimeType,
-        providerUsed: providerTag,
-        createdAt: new Date().toISOString(),
-      });
-      return {
-        ...inworldRes,
-        providerUsed: providerTag,
-        fromServerCache: false,
-      };
-    } catch (err) {
-      lastInworldErr = err;
-      // Fall through strictly to Gemini TTS (never Google Free TTS)
-    }
-  }
 
   const speakerVoiceMap = new Map<string, string>();
   for (const part of parts) {
@@ -2608,10 +2567,13 @@ async function synthesizeSceneCore(
           }
         }
         // Do not blindly retry another Gemini model on permanent API key / permission / billing errors
+        if (parsed.errorCode === 'insufficient_credits') {
+          geminiModelCooldownUntil.set(model, Date.now() + 15 * 60_000);
+          break;
+        }
         if (
           parsed.errorCode === 'invalid_api_key' ||
-          parsed.errorCode === 'permission_error' ||
-          parsed.errorCode === 'insufficient_credits'
+          parsed.errorCode === 'permission_error'
         ) {
           break;
         }
@@ -2629,27 +2591,81 @@ async function synthesizeSceneCore(
     throw lastGeminiErr;
   }
 
-  // Strictly NO fallback to Google Free TTS in 'auto' (Cartesia + Inworld + Gemini) mode!
+  // 2. In 'auto' mode, when Gemini is unavailable / out of credits / failed, fall back to Inworld AI TTS
+  if (preferredProvider === 'auto' && getServerInworldKey()) {
+    try {
+      const inworldRes = await synthesizeWithInworldTts(parts, targetLangCode);
+      const providerTag = `inworld-${inworldRes.modelUsed}`;
+      writeServerAudioCache('inworld', contentHash, {
+        audioBase64: inworldRes.audioBase64,
+        modelUsed: inworldRes.modelUsed,
+        mimeType: inworldRes.mimeType,
+        providerUsed: providerTag,
+        createdAt: new Date().toISOString(),
+      });
+      return {
+        ...inworldRes,
+        providerUsed: providerTag,
+        fromServerCache: false,
+      };
+    } catch (err) {
+      lastInworldErr = err;
+      // Fall through to Cartesia Sonic TTS (never Google Free TTS)
+    }
+  }
+
+  // 3. In 'auto' mode, fall back to Cartesia Sonic TTS if configured and not cooling down
+  if (
+    preferredProvider === 'auto' &&
+    getServerCartesiaKey() &&
+    Date.now() >= cartesiaAutoCooldownUntil
+  ) {
+    try {
+      const cartesiaRes = await synthesizeWithCartesiaTts(parts, targetLangCode);
+      cartesiaAutoCooldownUntil = 0;
+      writeServerAudioCache('cartesia', contentHash, {
+        audioBase64: cartesiaRes.audioBase64,
+        modelUsed: cartesiaRes.modelUsed,
+        mimeType: cartesiaRes.mimeType,
+        providerUsed: 'cartesia-sonic',
+        createdAt: new Date().toISOString(),
+      });
+      return {
+        ...cartesiaRes,
+        providerUsed: 'cartesia-sonic',
+        fromServerCache: false,
+      };
+    } catch (err) {
+      lastCartesiaErr = err;
+      const errStatus = (err as { status?: number } | null)?.status;
+      if (errStatus === 401 || errStatus === 402 || errStatus === 403) {
+        cartesiaAutoCooldownUntil = Date.now() + 5 * 60 * 1000;
+      }
+      // Strictly never fall through to Google Free TTS
+    }
+  }
+
+  // Strictly NO fallback to Google Free TTS in 'auto' (Gemini + Inworld + Cartesia) mode!
   const hasCartesia = Boolean(getServerCartesiaKey());
   const hasInworld = Boolean(getServerInworldKey());
   const hasGemini = Boolean(getServerGeminiKey());
   if (!hasCartesia && !hasInworld && !hasGemini) {
     throw Object.assign(
       new Error(
-        'Cartesia, Inworld বা Gemini কোনো API Key সার্ভারে সেট করা নেই। অনুগ্রহ করে সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন অথবা সার্ভারে কী যুক্ত করুন।'
+        'Gemini, Inworld বা Cartesia কোনো API Key সার্ভারে সেট করা নেই। অনুগ্রহ করে সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন অথবা সার্ভারে কী যুক্ত করুন।'
       ),
       { status: 503, errorCode: 'invalid_api_key' }
     );
   }
 
-  const parsedCartesia = lastCartesiaErr
-    ? parseProviderError(lastCartesiaErr, 'Cartesia TTS', getServerCartesiaKey())
+  const parsedGemini = lastGeminiErr
+    ? parseGeminiError(lastGeminiErr, getServerGeminiKey())
     : null;
   const parsedInworld = lastInworldErr
     ? parseProviderError(lastInworldErr, 'Inworld AI TTS', getServerInworldKey())
     : null;
-  const parsedGemini = lastGeminiErr
-    ? parseGeminiError(lastGeminiErr, getServerGeminiKey())
+  const parsedCartesia = lastCartesiaErr
+    ? parseProviderError(lastCartesiaErr, 'Cartesia TTS', getServerCartesiaKey())
     : null;
 
   if (parsedGemini && parsedGemini.status === 429 && !hasCartesia && !hasInworld) {
@@ -2662,9 +2678,9 @@ async function synthesizeSceneCore(
   }
 
   const reasons: string[] = [];
-  if (parsedCartesia) reasons.push(parsedCartesia.messageBn);
-  if (parsedInworld) reasons.push(parsedInworld.messageBn);
   if (parsedGemini) reasons.push(parsedGemini.messageBn);
+  if (parsedInworld) reasons.push(parsedInworld.messageBn);
+  if (parsedCartesia) reasons.push(parsedCartesia.messageBn);
   const finalStatus = parsedGemini?.status ?? parsedInworld?.status ?? parsedCartesia?.status ?? 502;
   const finalCode =
     parsedGemini?.errorCode ?? parsedInworld?.errorCode ?? parsedCartesia?.errorCode ?? 'server_error';
@@ -2673,7 +2689,7 @@ async function synthesizeSceneCore(
     new Error(
       reasons.length > 0
         ? `${reasons.join(' ')} (অন্য ফ্রি ইঞ্জিনে স্বয়ংক্রিয়ভাবে যাওয়া হয়নি।)`
-        : 'Cartesia, Inworld ও Gemini কোনো ইঞ্জিন থেকেই অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন।'
+        : 'Gemini, Inworld ও Cartesia কোনো ইঞ্জিন থেকেই অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন।'
     ),
     {
       status: finalStatus,
@@ -2686,7 +2702,26 @@ async function synthesizeSceneCore(
 
 async function createApp() {
   const app = express();
+  // Allow mobile/Capacitor WebView origins (https://localhost, capacitor://localhost, etc.)
+  app.use((req: Request, res: Response, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '25mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, timestamp: Date.now() });
+  });
 
   app.get('/api/inworld/status', async (_req: Request, res: Response) => {
     const env = getInworldEnvPresence();
@@ -3156,43 +3191,70 @@ async function createApp() {
         return;
       }
 
-      if (
-        (preferred === 'cartesia' || (preferred === 'auto' && getServerCartesiaKey())) &&
-        getServerCartesiaKey()
-      ) {
+      if (preferred === 'cartesia') {
+        const cartesiaRes = await synthesizeWithCartesiaTts(parts, targetLang);
+        res.json({ ...cartesiaRes, providerUsed: 'cartesia-sonic', ephemeral: true });
+        return;
+      }
+
+      // 'auto' or 'gemini' preview: try Gemini FIRST, then Inworld, then Cartesia
+      if (getServerGeminiKey()) {
+        try {
+          const { ttsAi } = getGeminiClients();
+          const audioBase64 = await synthesizeWithGeminiModel({
+            ttsAi,
+            model: 'gemini-3.8-flash-lite-tts',
+            parts,
+            uniqueSpeakers: [{ speakerTag: 'Preview', voiceName }],
+            langPrefix: targetLang.startsWith('bn')
+              ? 'Speak naturally in clear Bangladeshi Bengali (বাংলা). '
+              : '',
+            targetLanguageCode: targetLang,
+          });
+          res.json({
+            audioBase64,
+            modelUsed: 'gemini-3.8-flash-lite-tts',
+            mimeType: 'audio/wav',
+            providerUsed: 'gemini-3.8-flash-lite-tts',
+            ephemeral: true,
+          });
+          return;
+        } catch (err) {
+          if (preferred === 'gemini') throw err;
+        }
+      }
+
+      if (preferred === 'auto' && getServerInworldKey()) {
+        try {
+          const inworldRes = await synthesizeWithInworldTts(parts, targetLang, {
+            voiceOverride: voiceName,
+          });
+          res.json({
+            ...inworldRes,
+            providerUsed: `inworld-${inworldRes.modelUsed}`,
+            ephemeral: true,
+          });
+          return;
+        } catch {
+          // Fall through to Cartesia
+        }
+      }
+
+      if (preferred === 'auto' && getServerCartesiaKey() && Date.now() >= cartesiaAutoCooldownUntil) {
         try {
           const cartesiaRes = await synthesizeWithCartesiaTts(parts, targetLang);
           res.json({ ...cartesiaRes, providerUsed: 'cartesia-sonic', ephemeral: true });
           return;
         } catch (err) {
-          if (preferred === 'cartesia') throw err;
+          const errStatus = (err as { status?: number } | null)?.status;
+          if (errStatus === 401 || errStatus === 402 || errStatus === 403) {
+            cartesiaAutoCooldownUntil = Date.now() + 5 * 60 * 1000;
+          }
         }
       }
 
-      if (getServerGeminiKey()) {
-        const { ttsAi } = getGeminiClients();
-        const audioBase64 = await synthesizeWithGeminiModel({
-          ttsAi,
-          model: 'gemini-3.8-flash-lite-tts',
-          parts,
-          uniqueSpeakers: [{ speakerTag: 'Preview', voiceName }],
-          langPrefix: targetLang.startsWith('bn')
-            ? 'Speak naturally in clear Bangladeshi Bengali (বাংলা). '
-            : '',
-          targetLanguageCode: targetLang,
-        });
-        res.json({
-          audioBase64,
-          modelUsed: 'gemini-3.8-flash-lite-tts',
-          mimeType: 'audio/wav',
-          providerUsed: 'gemini-3.8-flash-lite-tts',
-          ephemeral: true,
-        });
-        return;
-      }
-
       res.status(503).json({
-        error: 'ভয়েস প্রিভিউর জন্য সার্ভারে Gemini বা Cartesia API Key পাওয়া যায়নি।',
+        error: 'ভয়েস প্রিভিউর জন্য সার্ভারে Gemini, Inworld বা Cartesia API Key পাওয়া যায়নি।',
         errorCode: 'invalid_api_key',
       });
     } catch (err) {
