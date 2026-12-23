@@ -196,7 +196,11 @@ async function ensureNativeSqliteReady(): Promise<void> {
         await upsertNativeStory(story);
       }
     }
-  })();
+  })().catch((err) => {
+    // Allow a later call to retry instead of caching the failure
+    nativeDbReadyPromise = null;
+    throw err;
+  });
 
   return nativeDbReadyPromise;
 }
@@ -207,6 +211,7 @@ async function upsertNativeStory(story: AudioStory): Promise<void> {
   try {
     await CapacitorSQLite.run({
       database: DB_NAME,
+      transaction: false,
       statement: `
         INSERT OR REPLACE INTO stories (
           id, title, author, subtitle, default_voice, is_builtin, created_at, updated_at
@@ -226,6 +231,7 @@ async function upsertNativeStory(story: AudioStory): Promise<void> {
 
     await CapacitorSQLite.run({
       database: DB_NAME,
+      transaction: false,
       statement: 'DELETE FROM tracks WHERE story_id = ?;',
       values: [story.id],
     });
@@ -233,6 +239,7 @@ async function upsertNativeStory(story: AudioStory): Promise<void> {
     for (const track of story.tracks) {
       await CapacitorSQLite.run({
         database: DB_NAME,
+        transaction: false,
         statement: `
           INSERT INTO tracks (
             id, story_id, track_number, title, subtitle, ambience, estimated_seconds, cues_json
