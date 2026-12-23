@@ -8,7 +8,136 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 type GeminiTtsModelId =
   | 'gemini-3.8-flash-tts'
-  | 'gemini-3.8-flash-lite-tts';
+  | 'gemini-3.8-flash-lite-tts'
+  | 'gemini-2.5-flash-preview-tts'
+  | 'gemini-2.5-pro-preview-tts';
+
+const GEMINI_25_FLASH_MODEL: GeminiTtsModelId = 'gemini-2.5-flash-preview-tts';
+const GEMINI_25_PRO_MODEL: GeminiTtsModelId = 'gemini-2.5-pro-preview-tts';
+
+const GEMINI_25_VERIFIED_VOICES = [
+  'Kore',
+  'Puck',
+  'Charon',
+  'Fenrir',
+  'Zephyr',
+  'Aoede',
+  'Leda',
+  'Orus',
+  'Schedar',
+  'Gacrux',
+  'Achernar',
+  'Enceladus',
+] as const;
+
+const INWORLD_TTS_ENDPOINT = 'https://api.inworld.ai/tts/v1/voice';
+const INWORLD_VOICES_ENDPOINTS = [
+  'https://api.inworld.ai/tts/v1/voices',
+  'https://api.inworld.ai/v1/voices',
+] as const;
+const INWORLD_DEFAULT_MODEL = 'inworld-tts-2';
+const INWORLD_SUPPORTED_MODELS = [
+  {
+    id: 'inworld-tts-2',
+    label: 'Inworld TTS-2 (মানসম্মত · বাংলা সমর্থিত)',
+  },
+  {
+    id: 'inworld-tts-2-flash',
+    label: 'Inworld TTS-2 Flash (দ্রুত লো-লেটেন্সি)',
+  },
+] as const;
+
+interface InworldVoiceOption {
+  voiceId: string;
+  displayName: string;
+  gender: 'male' | 'female' | 'neutral';
+  languages: string[];
+  description?: string;
+}
+
+const INWORLD_DEFAULT_VOICES: InworldVoiceOption[] = [
+  {
+    voiceId: 'Salma',
+    displayName: 'Salma (বাংলা bn-IN)',
+    gender: 'female',
+    languages: ['bn-IN', 'bn'],
+    description: 'Clean and bright young Bengali voice',
+  },
+  {
+    voiceId: 'Sarah',
+    displayName: 'Sarah (Multilingual)',
+    gender: 'female',
+    languages: ['en-US', 'multilingual'],
+    description: 'Warm expressive narrator voice',
+  },
+  {
+    voiceId: 'Ashley',
+    displayName: 'Ashley (Multilingual)',
+    gender: 'female',
+    languages: ['en-US', 'multilingual'],
+    description: 'Clear natural conversational voice',
+  },
+  {
+    voiceId: 'Alex',
+    displayName: 'Alex (Multilingual)',
+    gender: 'male',
+    languages: ['en-US', 'multilingual'],
+    description: 'Energetic expressive male narrator',
+  },
+  {
+    voiceId: 'Dennis',
+    displayName: 'Dennis (Multilingual)',
+    gender: 'male',
+    languages: ['en-US', 'multilingual'],
+    description: 'Calm, deep storytelling voice',
+  },
+  {
+    voiceId: 'Edward',
+    displayName: 'Edward (Multilingual)',
+    gender: 'male',
+    languages: ['en-US', 'multilingual'],
+    description: 'Composed narrative male voice',
+  },
+];
+
+let cachedInworldVoices: { fetchedAt: number; keyFingerprint: string; voices: InworldVoiceOption[] } | null = null;
+
+function isGemini25PreviewModel(model: GeminiTtsModelId): boolean {
+  return model === GEMINI_25_FLASH_MODEL || model === GEMINI_25_PRO_MODEL;
+}
+
+function stripWrappingQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function getServerInworldKey(): string {
+  const raw = stripWrappingQuotes(process.env.INWORLD_API_KEY || '');
+  return raw.replace(/^Basic\s+/i, '').trim();
+}
+
+function getServerInworldModel(override?: string): string {
+  const candidate = String(override || process.env.INWORLD_TTS_MODEL || INWORLD_DEFAULT_MODEL).trim();
+  if (INWORLD_SUPPORTED_MODELS.some((m) => m.id === candidate)) {
+    return candidate;
+  }
+  return INWORLD_DEFAULT_MODEL;
+}
+
+function getInworldEnvPresence() {
+  const key = getServerInworldKey();
+  return {
+    inworldApiKeyConfigured: Boolean(key),
+    defaultModel: getServerInworldModel(),
+  };
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -57,7 +186,8 @@ const ORIGINAL_BUILTIN_SPEAKER_TAGS = new Set([
 
 function buildSceneContentHash(
   parts: TtsPartInput[],
-  targetLangCode: string
+  targetLangCode: string,
+  modelNamespaceTag?: string
 ): string {
   const normalizedLang =
     !targetLangCode || targetLangCode === 'auto'
@@ -66,7 +196,7 @@ function buildSceneContentHash(
   const usesNewCleanTags = parts.some(
     (p) => !ORIGINAL_BUILTIN_SPEAKER_TAGS.has(String(p.speakerTag || '').trim())
   );
-  const payload = {
+  const payload: Record<string, unknown> = {
     v: usesNewCleanTags ? 2 : 1,
     lang: normalizedLang,
     parts: parts.map((p) => ({
@@ -76,6 +206,9 @@ function buildSceneContentHash(
       t: sanitizeTextForTts(p.text || ''),
     })),
   };
+  if (modelNamespaceTag) {
+    payload.mTag = modelNamespaceTag;
+  }
   return crypto
     .createHash('sha256')
     .update(JSON.stringify(payload))
@@ -84,7 +217,7 @@ function buildSceneContentHash(
 }
 
 function readServerAudioCache(
-  namespace: 'gemini' | 'cartesia' | 'free',
+  namespace: 'gemini' | 'cartesia' | 'inworld' | 'free',
   hash: string
 ): CachedAudioDiskEntry | null {
   try {
@@ -101,12 +234,41 @@ function readServerAudioCache(
   return null;
 }
 
+function isValidAudioBuffer(buf: Buffer, mimeType = 'audio/wav'): boolean {
+  if (!buf || buf.length < 64) return false;
+  const mime = mimeType.toLowerCase();
+  if (mime.includes('wav')) {
+    return (
+      buf.length >= 44 &&
+      buf.toString('ascii', 0, 4) === 'RIFF' &&
+      buf.toString('ascii', 8, 12) === 'WAVE'
+    );
+  }
+  if (mime.includes('mpeg') || mime.includes('mp3')) {
+    const isId3 = buf.toString('ascii', 0, 3) === 'ID3';
+    const isMpegSync = buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0;
+    return buf.length >= 128 && (isId3 || isMpegSync);
+  }
+  return buf.length >= 128;
+}
+
 function writeServerAudioCache(
-  namespace: 'gemini' | 'cartesia' | 'free',
+  namespace: 'gemini' | 'cartesia' | 'inworld',
   hash: string,
   entry: CachedAudioDiskEntry
 ): void {
+  // Strict provider isolation: only Gemini, Cartesia, and Inworld audio may be cached on disk
+  if (
+    !isGeminiOrCartesiaId(entry.modelUsed) &&
+    !isGeminiOrCartesiaId(entry.providerUsed)
+  ) {
+    return;
+  }
   try {
+    const decoded = Buffer.from(entry.audioBase64, 'base64');
+    if (!isValidAudioBuffer(decoded, entry.mimeType)) {
+      return;
+    }
     ensureAudioCacheDir();
     const filePath = path.join(AUDIO_CACHE_DIR, `${namespace}_${hash}.json`);
     fs.writeFileSync(filePath, JSON.stringify(entry), 'utf8');
@@ -121,8 +283,9 @@ function deleteServerAudioCache(hash: string): {
 } {
   let deletedCount = 0;
   let freedBytes = 0;
-  const namespaces: Array<'cartesia' | 'gemini' | 'free'> = [
+  const namespaces: Array<'cartesia' | 'inworld' | 'gemini' | 'free'> = [
     'cartesia',
+    'inworld',
     'gemini',
     'free',
   ];
@@ -171,13 +334,29 @@ function clearAllServerAudioCache(): {
   return { deletedCount, freedBytes };
 }
 
+const ONLINE_ONLY_DENY_PATTERNS = [
+  'meta',
+  'agora',
+  'sarvam',
+  'google-free',
+  'google_free',
+  'device',
+  'free',
+  'bulbul',
+  'muse',
+];
+
 function isGeminiOrCartesiaId(value?: string): boolean {
   const normalized = String(value ?? '').trim().toLowerCase();
   if (!normalized) return false;
+  if (ONLINE_ONLY_DENY_PATTERNS.some((deny) => normalized.includes(deny))) {
+    return false;
+  }
   return (
     normalized.startsWith('gemini') ||
     normalized.includes('cartesia') ||
-    normalized.startsWith('sonic')
+    normalized.startsWith('sonic') ||
+    normalized.includes('inworld')
   );
 }
 
@@ -500,26 +679,30 @@ async function synthesizeWithCartesiaTts(
         }
 
         const arrBuf = await res.arrayBuffer();
-        if (arrBuf.byteLength === 0) {
-          lastErr = Object.assign(new Error('Cartesia returned empty audio.'), {
-            status: 502,
-          });
+        const candidateBuf = Buffer.from(arrBuf);
+        if (!isValidAudioBuffer(candidateBuf, 'audio/wav')) {
+          lastErr = Object.assign(
+            new Error('Cartesia থেকে বৈধ অডিও (WAV) পাওয়া যায়নি।'),
+            { status: 502, errorCode: 'invalid_audio_response' }
+          );
           continue;
         }
-        audioBuf = Buffer.from(arrBuf);
+        audioBuf = candidateBuf;
         usedModel = modelId;
         break;
       } catch (err) {
         if (err instanceof Error && (err as { name?: string }).name === 'AbortError') {
           lastErr = Object.assign(new Error('Cartesia TTS request timed out.'), {
             status: 504,
+            errorCode: 'network_error',
           });
         } else if (err instanceof Error) {
           lastErr = err;
         } else {
           lastErr = new Error(String(err));
         }
-        if ((lastErr as { status?: number }).status === 401 || (lastErr as { status?: number }).status === 402 || (lastErr as { status?: number }).status === 429) {
+        const st = (lastErr as { status?: number }).status;
+        if (st === 401 || st === 402 || st === 403 || st === 429) {
           throw lastErr;
         }
       } finally {
@@ -606,11 +789,30 @@ function resolvePartGender(part: TtsPartInput): 'male' | 'female' {
   return 'male';
 }
 
+type TtsErrorCode =
+  | 'invalid_api_key'
+  | 'auth_failure'
+  | 'quota_exhausted'
+  | 'insufficient_credits'
+  | 'invalid_voice_id'
+  | 'unsupported_voice'
+  | 'unsupported_language'
+  | 'unsupported_model'
+  | 'network_error'
+  | 'server_error'
+  | 'permission_error'
+  | 'invalid_audio_response'
+  | 'playback_error'
+  | 'storage_failure';
+
 interface ParsedApiError {
   status: number;
+  errorCode: TtsErrorCode;
   message: string;
+  messageBn: string;
   quotaType?: 'RPM' | 'RPD';
   retryAfterSeconds?: number;
+  retryable: boolean;
 }
 
 function extractReadableMessage(safe: string): string {
@@ -630,20 +832,61 @@ function extractReadableMessage(safe: string): string {
   return safe;
 }
 
-function parseGeminiError(err: unknown, secret?: string): ParsedApiError {
+function parseProviderError(
+  err: unknown,
+  providerLabel: string,
+  secret?: string
+): ParsedApiError {
   const raw = err instanceof Error ? err.message : String(err);
+  const statusHint =
+    typeof (err as { status?: number })?.status === 'number'
+      ? (err as { status: number }).status
+      : undefined;
+  const codeHint =
+    typeof (err as { errorCode?: TtsErrorCode })?.errorCode === 'string'
+      ? (err as { errorCode: TtsErrorCode }).errorCode
+      : undefined;
+
   const safe = redactSecret(raw, secret);
   const readable = extractReadableMessage(safe);
+  const lower = safe.toLowerCase();
+
+  if (codeHint === 'invalid_audio_response' || lower.includes('valid audio') || lower.includes('empty audio') || lower.includes('no audio data')) {
+    return {
+      status: 502,
+      errorCode: 'invalid_audio_response',
+      message: readable,
+      messageBn: `${providerLabel} থেকে সঠিক অডিও ফাইল পাওয়া যায়নি। আবার চেষ্টা করুন।`,
+      retryable: true,
+    };
+  }
+
+  if (
+    statusHint === 402 ||
+    (lower.includes('insufficient') && lower.includes('credit')) ||
+    lower.includes('out of credits') ||
+    lower.includes('payment required')
+  ) {
+    return {
+      status: 402,
+      errorCode: 'insufficient_credits',
+      message: readable,
+      messageBn: `${providerLabel}-এর পর্যাপ্ত ক্রেডিট নেই। বিলিং বা অন্য ইঞ্জিন যাচাই করুন।`,
+      retryable: false,
+    };
+  }
 
   const isQuota =
+    statusHint === 429 ||
     safe.includes('429') ||
     safe.includes('RESOURCE_EXHAUSTED') ||
-    safe.toLowerCase().includes('quota');
+    lower.includes('quota') ||
+    lower.includes('rate limit');
 
   if (isQuota) {
     const isDaily =
       safe.includes('PerDay') ||
-      safe.includes('per day') ||
+      lower.includes('per day') ||
       safe.includes('RequestsPerDay');
     let retryAfterSeconds = isDaily ? 3600 : 45;
     const match =
@@ -654,25 +897,159 @@ function parseGeminiError(err: unknown, secret?: string): ParsedApiError {
     }
     return {
       status: 429,
+      errorCode: 'quota_exhausted',
       message: readable,
+      messageBn: isDaily
+        ? `${providerLabel}-এর দৈনিক কোটা শেষ হয়েছে। কোটা রিসেট হলে আবার চেষ্টা করুন।`
+        : `${providerLabel}-এর প্রতি মিনিটের সীমা পূর্ণ হয়েছে। ${retryAfterSeconds} সেকেন্ড পর আবার চেষ্টা করুন।`,
       quotaType: isDaily ? 'RPD' : 'RPM',
       retryAfterSeconds,
+      retryable: !isDaily && retryAfterSeconds <= 45,
     };
   }
 
-  if (safe.includes('503') || safe.includes('UNAVAILABLE')) {
-    return { status: 503, message: readable };
+  if (lower.includes('billing')) {
+    return {
+      status: 402,
+      errorCode: 'insufficient_credits',
+      message: readable,
+      messageBn: `${providerLabel}-এর বিলিং বা ক্রেডিট সীমা পূর্ণ হয়েছে। অন্য ইঞ্জিন যাচাই করুন।`,
+      retryable: false,
+    };
   }
-  if (safe.includes('API_KEY_INVALID') || safe.includes('400')) {
-    return { status: 400, message: readable };
+
+  if (
+    statusHint === 401 ||
+    safe.includes('API_KEY_INVALID') ||
+    lower.includes('invalid api key') ||
+    lower.includes('api key not valid') ||
+    lower.includes('unauthorized') ||
+    lower.includes('authentication error')
+  ) {
+    return {
+      status: 401,
+      errorCode: 'invalid_api_key',
+      message: readable,
+      messageBn: `${providerLabel}-এর API Key সঠিক নয় বা মেয়াদোত্তীর্ণ। সার্ভারের Secrets যাচাই করুন।`,
+      retryable: false,
+    };
   }
-  if (safe.includes('PERMISSION_DENIED') || safe.includes('403')) {
-    return { status: 403, message: readable };
+
+  if (
+    statusHint === 403 ||
+    safe.includes('PERMISSION_DENIED') ||
+    lower.includes('permission denied') ||
+    lower.includes('forbidden')
+  ) {
+    return {
+      status: 403,
+      errorCode: 'permission_error',
+      message: readable,
+      messageBn: `${providerLabel} ব্যবহারের অনুমতি পাওয়া যায়নি (Permission Denied)।`,
+      retryable: false,
+    };
   }
-  if (safe.includes('NOT_FOUND') || safe.includes('404')) {
-    return { status: 404, message: readable };
+
+
+  if (
+    lower.includes('language') && (lower.includes('unsupported') || lower.includes('not supported'))
+  ) {
+    return {
+      status: 400,
+      errorCode: 'unsupported_language',
+      message: readable,
+      messageBn: `${providerLabel}-এ নির্বাচিত ভাষাটি বর্তমানে সমর্থিত নয়।`,
+      retryable: false,
+    };
   }
-  return { status: 500, message: readable };
+
+  if (
+    lower.includes('voice') && (lower.includes('not found') || lower.includes('invalid') || lower.includes('unknown') || lower.includes('unsupported'))
+  ) {
+    return {
+      status: 400,
+      errorCode: 'unsupported_voice',
+      message: readable,
+      messageBn: `${providerLabel}-এ নির্বাচিত ভয়েস আইডি পাওয়া যায়নি বা সমর্থিত নয়।`,
+      retryable: false,
+    };
+  }
+
+  if (
+    statusHint === 404 ||
+    safe.includes('NOT_FOUND') ||
+    (lower.includes('model') && (lower.includes('not found') || lower.includes('unsupported') || lower.includes('deprecated')))
+  ) {
+    return {
+      status: 404,
+      errorCode: 'unsupported_model',
+      message: readable,
+      messageBn: `${providerLabel}-এর নির্বাচিত মডেলটি সমর্থিত নয় বা পাওয়া যায়নি।`,
+      retryable: false,
+    };
+  }
+
+  if (
+    statusHint === 504 ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('econnreset') ||
+    lower.includes('enotfound') ||
+    lower.includes('fetch failed') ||
+    lower.includes('network')
+  ) {
+    return {
+      status: 504,
+      errorCode: 'network_error',
+      message: readable,
+      messageBn: `${providerLabel} সার্ভারে সংযোগ করা যাচ্ছে না বা নেটওয়ার্ক সময়সীমা পেরিয়ে গেছে।`,
+      retryable: true,
+    };
+  }
+
+  if (statusHint === 503 || safe.includes('503') || safe.includes('UNAVAILABLE')) {
+    return {
+      status: 503,
+      errorCode: 'server_error',
+      message: readable,
+      messageBn: `${providerLabel} সার্ভার সাময়িকভাবে ব্যস্ত। কিছুক্ষণ পর আবার চেষ্টা করুন।`,
+      retryable: true,
+    };
+  }
+
+  return {
+    status: statusHint && statusHint >= 400 && statusHint < 600 ? statusHint : 500,
+    errorCode: 'server_error',
+    message: readable,
+    messageBn: `${providerLabel} সার্ভারে ত্রুটি হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।`,
+    retryable: statusHint ? statusHint >= 500 : false,
+  };
+}
+
+function parseGeminiError(err: unknown, secret?: string): ParsedApiError {
+  return parseProviderError(err, 'Gemini TTS', secret);
+}
+
+async function retryWithBackoff<T>(
+  task: () => Promise<T>,
+  shouldRetry: (err: unknown) => boolean,
+  maxAttempts = 2,
+  baseDelayMs = 600
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await task();
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= maxAttempts || !shouldRetry(err)) {
+        throw err;
+      }
+      const delay = baseDelayMs * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 180);
+      await new Promise((r) => setTimeout(r, delay));
+    }
+  }
+  throw lastErr;
 }
 
 function mapToIsoLang(code: string): string {
@@ -1170,14 +1547,211 @@ function mergeWavBase64Server(base64List: string[]): string {
   return out.toString('base64');
 }
 
-async function synthesizeWithGeminiModel(params: {
+function wrapRawPcmToWavBuffer(
+  pcmBuf: Buffer,
+  sampleRate = 24000,
+  numChannels = 1,
+  bitsPerSample = 16
+): Buffer {
+  // If already a valid RIFF/WAVE container, return as-is
+  if (
+    pcmBuf.length >= 44 &&
+    pcmBuf.toString('ascii', 0, 4) === 'RIFF' &&
+    pcmBuf.toString('ascii', 8, 12) === 'WAVE'
+  ) {
+    return pcmBuf;
+  }
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const byteRate = sampleRate * blockAlign;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + pcmBuf.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM format
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(pcmBuf.length, 40);
+  return Buffer.concat([header, pcmBuf]);
+}
+
+function parseSampleRateFromMime(mimeType?: string): number {
+  if (!mimeType) return 24000;
+  const match = mimeType.match(/rate=(\d{4,6})/i);
+  if (match) {
+    const rate = Number(match[1]);
+    if (Number.isFinite(rate) && rate >= 8000 && rate <= 96000) {
+      return rate;
+    }
+  }
+  return 24000;
+}
+
+function splitTextIntoSafeChunks(text: string, maxChars = 1500): string[] {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return [trimmed];
+
+  // Split safely on Bengali dari (।), sentence punctuations, or newlines
+  const sentences = trimmed.split(/(?<=[।.?!\n])\s+/).filter(Boolean);
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const sentence of sentences) {
+    if (!current) {
+      if (sentence.length <= maxChars) {
+        current = sentence;
+      } else {
+        // Hard-split exceptionally long unpunctuated segment on whitespace
+        const words = sentence.split(/\s+/);
+        let wordBuf = '';
+        for (const w of words) {
+          if (wordBuf.length + w.length + 1 > maxChars && wordBuf) {
+            chunks.push(wordBuf.trim());
+            wordBuf = w;
+          } else {
+            wordBuf = wordBuf ? `${wordBuf} ${w}` : w;
+          }
+        }
+        if (wordBuf) current = wordBuf;
+      }
+      continue;
+    }
+    if (current.length + sentence.length + 1 <= maxChars) {
+      current = `${current} ${sentence}`;
+    } else {
+      chunks.push(current.trim());
+      current = sentence;
+    }
+  }
+  if (current.trim()) chunks.push(current.trim());
+  return chunks;
+}
+
+async function synthesizeWithGemini25Preview(params: {
   ttsAi: GoogleGenAI;
-  model: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts';
-  parts: TtsPartInput[];
+  model: 'gemini-2.5-flash-preview-tts' | 'gemini-2.5-pro-preview-tts';
+  sanitizedParts: TtsPartInput[];
   uniqueSpeakers: Array<{ speakerTag: string; voiceName: string }>;
   langPrefix: string;
 }): Promise<string> {
-  const { ttsAi, model, parts, uniqueSpeakers, langPrefix } = params;
+  const { ttsAi, model, sanitizedParts, uniqueSpeakers, langPrefix } = params;
+  const totalChars = sanitizedParts.reduce((sum, p) => sum + p.text.length, 0);
+
+  const extractWavFromResponse = (response: unknown): string => {
+    const resp = response as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{
+            inlineData?: { data?: string; mimeType?: string };
+          }>;
+        };
+      }>;
+    };
+    const inlinePart = resp?.candidates?.[0]?.content?.parts?.find(
+      (pt) => pt?.inlineData?.data
+    );
+    const rawBase64 = inlinePart?.inlineData?.data;
+    if (!rawBase64) {
+      throw Object.assign(new Error(`No audio data returned from ${model}`), {
+        status: 502,
+        errorCode: 'invalid_audio_response',
+      });
+    }
+    const mimeType = inlinePart?.inlineData?.mimeType || 'audio/L16;codec=pcm;rate=24000';
+    const decoded = Buffer.from(rawBase64, 'base64');
+    const wavBuf = wrapRawPcmToWavBuffer(decoded, parseSampleRateFromMime(mimeType), 1, 16);
+    if (!isValidAudioBuffer(wavBuf, 'audio/wav')) {
+      throw Object.assign(new Error(`Invalid WAV audio returned from ${model}`), {
+        status: 502,
+        errorCode: 'invalid_audio_response',
+      });
+    }
+    return wavBuf.toString('base64');
+  };
+
+  // Multi-speaker mode (2 speakers, safe length under 1800 chars)
+  if (uniqueSpeakers.length === 2 && totalChars <= 1800) {
+    const transcript = sanitizedParts
+      .map((p) => `${p.speakerTag}: ${p.text}`)
+      .join('\n');
+    const promptText = `${langPrefix}Read the following Bengali audio drama dialogue naturally with expressive emotion and pauses. Only speak the dialogue lines.\n\n${transcript}`;
+    const response = await ttsAi.models.generateContent({
+      model,
+      contents: [{ role: 'user', parts: [{ text: promptText }] }],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          multiSpeakerVoiceConfig: {
+            speakerVoiceConfigs: uniqueSpeakers.map((sp) => ({
+              speaker: sp.speakerTag,
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: sp.voiceName,
+                },
+              },
+            })),
+          },
+        },
+      },
+    });
+    return extractWavFromResponse(response);
+  }
+
+  // Single-speaker or long-text chunking mode: group consecutive turns by same voice
+  const groups: TtsPartInput[] = [];
+  for (const p of sanitizedParts) {
+    const prev = groups[groups.length - 1];
+    if (prev && prev.voiceName === p.voiceName) {
+      prev.text = `${prev.text} ${p.text}`;
+    } else {
+      groups.push({ ...p });
+    }
+  }
+
+  const wavChunks: string[] = [];
+  for (const grp of groups) {
+    const g = resolvePartGender(grp);
+    const genderCue =
+      g === 'female' ? 'Female character voice. ' : 'Male character voice. ';
+    const styleCue = grp.style ? `${grp.style}. ` : '';
+    const safeChunks = splitTextIntoSafeChunks(grp.text, 1500);
+    for (const chunkText of safeChunks) {
+      const promptText = `${langPrefix}${genderCue}${styleCue}Read ONLY the following text aloud naturally with expressive storytelling tone:\n\n${chunkText}`;
+      const response = await ttsAi.models.generateContent({
+        model,
+        contents: [{ role: 'user', parts: [{ text: promptText }] }],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: grp.voiceName,
+              },
+            },
+          },
+        },
+      });
+      wavChunks.push(extractWavFromResponse(response));
+    }
+  }
+
+  return mergeWavBase64Server(wavChunks);
+}
+
+async function synthesizeWithGeminiModel(params: {
+  ttsAi: GoogleGenAI;
+  model: GeminiTtsModelId;
+  parts: TtsPartInput[];
+  uniqueSpeakers: Array<{ speakerTag: string; voiceName: string }>;
+  langPrefix: string;
+  targetLanguageCode?: string;
+}): Promise<string> {
+  const { ttsAi, model, parts, uniqueSpeakers, langPrefix, targetLanguageCode } = params;
   const canMulti =
     model === 'gemini-3.8-flash-tts' && uniqueSpeakers.length === 2;
 
@@ -1196,43 +1770,69 @@ async function synthesizeWithGeminiModel(params: {
     .filter((p) => Boolean(p.text));
 
   if (sanitizedParts.length === 0) {
-    throw new Error('No spoken text remaining after stripping instructions.');
+    throw Object.assign(
+      new Error('No spoken text remaining after stripping instructions.'),
+      { status: 400 }
+    );
   }
 
+  // Gemini 2.5 Preview TTS uses models.generateContent (v1beta) returning raw PCM -> wrap to WAV
+  if (isGemini25PreviewModel(model)) {
+    return synthesizeWithGemini25Preview({
+      ttsAi,
+      model: model as 'gemini-2.5-flash-preview-tts' | 'gemini-2.5-pro-preview-tts',
+      sanitizedParts,
+      uniqueSpeakers,
+      langPrefix,
+    });
+  }
+
+  const normalizedLang =
+    targetLanguageCode && targetLanguageCode !== 'auto'
+      ? targetLanguageCode
+      : /[\u0980-\u09FF]/.test(sanitizedParts.map((p) => p.text).join(' '))
+        ? 'bn-BD'
+        : 'en-US';
+
   if (canMulti) {
-    const response = await ttsAi.models.generateContent({
+    const interaction = await ttsAi.interactions.create({
       model,
-      contents: [
-        {
-          role: 'user',
-          parts: sanitizedParts.map((p) => ({
-            text: p.text,
-            speechMetadata: {
-              speaker: p.speakerTag,
-              style: formatStyle(p),
-            },
+      input: sanitizedParts.map((p) => ({
+        type: 'text' as const,
+        text: `${p.speakerTag}: ${p.text}`,
+        annotations: [
+          {
+            type: 'speech_metadata' as const,
+            speaker: p.speakerTag,
+            style: formatStyle(p),
+          },
+        ],
+      })),
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: {
+          speakers: uniqueSpeakers.map((sp) => ({
+            speaker: sp.speakerTag,
+            voice: sp.voiceName,
           })),
         },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          multiSpeakerVoiceConfig: {
-            speakerVoiceConfigs: uniqueSpeakers.map((sp) => ({
-              speaker: sp.speakerTag,
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: sp.voiceName },
-              },
-            })),
-          },
-        },
       },
+      store: false,
     });
 
-    const audioBase64 =
-      response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    const audioBase64 = interaction?.output_audio?.data;
     if (!audioBase64) {
-      throw new Error(`No audio data returned from ${model}`);
+      throw Object.assign(new Error(`No audio data returned from ${model}`), {
+        status: 502,
+        errorCode: 'invalid_audio_response',
+      });
+    }
+    const decoded = Buffer.from(audioBase64, 'base64');
+    if (!isValidAudioBuffer(decoded, 'audio/wav')) {
+      throw Object.assign(new Error(`Invalid WAV audio returned from ${model}`), {
+        status: 502,
+        errorCode: 'invalid_audio_response',
+      });
     }
     return audioBase64;
   }
@@ -1250,36 +1850,44 @@ async function synthesizeWithGeminiModel(params: {
 
   const wavChunks: string[] = [];
   for (const grp of groups) {
-    const response = await ttsAi.models.generateContent({
+    const interaction = await ttsAi.interactions.create({
       model,
-      contents: [
+      input: [
         {
-          role: 'user',
-          parts: [
+          type: 'text' as const,
+          text: grp.text,
+          annotations: [
             {
-              text: grp.text,
-              speechMetadata: {
-                style: formatStyle(grp),
-              },
+              type: 'speech_metadata' as const,
+              style: formatStyle(grp),
             },
           ],
         },
       ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName: grp.voiceName,
-            },
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: normalizedLang,
+            voice: grp.voiceName,
           },
-        },
+        ],
       },
+      store: false,
     });
-    const chunkBase64 =
-      response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    const chunkBase64 = interaction?.output_audio?.data;
     if (!chunkBase64) {
-      throw new Error(`No audio data returned from ${model}`);
+      throw Object.assign(new Error(`No audio data returned from ${model}`), {
+        status: 502,
+        errorCode: 'invalid_audio_response',
+      });
+    }
+    const decoded = Buffer.from(chunkBase64, 'base64');
+    if (!isValidAudioBuffer(decoded, 'audio/wav')) {
+      throw Object.assign(new Error(`Invalid WAV audio returned from ${model}`), {
+        status: 502,
+        errorCode: 'invalid_audio_response',
+      });
     }
     wavChunks.push(chunkBase64);
   }
@@ -1289,12 +1897,21 @@ async function synthesizeWithGeminiModel(params: {
 
 const geminiModelCooldownUntil = new Map<string, number>();
 
+type PreferredTtsProvider =
+  | 'auto'
+  | 'gemini'
+  | 'gemini_25_flash'
+  | 'gemini_25_pro'
+  | 'cartesia'
+  | 'inworld'
+  | 'google_free';
+
 interface SynthesizeCoreParams {
   parts: TtsPartInput[];
   useLiteForSingle?: boolean;
   targetLanguageCode?: string;
   targetLanguageLabel?: string;
-  preferredTtsProvider?: 'auto' | 'gemini' | 'cartesia' | 'google_free';
+  preferredTtsProvider?: PreferredTtsProvider;
   forceRegenerate?: boolean;
   primaryModel?: GeminiTtsModelId;
   secondaryModel?: GeminiTtsModelId;
@@ -1309,6 +1926,262 @@ interface SynthesizeCoreResult {
   fromServerCache: boolean;
 }
 
+async function fetchInworldVoicesLive(): Promise<{
+  voices: InworldVoiceOption[];
+  source: 'live' | 'catalog';
+  error?: string;
+}> {
+  const apiKey = getServerInworldKey();
+  if (!apiKey) {
+    return { voices: INWORLD_DEFAULT_VOICES, source: 'catalog' };
+  }
+  const keyFingerprint = crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
+  if (
+    cachedInworldVoices &&
+    cachedInworldVoices.keyFingerprint === keyFingerprint &&
+    Date.now() - cachedInworldVoices.fetchedAt < 10 * 60 * 1000
+  ) {
+    return { voices: cachedInworldVoices.voices, source: 'live' };
+  }
+
+  let lastErr = '';
+  for (const url of INWORLD_VOICES_ENDPOINTS) {
+    try {
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 10_000);
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Basic ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        signal: ctrl.signal,
+      });
+      clearTimeout(tid);
+      if (!res.ok) {
+        const body = await res.text();
+        lastErr = redactSecret(`HTTP ${res.status}: ${body.slice(0, 180)}`, apiKey);
+        continue;
+      }
+      const data = (await res.json()) as {
+        voices?: Array<{
+          voiceId?: string;
+          id?: string;
+          displayName?: string;
+          name?: string;
+          languages?: string[];
+          language?: string;
+          description?: string;
+          tags?: string[];
+        }>;
+      };
+      const rawList = Array.isArray(data?.voices) ? data.voices : [];
+      if (rawList.length > 0) {
+        const mapped: InworldVoiceOption[] = rawList
+          .map((v): InworldVoiceOption | null => {
+            const voiceId = String(v.voiceId || v.id || '').trim();
+            if (!voiceId) return null;
+            const displayName = String(v.displayName || v.name || voiceId).trim();
+            const desc = String(v.description || '').trim();
+            const langs = Array.isArray(v.languages)
+              ? v.languages.map(String)
+              : v.language
+                ? [String(v.language)]
+                : [];
+            const meta = `${displayName} ${desc} ${(v.tags || []).join(' ')}`.toLowerCase();
+            const gender: 'male' | 'female' | 'neutral' = meta.includes('female') || meta.includes('woman')
+              ? 'female'
+              : meta.includes('male') || meta.includes('man')
+                ? 'male'
+                : 'neutral';
+            return {
+              voiceId,
+              displayName,
+              gender,
+              languages: langs,
+              description: desc ? desc.slice(0, 100) : undefined,
+            };
+          })
+          .filter((item): item is InworldVoiceOption => item !== null)
+          .slice(0, 80);
+
+        // Prioritize Bengali voices first
+        mapped.sort((a, b) => {
+          const aBn = a.languages.some((l) => l.toLowerCase().startsWith('bn')) || a.voiceId.toLowerCase() === 'salma' ? 0 : 1;
+          const bBn = b.languages.some((l) => l.toLowerCase().startsWith('bn')) || b.voiceId.toLowerCase() === 'salma' ? 0 : 1;
+          return aBn - bBn;
+        });
+
+        cachedInworldVoices = { fetchedAt: Date.now(), keyFingerprint, voices: mapped };
+        return { voices: mapped, source: 'live' };
+      }
+    } catch (err) {
+      lastErr = redactSecret(err instanceof Error ? err.message : String(err), apiKey);
+    }
+  }
+
+  return {
+    voices: INWORLD_DEFAULT_VOICES,
+    source: 'catalog',
+    error: lastErr || undefined,
+  };
+}
+
+function resolveInworldVoiceId(part: TtsPartInput, voiceOverride?: string): string {
+  const candidate = String(voiceOverride || part.voiceName || '').trim();
+  const knownGeminiVoices = new Set<string>(GEMINI_25_VERIFIED_VOICES as readonly string[]);
+  if (candidate && !knownGeminiVoices.has(candidate)) {
+    return candidate;
+  }
+  const gender = resolvePartGender(part);
+  return gender === 'female' ? 'Salma' : 'Dennis';
+}
+
+async function synthesizeWithInworldTts(
+  parts: TtsPartInput[],
+  _targetLangCode: string,
+  opts?: { voiceOverride?: string; modelOverride?: string }
+): Promise<{ audioBase64: string; modelUsed: string; mimeType: string }> {
+  const apiKey = getServerInworldKey();
+  if (!apiKey) {
+    throw Object.assign(
+      new Error(
+        'সার্ভারে INWORLD_API_KEY সেট করা নেই। AI Studio-এর Settings → Secrets-এ INWORLD_API_KEY (Base64 credential) যোগ করুন।'
+      ),
+      { status: 401, errorCode: 'invalid_api_key' as TtsErrorCode }
+    );
+  }
+
+  const modelId = getServerInworldModel(opts?.modelOverride);
+  const wavChunks: string[] = [];
+
+  for (const rawPart of parts) {
+    const cleanText = sanitizeTextForTts(rawPart.text || '');
+    if (!cleanText) continue;
+    const voiceId = resolveInworldVoiceId(rawPart, opts?.voiceOverride);
+    const chunks = splitTextIntoSafeChunks(cleanText, 1600);
+
+    for (const chunkText of chunks) {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 30_000);
+      let res: globalThis.Response;
+      try {
+        res = await fetch(INWORLD_TTS_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Basic ${apiKey}`,
+          },
+          body: JSON.stringify({
+            text: chunkText,
+            voiceId,
+            modelId,
+            audioConfig: {
+              audioEncoding: 'LINEAR16',
+              sampleRateHertz: 24000,
+            },
+          }),
+          signal: controller.signal,
+        });
+      } catch (err) {
+        clearTimeout(tid);
+        throw Object.assign(
+          new Error(
+            `Inworld TTS নেটওয়ার্ক ত্রুটি: ${redactSecret(err instanceof Error ? err.message : String(err), apiKey)}`
+          ),
+          { status: 504, errorCode: 'network_error' as TtsErrorCode }
+        );
+      } finally {
+        clearTimeout(tid);
+      }
+
+      const rawText = await res.text();
+      if (!res.ok) {
+        let detail = rawText.slice(0, 220);
+        try {
+          const parsedErr = JSON.parse(rawText) as {
+            message?: string;
+            error?: { message?: string; code?: string };
+          };
+          detail = parsedErr?.error?.message || parsedErr?.message || detail;
+        } catch {
+          // keep truncated raw text
+        }
+        const safeDetail = redactSecret(detail, apiKey);
+        if (res.status === 401 || res.status === 403) {
+          throw Object.assign(
+            new Error(
+              `Inworld TTS অথেনটিকেশন ব্যর্থ (HTTP ${res.status}): ${safeDetail}। Settings → Secrets-এ সঠিক INWORLD_API_KEY (Base64) যাচাই করুন।`
+            ),
+            { status: res.status, errorCode: 'invalid_api_key' as TtsErrorCode }
+          );
+        }
+        if (res.status === 402) {
+          throw Object.assign(
+            new Error(`Inworld TTS বিলিং/ক্রেডিট সমস্যা (HTTP 402): ${safeDetail}`),
+            { status: 402, errorCode: 'insufficient_credits' as TtsErrorCode }
+          );
+        }
+        if (res.status === 429) {
+          throw Object.assign(
+            new Error(`Inworld TTS রেট লিমিট পূর্ণ হয়েছে (HTTP 429): ${safeDetail}`),
+            { status: 429, errorCode: 'quota_exhausted' as TtsErrorCode }
+          );
+        }
+        throw Object.assign(
+          new Error(`Inworld TTS API ত্রুটি (HTTP ${res.status}): ${safeDetail}`),
+          { status: res.status }
+        );
+      }
+
+      let parsed: { audioContent?: string } = {};
+      try {
+        parsed = JSON.parse(rawText) as { audioContent?: string };
+      } catch {
+        throw Object.assign(new Error('Inworld TTS থেকে অবৈধ JSON উত্তর এসেছে।'), {
+          status: 502,
+          errorCode: 'invalid_audio_response' as TtsErrorCode,
+        });
+      }
+
+      const b64 = parsed?.audioContent;
+      if (!b64 || typeof b64 !== 'string') {
+        throw Object.assign(new Error('Inworld TTS থেকে কোনো অডিও ডেটা পাওয়া যায়নি।'), {
+          status: 502,
+          errorCode: 'invalid_audio_response' as TtsErrorCode,
+        });
+      }
+
+      const decoded = Buffer.from(b64, 'base64');
+      if (!isValidAudioBuffer(decoded, 'audio/wav')) {
+        // Fallback if Inworld returns headerless LINEAR16 PCM
+        const wrapped = wrapRawPcmToWavBuffer(decoded, 24000, 1, 16);
+        if (!isValidAudioBuffer(wrapped, 'audio/wav')) {
+          throw Object.assign(new Error('Inworld TTS থেকে বৈধ WAV অডিও তৈরি হয়নি।'), {
+            status: 502,
+            errorCode: 'invalid_audio_response' as TtsErrorCode,
+          });
+        }
+        wavChunks.push(wrapped.toString('base64'));
+      } else {
+        wavChunks.push(b64);
+      }
+    }
+  }
+
+  if (wavChunks.length === 0) {
+    throw Object.assign(new Error('পড়ার মতো কোনো টেক্সট পাওয়া যায়নি।'), {
+      status: 400,
+    });
+  }
+
+  return {
+    audioBase64: mergeWavBase64Server(wavChunks),
+    modelUsed: modelId,
+    mimeType: 'audio/wav',
+  };
+}
+
 async function synthesizeSceneCore(
   params: SynthesizeCoreParams
 ): Promise<SynthesizeCoreResult> {
@@ -1317,13 +2190,52 @@ async function synthesizeSceneCore(
     throw Object.assign(new Error('Scene parts cannot be empty.'), { status: 400 });
   }
 
-  const preferredProvider = params.preferredTtsProvider ?? 'auto';
+  const preferredProvider: PreferredTtsProvider = params.preferredTtsProvider ?? 'auto';
   const targetLangCode = params.targetLanguageCode?.trim() || 'auto';
-  const contentHash = buildSceneContentHash(parts, targetLangCode);
+
+  const modelNamespaceTag =
+    preferredProvider === 'gemini_25_flash'
+      ? 'g25f'
+      : preferredProvider === 'gemini_25_pro'
+        ? 'g25p'
+        : preferredProvider === 'inworld'
+          ? 'inw'
+          : undefined;
+  const contentHash = buildSceneContentHash(parts, targetLangCode, modelNamespaceTag);
   const forceRegenerate = Boolean(params.forceRegenerate);
 
   if (forceRegenerate) {
     deleteServerAudioCache(contentHash);
+  }
+
+  // Direct Inworld AI TTS mode (offline-supported persistent cache)
+  if (preferredProvider === 'inworld') {
+    if (!forceRegenerate) {
+      const cachedInworld = readServerAudioCache('inworld', contentHash);
+      if (cachedInworld) {
+        return {
+          audioBase64: cachedInworld.audioBase64,
+          modelUsed: cachedInworld.modelUsed,
+          mimeType: cachedInworld.mimeType,
+          providerUsed: cachedInworld.providerUsed,
+          fromServerCache: true,
+        };
+      }
+    }
+    const inworldRes = await synthesizeWithInworldTts(parts, targetLangCode);
+    const providerTag = `inworld-${inworldRes.modelUsed}`;
+    writeServerAudioCache('inworld', contentHash, {
+      audioBase64: inworldRes.audioBase64,
+      modelUsed: inworldRes.modelUsed,
+      mimeType: inworldRes.mimeType,
+      providerUsed: providerTag,
+      createdAt: new Date().toISOString(),
+    });
+    return {
+      ...inworldRes,
+      providerUsed: providerTag,
+      fromServerCache: false,
+    };
   }
 
   // Direct Cartesia Sonic TTS mode when selected
@@ -1368,6 +2280,16 @@ async function synthesizeSceneCore(
           fromServerCache: true,
         };
       }
+      const cachedInworld = readServerAudioCache('inworld', contentHash);
+      if (cachedInworld) {
+        return {
+          audioBase64: cachedInworld.audioBase64,
+          modelUsed: cachedInworld.modelUsed,
+          mimeType: cachedInworld.mimeType,
+          providerUsed: cachedInworld.providerUsed,
+          fromServerCache: true,
+        };
+      }
     }
     const cachedGemini = readServerAudioCache('gemini', contentHash);
     if (cachedGemini) {
@@ -1391,7 +2313,7 @@ async function synthesizeSceneCore(
     };
   }
 
-  // 1. In 'auto' (Gemini + Cartesia) mode, try Cartesia Sonic TTS FIRST if CARTESIA_API_KEY is configured
+  // 1. In 'auto' (Cartesia + Inworld + Gemini) mode, try Cartesia Sonic TTS FIRST if configured
   let lastCartesiaErr: unknown = null;
   if (preferredProvider === 'auto' && getServerCartesiaKey()) {
     try {
@@ -1410,6 +2332,30 @@ async function synthesizeSceneCore(
       };
     } catch (err) {
       lastCartesiaErr = err;
+      // Fall through to Inworld or Gemini TTS (never Google Free TTS)
+    }
+  }
+
+  // 2. In 'auto' mode, try Inworld AI TTS NEXT if INWORLD_API_KEY is configured
+  let lastInworldErr: unknown = null;
+  if (preferredProvider === 'auto' && getServerInworldKey()) {
+    try {
+      const inworldRes = await synthesizeWithInworldTts(parts, targetLangCode);
+      const providerTag = `inworld-${inworldRes.modelUsed}`;
+      writeServerAudioCache('inworld', contentHash, {
+        audioBase64: inworldRes.audioBase64,
+        modelUsed: inworldRes.modelUsed,
+        mimeType: inworldRes.mimeType,
+        providerUsed: providerTag,
+        createdAt: new Date().toISOString(),
+      });
+      return {
+        ...inworldRes,
+        providerUsed: providerTag,
+        fromServerCache: false,
+      };
+    } catch (err) {
+      lastInworldErr = err;
       // Fall through strictly to Gemini TTS (never Google Free TTS)
     }
   }
@@ -1457,7 +2403,20 @@ async function synthesizeSceneCore(
   const allowedModels: GeminiTtsModelId[] = [
     'gemini-3.8-flash-tts',
     'gemini-3.8-flash-lite-tts',
+    GEMINI_25_FLASH_MODEL,
+    GEMINI_25_PRO_MODEL,
   ];
+
+  // Explicit Gemini 2.5 Flash or Pro mode: NEVER silently substitute another model!
+  const isExplicitGemini25 =
+    preferredProvider === 'gemini_25_flash' ||
+    preferredProvider === 'gemini_25_pro';
+  const explicitGemini25Model: GeminiTtsModelId | null =
+    preferredProvider === 'gemini_25_flash'
+      ? GEMINI_25_FLASH_MODEL
+      : preferredProvider === 'gemini_25_pro'
+        ? GEMINI_25_PRO_MODEL
+        : null;
 
   const defaultPrimary: GeminiTtsModelId =
     uniqueSpeakers.length === 2
@@ -1466,9 +2425,10 @@ async function synthesizeSceneCore(
         ? 'gemini-3.8-flash-lite-tts'
         : 'gemini-3.8-flash-tts';
 
-  const primaryGeminiModel: GeminiTtsModelId =
-    params.primaryModel && allowedModels.includes(params.primaryModel)
-      ? uniqueSpeakers.length === 2
+  const primaryGeminiModel: GeminiTtsModelId = explicitGemini25Model
+    ? explicitGemini25Model
+    : params.primaryModel && allowedModels.includes(params.primaryModel)
+      ? uniqueSpeakers.length === 2 && !isGemini25PreviewModel(params.primaryModel)
         ? 'gemini-3.8-flash-tts'
         : params.primaryModel
       : defaultPrimary;
@@ -1487,8 +2447,9 @@ async function synthesizeSceneCore(
   if (getServerGeminiKey()) {
     const { ttsAi } = getGeminiClients();
 
-    const candidateModels: GeminiTtsModelId[] =
-      preferredProvider === 'auto' && parts.length > 4
+    const candidateModels: GeminiTtsModelId[] = isExplicitGemini25
+      ? [primaryGeminiModel]
+      : preferredProvider === 'auto' && parts.length > 4
         ? [primaryGeminiModel]
         : [primaryGeminiModel, secondaryGeminiModel];
 
@@ -1498,13 +2459,23 @@ async function synthesizeSceneCore(
         continue;
       }
       try {
-        const audioBase64 = await synthesizeWithGeminiModel({
-          ttsAi,
-          model,
-          parts,
-          uniqueSpeakers,
-          langPrefix,
-        });
+        const audioBase64 = await retryWithBackoff(
+          () =>
+            synthesizeWithGeminiModel({
+              ttsAi,
+              model,
+              parts,
+              uniqueSpeakers,
+              langPrefix,
+              targetLanguageCode: targetLangCode,
+            }),
+          (err) => {
+            const p = parseGeminiError(err, getServerGeminiKey());
+            return p.errorCode === 'network_error' || p.status === 503 || p.errorCode === 'invalid_audio_response';
+          },
+          2,
+          650
+        );
         geminiModelCooldownUntil.delete(model);
         writeServerAudioCache('gemini', contentHash, {
           audioBase64,
@@ -1532,57 +2503,84 @@ async function synthesizeSceneCore(
                   Math.max(30_000, (parsed.retryAfterSeconds ?? 45) * 1000)
                 );
           geminiModelCooldownUntil.set(model, Date.now() + cooldownMs);
-          if (preferredProvider === 'auto') {
+          if (preferredProvider === 'auto' || isExplicitGemini25) {
             break;
           }
+        }
+        // Do not blindly retry another Gemini model on permanent API key / permission / billing errors
+        if (
+          parsed.errorCode === 'invalid_api_key' ||
+          parsed.errorCode === 'permission_error' ||
+          parsed.errorCode === 'insufficient_credits'
+        ) {
+          break;
         }
       }
     }
   }
 
-  if (preferredProvider === 'gemini') {
-    throw lastGeminiErr ?? new Error('Server GEMINI_API_KEY is not configured.');
+  if (preferredProvider === 'gemini' || isExplicitGemini25) {
+    if (!lastGeminiErr) {
+      throw Object.assign(new Error('Server GEMINI_API_KEY is not configured.'), {
+        status: 400,
+        errorCode: 'invalid_api_key',
+      });
+    }
+    throw lastGeminiErr;
   }
 
-  // Strictly NO fallback to Google Free TTS in 'auto' (Gemini + Cartesia) mode!
+  // Strictly NO fallback to Google Free TTS in 'auto' (Cartesia + Inworld + Gemini) mode!
   const hasCartesia = Boolean(getServerCartesiaKey());
+  const hasInworld = Boolean(getServerInworldKey());
   const hasGemini = Boolean(getServerGeminiKey());
-  if (!hasCartesia && !hasGemini) {
+  if (!hasCartesia && !hasInworld && !hasGemini) {
     throw Object.assign(
       new Error(
-        'Cartesia বা Gemini কোনো API Key সার্ভারে সেট করা নেই। অনুগ্রহ করে সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন অথবা সার্ভারে কী যুক্ত করুন।'
+        'Cartesia, Inworld বা Gemini কোনো API Key সার্ভারে সেট করা নেই। অনুগ্রহ করে সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন অথবা সার্ভারে কী যুক্ত করুন।'
       ),
-      { status: 503 }
+      { status: 503, errorCode: 'invalid_api_key' }
     );
   }
-  if (lastGeminiErr) {
-    const parsedGemini = parseGeminiError(lastGeminiErr, getServerGeminiKey());
-    if (parsedGemini.status === 429) {
-      throw Object.assign(
-        new Error(
-          hasCartesia
-            ? 'Cartesia ও Gemini দুটো ইঞ্জিনই ব্যর্থ হয়েছে (Gemini কোটা সীমা পূর্ণ)। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'
-            : 'Gemini TTS-এর কোটা সীমা পূর্ণ হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'
-        ),
-        {
-          status: 429,
-          quotaType: parsedGemini.quotaType,
-          retryAfterSeconds: parsedGemini.retryAfterSeconds,
-        }
-      );
-    }
+
+  const parsedCartesia = lastCartesiaErr
+    ? parseProviderError(lastCartesiaErr, 'Cartesia TTS', getServerCartesiaKey())
+    : null;
+  const parsedInworld = lastInworldErr
+    ? parseProviderError(lastInworldErr, 'Inworld AI TTS', getServerInworldKey())
+    : null;
+  const parsedGemini = lastGeminiErr
+    ? parseGeminiError(lastGeminiErr, getServerGeminiKey())
+    : null;
+
+  if (parsedGemini && parsedGemini.status === 429 && !hasCartesia && !hasInworld) {
+    throw Object.assign(new Error(parsedGemini.messageBn), {
+      status: 429,
+      errorCode: parsedGemini.errorCode,
+      quotaType: parsedGemini.quotaType,
+      retryAfterSeconds: parsedGemini.retryAfterSeconds,
+    });
   }
-  const errSummary = [
-    hasCartesia ? (lastCartesiaErr ? 'Cartesia ব্যর্থ' : null) : null,
-    hasGemini ? (lastGeminiErr ? 'Gemini ব্যর্থ' : 'Gemini সাময়িক বিরতিতে') : null,
-  ]
-    .filter(Boolean)
-    .join(' এবং ');
+
+  const reasons: string[] = [];
+  if (parsedCartesia) reasons.push(parsedCartesia.messageBn);
+  if (parsedInworld) reasons.push(parsedInworld.messageBn);
+  if (parsedGemini) reasons.push(parsedGemini.messageBn);
+  const finalStatus = parsedGemini?.status ?? parsedInworld?.status ?? parsedCartesia?.status ?? 502;
+  const finalCode =
+    parsedGemini?.errorCode ?? parsedInworld?.errorCode ?? parsedCartesia?.errorCode ?? 'server_error';
+
   throw Object.assign(
     new Error(
-      `${errSummary || 'Cartesia ও Gemini দুটোই ব্যর্থ হয়েছে'}। স্বয়ংক্রিয়ভাবে অন্য কোনো ফ্রি ইঞ্জিন চালানো হয়নি—আবার চেষ্টা করুন।`
+      reasons.length > 0
+        ? `${reasons.join(' ')} (অন্য ফ্রি ইঞ্জিনে স্বয়ংক্রিয়ভাবে যাওয়া হয়নি।)`
+        : 'Cartesia, Inworld ও Gemini কোনো ইঞ্জিন থেকেই অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন।'
     ),
-    { status: 502 }
+    {
+      status: finalStatus,
+      errorCode: finalCode,
+      quotaType: parsedGemini?.quotaType,
+      retryAfterSeconds: parsedGemini?.retryAfterSeconds,
+    }
   );
 }
 
@@ -1590,26 +2588,138 @@ async function createApp() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
+  app.get('/api/inworld/status', async (_req: Request, res: Response) => {
+    const env = getInworldEnvPresence();
+    res.json({
+      provider: 'inworld',
+      endpoint: INWORLD_TTS_ENDPOINT,
+      offlineStorageAllowed: true,
+      inworldApiKeyConfigured: env.inworldApiKeyConfigured,
+      defaultModel: env.defaultModel,
+      models: INWORLD_SUPPORTED_MODELS,
+      defaultVoices: INWORLD_DEFAULT_VOICES,
+      message: env.inworldApiKeyConfigured
+        ? 'INWORLD_API_KEY সেট করা আছে। Inworld AI TTS ডিফল্ট (auto) ইঞ্জিন ও অফলাইন স্টোরেজের জন্য প্রস্তুত।'
+        : 'INWORLD_API_KEY সার্ভারে সেট করা নেই। AI Studio-এর Settings → Secrets-এ INWORLD_API_KEY (Base64 credential) যোগ করুন।',
+    });
+  });
+
+  app.get('/api/inworld/voices', async (_req: Request, res: Response) => {
+    const result = await fetchInworldVoicesLive();
+    res.json(result);
+  });
+
   app.get('/api/tts-status', (_req: Request, res: Response) => {
     const geminiAvailable = Boolean(getServerGeminiKey());
     const cartesiaAvailable = Boolean(getServerCartesiaKey());
+    const inworldEnv = getInworldEnvPresence();
+    const cartesiaModel = process.env.CARTESIA_MODEL_ID?.trim() || CARTESIA_DEFAULT_MODEL;
+
     res.json({
       serverGeminiAvailable: geminiAvailable,
       serverCartesiaAvailable: cartesiaAvailable,
+      serverInworldConfigured: inworldEnv.inworldApiKeyConfigured,
       multiLanguageSupported: true,
+      providers: [
+        {
+          id: 'gemini_25_flash',
+          name: 'Gemini 2.5 Flash TTS (Experimental)',
+          requestedModel: 'gemini-2.5-flash-tts',
+          model: GEMINI_25_FLASH_MODEL,
+          language: 'bn-BD',
+          bengaliStatus: 'supported',
+          onlineGeneration: geminiAvailable ? 'available' : 'unconfigured',
+          offlineStorage: true,
+          offlinePlayback: true,
+          voicePreview: geminiAvailable,
+          experimental: true,
+          voicesCount: GEMINI_25_VERIFIED_VOICES.length,
+          note: 'Official live API ID is gemini-2.5-flash-preview-tts (bare gemini-2.5-flash-tts returns 404). Offline library supported.',
+        },
+        {
+          id: 'gemini_25_pro',
+          name: 'Gemini 2.5 Pro TTS (Experimental)',
+          requestedModel: 'gemini-2.5-pro-tts',
+          model: GEMINI_25_PRO_MODEL,
+          language: 'bn-BD',
+          bengaliStatus: 'supported',
+          onlineGeneration: geminiAvailable ? 'quota_limited' : 'unconfigured',
+          offlineStorage: true,
+          offlinePlayback: true,
+          voicePreview: geminiAvailable,
+          experimental: true,
+          voicesCount: GEMINI_25_VERIFIED_VOICES.length,
+          note: 'Official live API ID is gemini-2.5-pro-preview-tts (bare gemini-2.5-pro-tts returns 404). Requires paid/available quota tier.',
+        },
+        {
+          id: 'gemini',
+          name: 'Gemini TTS (Existing 3.8)',
+          requestedModel: 'gemini-3.8-flash-tts',
+          model: 'gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts',
+          language: 'bn-BD',
+          bengaliStatus: 'supported',
+          onlineGeneration: geminiAvailable ? 'available' : 'unconfigured',
+          offlineStorage: true,
+          offlinePlayback: true,
+          voicePreview: geminiAvailable,
+          experimental: false,
+          voicesCount: 12,
+        },
+        {
+          id: 'cartesia',
+          name: 'Cartesia Sonic TTS',
+          requestedModel: cartesiaModel,
+          model: cartesiaModel,
+          language: 'bn-BD',
+          bengaliStatus: 'supported',
+          onlineGeneration: cartesiaAvailable ? 'available' : 'unconfigured',
+          offlineStorage: true,
+          offlinePlayback: true,
+          voicePreview: cartesiaAvailable,
+          experimental: false,
+          voicesCount: 4,
+        },
+        {
+          id: 'inworld',
+          name: 'Inworld AI TTS',
+          requestedModel: inworldEnv.defaultModel,
+          model: `${inworldEnv.defaultModel} / inworld-tts-2-flash`,
+          language: 'bn-IN / multilingual',
+          bengaliStatus: 'supported',
+          onlineGeneration: inworldEnv.inworldApiKeyConfigured ? 'available' : 'unconfigured',
+          offlineStorage: true,
+          offlinePlayback: true,
+          voicePreview: inworldEnv.inworldApiKeyConfigured,
+          experimental: true,
+          voicesCount: INWORLD_DEFAULT_VOICES.length,
+          note: inworldEnv.inworldApiKeyConfigured
+            ? 'Included in default auto mode & saved offline permanently (POST api.inworld.ai/tts/v1/voice).'
+            : 'Add INWORLD_API_KEY (Base64 credential) in AI Studio Settings → Secrets to enable Inworld AI TTS (auto + offline supported).',
+        },
+      ],
       freeApis: {
         tts: [
           ...(geminiAvailable
             ? [
                 {
+                  id: GEMINI_25_FLASH_MODEL,
+                  name: 'Gemini 2.5 Flash TTS (Preview)',
+                  tier: 'offline-supported',
+                },
+                {
+                  id: GEMINI_25_PRO_MODEL,
+                  name: 'Gemini 2.5 Pro TTS (Preview)',
+                  tier: 'offline-supported',
+                },
+                {
                   id: 'gemini-3.8-flash-tts',
                   name: 'Gemini 3.8 Flash TTS (Multi-Speaker)',
-                  tier: 'free',
+                  tier: 'offline-supported',
                 },
                 {
                   id: 'gemini-3.8-flash-lite-tts',
                   name: 'Gemini 3.8 Flash Lite TTS',
-                  tier: 'free',
+                  tier: 'offline-supported',
                 },
               ]
             : []),
@@ -1617,20 +2727,29 @@ async function createApp() {
             ? [
                 {
                   id: 'cartesia-sonic',
-                  name: `Cartesia Sonic TTS (${process.env.CARTESIA_MODEL_ID?.trim() || CARTESIA_DEFAULT_MODEL})`,
-                  tier: 'api-key',
+                  name: `Cartesia Sonic TTS (${cartesiaModel})`,
+                  tier: 'offline-supported',
+                },
+              ]
+            : []),
+          ...(inworldEnv.inworldApiKeyConfigured
+            ? [
+                {
+                  id: inworldEnv.defaultModel,
+                  name: `Inworld AI TTS (${inworldEnv.defaultModel})`,
+                  tier: 'offline-supported',
                 },
               ]
             : []),
           {
             id: 'google-free-tts',
             name: 'Google Multi-Language Free TTS (MP3)',
-            tier: 'free-unlimited',
+            tier: 'online-only',
           },
           {
             id: 'device-tts',
             name: 'Device / Browser Native TTS',
-            tier: 'free-offline',
+            tier: 'device-native',
           },
         ],
         translation: [
@@ -1647,6 +2766,8 @@ async function createApp() {
       models: {
         multiSpeaker: 'gemini-3.8-flash-tts',
         singleSpeaker: 'gemini-3.8-flash-lite-tts',
+        gemini25Flash: GEMINI_25_FLASH_MODEL,
+        gemini25Pro: GEMINI_25_PRO_MODEL,
         translator: 'gemini-4-hydrogen',
         translatorFallback: 'gemini-3.5-flash-lite',
         freeTtsFallback: 'google-free-tts',
@@ -1799,21 +2920,206 @@ async function createApp() {
       const result = await synthesizeSceneCore(body);
       res.json(result);
     } catch (err) {
+      const preferredProvider =
+        (req.body as SynthesizeCoreParams | undefined)?.preferredTtsProvider ?? 'auto';
+      const label =
+        preferredProvider === 'cartesia'
+          ? 'Cartesia TTS'
+          : preferredProvider === 'inworld'
+            ? 'Inworld AI TTS'
+            : preferredProvider === 'google_free'
+              ? 'Google Free TTS'
+              : preferredProvider === 'gemini_25_flash'
+                ? 'Gemini 2.5 Flash TTS'
+                : preferredProvider === 'gemini_25_pro'
+                  ? 'Gemini 2.5 Pro TTS'
+                  : 'Gemini TTS';
+      const activeSecret =
+        preferredProvider === 'cartesia'
+          ? getServerCartesiaKey()
+          : preferredProvider === 'inworld'
+            ? getServerInworldKey()
+            : secretForRedaction;
+      const parsedErr = parseProviderError(err, label, activeSecret);
+      const hasBengaliMessage =
+        err instanceof Error && /[\u0980-\u09FF]/.test(err.message);
       const customStatus =
         typeof (err as { status?: number })?.status === 'number'
           ? (err as { status: number }).status
           : undefined;
-      if (customStatus && customStatus < 500) {
+      const customCode =
+        typeof (err as { errorCode?: TtsErrorCode })?.errorCode === 'string'
+          ? (err as { errorCode: TtsErrorCode }).errorCode
+          : undefined;
+      if (hasBengaliMessage && customStatus) {
         res.status(customStatus).json({
-          error: err instanceof Error ? err.message : String(err),
+          error: (err as Error).message,
+          errorCode: customCode ?? parsedErr.errorCode,
+          quotaType: (err as { quotaType?: 'RPM' | 'RPD' }).quotaType ?? parsedErr.quotaType,
+          retryAfterSeconds:
+            (err as { retryAfterSeconds?: number }).retryAfterSeconds ??
+            parsedErr.retryAfterSeconds,
         });
         return;
       }
-      const parsedErr = parseGeminiError(err, secretForRedaction);
       res.status(parsedErr.status).json({
-        error: parsedErr.message,
+        error: parsedErr.messageBn,
+        detail: parsedErr.message,
+        errorCode: parsedErr.errorCode,
         quotaType: parsedErr.quotaType,
         retryAfterSeconds: parsedErr.retryAfterSeconds,
+      });
+    }
+  });
+
+  // Short non-persisted voice preview endpoint for Studio character auditions
+  app.post('/api/tts-preview', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        text?: string;
+        voiceName?: string;
+        gender?: 'male' | 'female';
+        style?: string;
+        preferredTtsProvider?: PreferredTtsProvider;
+        modelId?: string;
+        targetLanguageCode?: string;
+      };
+      const preferred: PreferredTtsProvider = body?.preferredTtsProvider ?? 'auto';
+      const cleanText = sanitizeTextForTts(String(body?.text || '').slice(0, 220));
+      if (!cleanText) {
+        res.status(400).json({ error: 'প্রিভিউ করার জন্য সংক্ষিপ্ত টেক্সট দিন।' });
+        return;
+      }
+      const voiceName = String(body?.voiceName || 'Puck').trim();
+      const gender = body?.gender === 'female' ? 'female' : 'male';
+      const style = String(body?.style || 'Natural expressive voice').slice(0, 200);
+      const targetLang = String(body?.targetLanguageCode || 'bn-BD').trim();
+      const previewParts: TtsPartInput[] = [
+        { speakerTag: 'Preview', voiceName, gender, style, text: cleanText },
+      ];
+
+      if (preferred === 'inworld') {
+        const inworldRes = await synthesizeWithInworldTts(previewParts, targetLang, {
+          voiceOverride: voiceName,
+          modelOverride: body?.modelId,
+        });
+        res.json({
+          ...inworldRes,
+          providerUsed: `inworld-${inworldRes.modelUsed}`,
+          ephemeral: true,
+        });
+        return;
+      }
+
+      const parts: TtsPartInput[] = previewParts;
+
+      if (preferred === 'google_free') {
+        const freeRes = await synthesizeWithGoogleFreeTts(parts, targetLang);
+        res.json({ ...freeRes, providerUsed: 'google-free-tts', ephemeral: true });
+        return;
+      }
+
+      if (preferred === 'gemini_25_flash' || preferred === 'gemini_25_pro') {
+        if (!getServerGeminiKey()) {
+          res.status(400).json({
+            error: 'সার্ভারে GEMINI_API_KEY সেট করা নেই।',
+            errorCode: 'invalid_api_key',
+          });
+          return;
+        }
+        const previewModel: GeminiTtsModelId =
+          preferred === 'gemini_25_flash' ? GEMINI_25_FLASH_MODEL : GEMINI_25_PRO_MODEL;
+        const { ttsAi } = getGeminiClients();
+        const audioBase64 = await synthesizeWithGeminiModel({
+          ttsAi,
+          model: previewModel,
+          parts,
+          uniqueSpeakers: [{ speakerTag: 'Preview', voiceName }],
+          langPrefix: targetLang.startsWith('bn')
+            ? 'Speak naturally in clear Bangladeshi Bengali (বাংলা). '
+            : '',
+          targetLanguageCode: targetLang,
+        });
+        res.json({
+          audioBase64,
+          modelUsed: previewModel,
+          mimeType: 'audio/wav',
+          providerUsed: previewModel,
+          ephemeral: true,
+        });
+        return;
+      }
+
+      if (
+        (preferred === 'cartesia' || (preferred === 'auto' && getServerCartesiaKey())) &&
+        getServerCartesiaKey()
+      ) {
+        try {
+          const cartesiaRes = await synthesizeWithCartesiaTts(parts, targetLang);
+          res.json({ ...cartesiaRes, providerUsed: 'cartesia-sonic', ephemeral: true });
+          return;
+        } catch (err) {
+          if (preferred === 'cartesia') throw err;
+        }
+      }
+
+      if (getServerGeminiKey()) {
+        const { ttsAi } = getGeminiClients();
+        const audioBase64 = await synthesizeWithGeminiModel({
+          ttsAi,
+          model: 'gemini-3.8-flash-lite-tts',
+          parts,
+          uniqueSpeakers: [{ speakerTag: 'Preview', voiceName }],
+          langPrefix: targetLang.startsWith('bn')
+            ? 'Speak naturally in clear Bangladeshi Bengali (বাংলা). '
+            : '',
+          targetLanguageCode: targetLang,
+        });
+        res.json({
+          audioBase64,
+          modelUsed: 'gemini-3.8-flash-lite-tts',
+          mimeType: 'audio/wav',
+          providerUsed: 'gemini-3.8-flash-lite-tts',
+          ephemeral: true,
+        });
+        return;
+      }
+
+      res.status(503).json({
+        error: 'ভয়েস প্রিভিউর জন্য সার্ভারে Gemini বা Cartesia API Key পাওয়া যায়নি।',
+        errorCode: 'invalid_api_key',
+      });
+    } catch (err) {
+      const preferred: PreferredTtsProvider =
+        (req.body as { preferredTtsProvider?: PreferredTtsProvider } | undefined)
+          ?.preferredTtsProvider ?? 'auto';
+      const activeSecret =
+        preferred === 'inworld'
+          ? getServerInworldKey()
+          : preferred === 'cartesia'
+            ? getServerCartesiaKey()
+            : getServerGeminiKey();
+      const hasBengaliMsg =
+        err instanceof Error && /[\u0980-\u09FF]/.test(err.message);
+      const customStatus =
+        typeof (err as { status?: number })?.status === 'number'
+          ? (err as { status: number }).status
+          : undefined;
+      const customCode =
+        typeof (err as { errorCode?: TtsErrorCode })?.errorCode === 'string'
+          ? (err as { errorCode: TtsErrorCode }).errorCode
+          : undefined;
+      if (hasBengaliMsg && customStatus) {
+        res.status(customStatus).json({
+          error: redactSecret((err as Error).message, activeSecret),
+          errorCode: customCode ?? 'server_error',
+        });
+        return;
+      }
+      const parsedErr = parseProviderError(err, 'TTS Preview', activeSecret);
+      res.status(parsedErr.status).json({
+        error: parsedErr.messageBn,
+        errorCode: parsedErr.errorCode,
       });
     }
   });

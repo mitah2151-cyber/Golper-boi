@@ -15,6 +15,7 @@ import {
 } from '../data/languages';
 import type { VoiceSourcePreference } from '../hooks/useAudioDramaPlayer';
 import type { ServerFreeApiStatus } from '../services/geminiTtsClient';
+import { InworldTtsLab } from './InworldTtsLab';
 
 export type ThemeMode = 'dark' | 'light';
 
@@ -47,32 +48,59 @@ const VOICE_ENGINE_OPTIONS: Array<{
   title: string;
   desc: string;
   badge?: string;
+  storageTag?: 'offline' | 'online';
 }> = [
   {
     value: 'auto',
-    title: 'Gemini + Cartesia (স্বয়ংক্রিয়)',
+    title: 'Cartesia + Inworld + Gemini — অফলাইন সাপোর্টেড (স্বয়ংক্রিয়)',
     badge: 'ডিফল্ট',
-    desc: 'আগে ফোনের সংরক্ষিত ক্যাশ দেখবে, না থাকলে Cartesia Sonic TTS (কী থাকলে), তারপর Gemini TTS। দুটোই ব্যর্থ হলে অন্য কোনো ফ্রি ইঞ্জিনে না গিয়ে স্পষ্ট বাংলা এরর দেখাবে এবং "আবার চেষ্টা করুন" অপশন দেবে।',
+    storageTag: 'offline',
+    desc: 'আগে ফোনের সংরক্ষিত ক্যাশ দেখবে, না থাকলে Cartesia Sonic, তারপর Inworld AI TTS, তারপর Gemini 3.8 TTS। তৈরি অডিও স্থায়ীভাবে অফলাইনে সেভ থাকে।',
   },
   {
-    value: 'cartesia',
-    title: 'শুধু Cartesia Sonic TTS (ম্যানুয়াল)',
-    desc: 'দ্রুত ও স্পষ্ট বাংলা/ইংরেজি কণ্ঠ (.wav); একবার শোনা হলে ফোনে স্থায়ীভাবে সেভ থাকে। সার্ভারে CARTESIA_API_KEY প্রয়োজন।',
+    value: 'gemini_25_flash',
+    title: 'Gemini 2.5 Flash TTS (Experimental) — অফলাইন লাইব্রেরি',
+    badge: 'Experimental',
+    storageTag: 'offline',
+    desc: 'লাইভ API মডেল: gemini-2.5-flash-preview-tts (bn-BD)। অনলাইনে WAV তৈরি হয়ে ফোনে স্থায়ীভাবে সংরক্ষিত থাকে এবং অফলাইনে চলে।',
+  },
+  {
+    value: 'gemini_25_pro',
+    title: 'Gemini 2.5 Pro TTS (Experimental) — অফলাইন লাইব্রেরি',
+    badge: 'Experimental',
+    storageTag: 'offline',
+    desc: 'লাইভ API মডেল: gemini-2.5-pro-preview-tts (bn-BD)। উচ্চমানের ভয়েস ও অফলাইন স্টোরেজ (পেইড কোটা/বিলিং টিয়ার প্রয়োজন হতে পারে)।',
   },
   {
     value: 'gemini',
-    title: 'শুধু Gemini TTS (ম্যানুয়াল)',
-    desc: 'শুধুমাত্র Gemini মাল্টি-কণ্ঠ নাটকীয় অডিও (.wav); একবার শোনা হলে স্থায়ীভাবে সংরক্ষিত থাকে — পরে শুনতে নতুন ক্রেডিট লাগে না।',
+    title: 'Gemini TTS (বিদ্যমান 3.8) — অফলাইন লাইব্রেরি',
+    storageTag: 'offline',
+    desc: 'মাল্টি-কণ্ঠ নাটকীয় অডিও (gemini-3.8-flash-tts / lite); তৈরি হলে ফোনে স্থায়ীভাবে সংরক্ষিত থাকে এবং অফলাইনে চলে।',
+  },
+  {
+    value: 'cartesia',
+    title: 'Cartesia Sonic TTS — অফলাইন লাইব্রেরি',
+    storageTag: 'offline',
+    desc: 'দ্রুত ও স্পষ্ট বাংলা/ইংরেজি কণ্ঠ (.wav); তৈরি হলে ফোনে স্থায়ীভাবে সংরক্ষিত থাকে। সার্ভারে CARTESIA_API_KEY প্রয়োজন।',
+  },
+  {
+    value: 'inworld',
+    title: 'Inworld AI TTS — অফলাইন লাইব্রেরি',
+    badge: 'নতুন',
+    storageTag: 'offline',
+    desc: 'POST api.inworld.ai/tts/v1/voice (inworld-tts-2 / inworld-tts-2-flash · বাংলা Salma ভয়েসসহ)। ডিফল্ট (auto) মোডেও অন্তর্ভুক্ত এবং তৈরি অডিও স্থায়ীভাবে অফলাইনে সংরক্ষিত থাকে।',
   },
   {
     value: 'google_free',
-    title: 'Google Free TTS (ম্যানুয়াল · শুধু অনলাইন)',
-    desc: 'স্বয়ংক্রিয় প্রক্রিয়ায় বাদ; শুধু আপনি নিজে সিলেক্ট করলে অনলাইনেই তৈরি হয়ে অনলাইনেই চলবে — ফোনে বা সার্ভারে সংরক্ষিত হবে না।',
+    title: 'Google Free TTS — শুধু অনলাইন (ম্যানুয়াল)',
+    storageTag: 'online',
+    desc: 'শুধুমাত্র অনলাইনে স্ট্রিম হবে — IndexedDB, SQLite, সার্ভার ক্যাশ বা অফলাইন ডাউনলোডে কখনো সংরক্ষিত হবে না।',
   },
   {
     value: 'device',
-    title: 'অফলাইন ডিভাইস TTS (ম্যানুয়াল)',
-    desc: 'স্বয়ংক্রিয় প্রক্রিয়ায় বাদ; কোনো API কল বা অডিও ফাইল সংরক্ষণ ছাড়াই ফোনের নিজস্ব Text-to-Speech ইঞ্জিনে শুনুন।',
+    title: 'অফলাইন ডিভাইস TTS — ম্যানুয়াল',
+    storageTag: 'online',
+    desc: 'কোনো API কল বা অডিও ফাইল সংরক্ষণ ছাড়াই ফোনের নিজস্ব Text-to-Speech ইঞ্জিনে শুনুন।',
   },
 ];
 
@@ -99,7 +127,10 @@ export function SettingsView({
   onPreviewAmbience,
   onToggleAutoAdvance,
 }: SettingsViewProps) {
-  const autoReady = serverGeminiAvailable || serverCartesiaAvailable;
+  const autoReady =
+    serverGeminiAvailable ||
+    serverCartesiaAvailable ||
+    Boolean(freeApisStatus?.serverInworldConfigured);
 
   return (
     <section className="space-y-6">
@@ -123,7 +154,7 @@ export function SettingsView({
             </h2>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-[var(--gb-text-muted)]">
-            ব্যাকগ্রাউন্ডে স্বয়ংক্রিয় অডিও তৈরি শুধু Cartesia ও Gemini দিয়ে হয়। Google Free ও ডিভাইস TTS কখনো স্বয়ংক্রিয় ফলব্যাক হিসেবে চলে না।
+            ব্যাকগ্রাউন্ডে স্বয়ংক্রিয় অডিও তৈরি Cartesia, Inworld ও Gemini দিয়ে হয় এবং অফলাইনে সেভ থাকে। Google Free ও ডিভাইস TTS কখনো স্বয়ংক্রিয় ফলব্যাক হিসেবে চলে না।
           </p>
 
           <div className="mt-4 grid gap-3">
@@ -236,11 +267,12 @@ export function SettingsView({
                   {autoReady
                     ? `স্বয়ংক্রিয় ইঞ্জিন সক্রিয়: ${[
                         serverCartesiaAvailable ? 'Cartesia Sonic' : null,
+                        freeApisStatus?.serverInworldConfigured ? 'Inworld AI' : null,
                         serverGeminiAvailable ? 'Gemini TTS' : null,
                       ]
                         .filter(Boolean)
                         .join(' → ')}। যে অংশ একবার তৈরি হবে তা ফোনে স্থায়ীভাবে সংরক্ষিত থাকবে।`
-                    : 'Cartesia বা Gemini API কী সার্ভারে যুক্ত নেই। অটো অডিও তৈরির জন্য Secrets-এ কী যোগ করুন অথবা ম্যানুয়াল ইঞ্জিন বেছে নিন।'}
+                    : 'Cartesia, Inworld বা Gemini API কী সার্ভারে যুক্ত নেই। অটো অডিও তৈরির জন্য Secrets-এ কী যোগ করুন অথবা ম্যানুয়াল ইঞ্জিন বেছে নিন।'}
                 </p>
                 {!serverCartesiaAvailable && (
                   <p className="text-[var(--gb-text-muted)]">
@@ -256,6 +288,69 @@ export function SettingsView({
 
             {freeApisStatus && (
               <div className="grid gap-3 border-t border-[var(--gb-border)] pt-4 text-xs">
+                {freeApisStatus.providers && freeApisStatus.providers.length > 0 && (
+                  <div>
+                    <p className="mb-2 font-bold text-[var(--gb-accent)]">
+                      অডিও স্টুডিও প্রোভাইডার তালিকা ({freeApisStatus.providers.length}টি)
+                    </p>
+                    <p className="mb-2 text-[11px] leading-relaxed text-[var(--gb-text-muted)]">
+                      তৈরি (Generation): সবসময় অনলাইন · অফলাইন স্টোরেজ ও প্লেব্যাক: Gemini (3.8 / 2.5), Cartesia ও Inworld AI।
+                    </p>
+                    <div className="space-y-2">
+                      {freeApisStatus.providers.map((prov) => (
+                        <div
+                          key={prov.id}
+                          className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-bold text-[var(--gb-text)]">
+                              {prov.name}
+                            </span>
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                prov.offlineStorage
+                                  ? 'bg-[var(--gb-success)]/15 text-[var(--gb-success)]'
+                                  : 'bg-[var(--gb-danger)]/15 text-[var(--gb-danger)]'
+                              }`}
+                            >
+                              {prov.offlineStorage ? 'অফলাইন সাপোর্টেড' : 'শুধু অনলাইন'}
+                            </span>
+                          </div>
+                          <p className="mt-1 font-mono text-[10px] text-[var(--gb-text-muted)]">
+                            মডেল: {prov.model} · ভাষা: {prov.language}
+                          </p>
+                          <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[var(--gb-text-secondary)]">
+                            <span>
+                              বাংলা:{' '}
+                              {prov.bengaliStatus === 'supported'
+                                ? 'সমর্থিত'
+                                : 'যাচাইকৃত নয়'}
+                            </span>
+                            <span>
+                              অনলাইন তৈরি:{' '}
+                              {prov.onlineGeneration === 'available'
+                                ? 'প্রস্তুত'
+                                : prov.onlineGeneration === 'quota_limited'
+                                  ? 'কোটা সীমিত (429)'
+                                  : prov.onlineGeneration === 'session_only'
+                                    ? 'সেশন প্রয়োজন'
+                                    : prov.onlineGeneration === 'unsupported'
+                                      ? 'অসমর্থিত'
+                                      : 'কী সেট নেই'}
+                            </span>
+                            <span>প্রিভিউ: {prov.voicePreview ? 'উপলব্ধ' : 'নেই'}</span>
+                          </div>
+                          {prov.note && (
+                            <p className="mt-1 text-[10px] leading-snug text-[var(--gb-text-muted)]">
+                              {prov.note}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <p className="mb-2 font-bold text-[var(--gb-accent)]">
                     ভয়েস / TTS API ({freeApisStatus.freeApis.tts.length}টি)
@@ -485,6 +580,9 @@ export function SettingsView({
           </button>
         </div>
       </div>
+
+      {/* Online-only Inworld AI TTS Test Lab */}
+      <InworldTtsLab />
     </section>
   );
 }

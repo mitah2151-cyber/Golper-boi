@@ -415,6 +415,24 @@ export async function exportMergedTrackWavFile(params: {
   return `অডিও (${hasMp3 ? '.mp3' : '.wav'}) ডাউনলোড শুরু হয়েছে`;
 }
 
+export function isValidAudioBytes(bytes: Uint8Array, mimeType = 'audio/wav'): boolean {
+  if (!bytes || bytes.length < 64) return false;
+  const mime = mimeType.toLowerCase();
+  if (mime.includes('wav')) {
+    return (
+      bytes.length >= 44 &&
+      String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) === 'RIFF' &&
+      String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) === 'WAVE'
+    );
+  }
+  if (mime.includes('mpeg') || mime.includes('mp3')) {
+    const isId3 = String.fromCharCode(bytes[0], bytes[1], bytes[2]) === 'ID3';
+    const isMpegSync = bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0;
+    return bytes.length >= 128 && (isId3 || isMpegSync);
+  }
+  return bytes.length >= 128;
+}
+
 export async function saveSceneAudioToStorage(params: {
   sceneKey: string;
   storyId: string;
@@ -428,40 +446,50 @@ export async function saveSceneAudioToStorage(params: {
   if (!isGeminiOrCartesiaModel(params.modelUsed)) {
     throw new Error('শুধু Gemini এবং Cartesia ভয়েস অফলাইনে সংরক্ষণ করা হয়।');
   }
+  const mime = params.mimeType ?? 'audio/wav';
+  const rawBytes = base64ToUint8Array(params.base64Wav);
+  if (!isValidAudioBytes(rawBytes, mime)) {
+    throw new Error('তৈরি হওয়া অডিও ফাইলটি সঠিক নয় বা খালি—সংরক্ষণ করা হয়নি।');
+  }
   const filePath = buildSceneAudioFilePath(
     params.storyId,
     params.trackId,
     params.blockIndex,
     params.mode,
     params.sceneKey,
-    params.mimeType ?? 'audio/wav'
+    mime
   );
-  const sizeBytes = estimateBase64ByteLength(params.base64Wav);
+  const sizeBytes = rawBytes.byteLength || estimateBase64ByteLength(params.base64Wav);
 
-  if (Capacitor.isNativePlatform()) {
-    await Filesystem.writeFile({
-      path: filePath,
-      data: params.base64Wav,
-      directory: Directory.Data,
-      recursive: true,
-    });
-  } else {
-    await saveWebAudioBlob(filePath, params.base64Wav);
+  try {
+    if (Capacitor.isNativePlatform()) {
+      await Filesystem.writeFile({
+        path: filePath,
+        data: params.base64Wav,
+        directory: Directory.Data,
+        recursive: true,
+      });
+    } else {
+      await saveWebAudioBlob(filePath, params.base64Wav);
+    }
+
+    const record: AudioCacheRecord = {
+      sceneKey: params.sceneKey,
+      storyId: params.storyId,
+      trackId: params.trackId,
+      blockIndex: params.blockIndex,
+      filePath,
+      modelUsed: params.modelUsed,
+      sizeBytes,
+      createdAt: new Date().toISOString(),
+    };
+
+    await upsertAudioCacheRecord(record);
+    return record;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`অফলাইন স্টোরেজে অডিও সংরক্ষণ করা যায়নি: ${detail}`);
   }
-
-  const record: AudioCacheRecord = {
-    sceneKey: params.sceneKey,
-    storyId: params.storyId,
-    trackId: params.trackId,
-    blockIndex: params.blockIndex,
-    filePath,
-    modelUsed: params.modelUsed,
-    sizeBytes,
-    createdAt: new Date().toISOString(),
-  };
-
-  await upsertAudioCacheRecord(record);
-  return record;
 }
 
 export interface ResolvedAudioSource {
@@ -574,7 +602,11 @@ export async function readSceneAudioBase64ForBackup(
 export async function restoreSceneAudioFromBackup(
   record: AudioCacheRecord,
   base64Wav: string
-): Promise<void> {
+): Promise<boolean> {
+  // Enforce strict Gemini/Cartesia-only offline policy on backup restore as well
+  if (!isGeminiOrCartesiaModel(record.modelUsed)) {
+    return false;
+  }
   if (Capacitor.isNativePlatform()) {
     await Filesystem.writeFile({
       path: record.filePath,
@@ -586,6 +618,7 @@ export async function restoreSceneAudioFromBackup(
     await saveWebAudioBlob(record.filePath, base64Wav);
   }
   await upsertAudioCacheRecord(record);
+  return true;
 }
 
 async function removePhysicalFile(filePath: string): Promise<void> {
@@ -631,13 +664,29 @@ export async function clearAllAudioStorage(): Promise<void> {
   await clearServerAudioCache();
 }
 
+const ONLINE_ONLY_DENY_PATTERNS = [
+  'meta',
+  'agora',
+  'sarvam',
+  'google-free',
+  'google_free',
+  'device',
+  'free',
+  'bulbul',
+  'muse',
+];
+
 export function isGeminiOrCartesiaModel(modelUsed?: string): boolean {
   const m = String(modelUsed ?? '').trim().toLowerCase();
   if (!m) return false;
+  if (ONLINE_ONLY_DENY_PATTERNS.some((deny) => m.includes(deny))) {
+    return false;
+  }
   return (
     m.startsWith('gemini') ||
     m.includes('cartesia') ||
-    m.startsWith('sonic')
+    m.startsWith('sonic') ||
+    m.includes('inworld')
   );
 }
 

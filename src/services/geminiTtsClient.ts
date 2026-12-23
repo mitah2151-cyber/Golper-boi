@@ -19,17 +19,72 @@ export interface FreeApiCatalogItem {
   tier: string;
 }
 
+export interface ProviderCatalogItem {
+  id: string;
+  name: string;
+  requestedModel: string;
+  model: string;
+  language: string;
+  bengaliStatus: 'supported' | 'unverified' | 'byok_session_only';
+  onlineGeneration: 'available' | 'quota_limited' | 'unconfigured' | 'unsupported' | 'session_only';
+  offlineStorage: boolean;
+  offlinePlayback: boolean;
+  voicePreview: boolean;
+  experimental: boolean;
+  voicesCount: number;
+  note?: string;
+}
+
 export interface ServerFreeApiStatus {
   serverGeminiAvailable: boolean;
   serverCartesiaAvailable: boolean;
+  serverInworldConfigured?: boolean;
   multiLanguageSupported: boolean;
+  providers?: ProviderCatalogItem[];
   freeApis: {
     tts: FreeApiCatalogItem[];
     translation: FreeApiCatalogItem[];
   };
 }
 
-export type ServerTtsProviderMode = 'auto' | 'gemini' | 'cartesia' | 'google_free';
+export interface InworldVoiceOption {
+  voiceId: string;
+  displayName: string;
+  gender: 'male' | 'female' | 'neutral';
+  languages: string[];
+  description?: string;
+}
+
+export interface InworldModelOption {
+  id: string;
+  label: string;
+}
+
+export interface InworldTtsStatus {
+  provider: string;
+  endpoint: string;
+  offlineStorageAllowed: boolean;
+  inworldApiKeyConfigured: boolean;
+  defaultModel: string;
+  models: InworldModelOption[];
+  defaultVoices: InworldVoiceOption[];
+  message: string;
+}
+
+export interface InworldVoicesResponse {
+  voices: InworldVoiceOption[];
+  source: 'live' | 'catalog';
+  error?: string;
+}
+
+export type ServerTtsProviderMode =
+  | 'auto'
+  | 'gemini'
+  | 'gemini_25_flash'
+  | 'gemini_25_pro'
+  | 'cartesia'
+  | 'inworld'
+  | 'google_free';
 
 export class OfflineError extends Error {
   constructor() {
@@ -44,6 +99,33 @@ export class ServerUnavailableError extends Error {
     message = 'সার্ভারের সাথে সংযোগ পাওয়া যাচ্ছে না। অফলাইন ক্যাশ বা ফ্রি ডিভাইস ভয়েসে শুনতে পারেন।'
   ) {
     super(message);
+  }
+}
+
+export type TtsErrorCode =
+  | 'invalid_api_key'
+  | 'auth_failure'
+  | 'quota_exhausted'
+  | 'insufficient_credits'
+  | 'invalid_voice_id'
+  | 'unsupported_voice'
+  | 'unsupported_language'
+  | 'unsupported_model'
+  | 'network_error'
+  | 'server_error'
+  | 'permission_error'
+  | 'invalid_audio_response'
+  | 'playback_error'
+  | 'storage_failure';
+
+export class ClassifiedTtsError extends Error {
+  public readonly errorCode: TtsErrorCode;
+  public readonly status: number;
+
+  constructor(message: string, errorCode: TtsErrorCode, status: number) {
+    super(message);
+    this.errorCode = errorCode;
+    this.status = status;
   }
 }
 
@@ -154,7 +236,9 @@ export async function fetchServerFreeApiStatus(
     const normalized: ServerFreeApiStatus = {
       serverGeminiAvailable: Boolean(json.serverGeminiAvailable),
       serverCartesiaAvailable: Boolean(json.serverCartesiaAvailable),
+      serverInworldConfigured: Boolean(json.serverInworldConfigured),
       multiLanguageSupported: Boolean(json.multiLanguageSupported ?? true),
+      providers: Array.isArray(json.providers) ? json.providers : undefined,
       freeApis: json.freeApis ?? OFFLINE_STATUS.freeApis,
     };
     cachedStatusResult = { status: normalized, checkedAt: now };
@@ -191,7 +275,11 @@ export async function checkAutoEnginesAvailable(
   const apiBase = getApiBaseUrl();
   if (Capacitor.isNativePlatform() && !apiBase) return false;
   const status = await fetchServerFreeApiStatus(forceRefresh);
-  return status.serverCartesiaAvailable || status.serverGeminiAvailable;
+  return Boolean(
+    status.serverCartesiaAvailable ||
+      status.serverInworldConfigured ||
+      status.serverGeminiAvailable
+  );
 }
 
 function enqueueModelRequest<T>(
@@ -543,15 +631,20 @@ export async function synthesizeSceneViaGeminiDirect(params: {
     throw new Error('একটি দৃশ্যে ১ বা ২ জন বক্তা থাকতে পারবেন।');
   }
 
+  const preferredProvider = params.preferredTtsProvider ?? 'auto';
   const useMulti = uniqueSpeakers.length === 2;
-  const model = useMulti
-    ? 'gemini-3.8-flash-tts'
-    : params.useLiteForSingle
-      ? 'gemini-3.8-flash-lite-tts'
-      : 'gemini-3.8-flash-tts';
+  const model =
+    preferredProvider === 'gemini_25_flash'
+      ? 'gemini-2.5-flash-preview-tts'
+      : preferredProvider === 'gemini_25_pro'
+        ? 'gemini-2.5-pro-preview-tts'
+        : useMulti
+          ? 'gemini-3.8-flash-tts'
+          : params.useLiteForSingle
+            ? 'gemini-3.8-flash-lite-tts'
+            : 'gemini-3.8-flash-tts';
 
   const langMeta = getAudioLanguageOption(effectiveLang);
-  const preferredProvider = params.preferredTtsProvider ?? 'auto';
   const apiBase = getApiBaseUrl();
 
   const serverReachable = await checkServerReachable();
@@ -582,6 +675,7 @@ export async function synthesizeSceneViaGeminiDirect(params: {
     if (!res.ok) {
       let parsedErr: {
         error?: string;
+        errorCode?: TtsErrorCode;
         quotaType?: 'RPM' | 'RPD';
         retryAfterSeconds?: number;
       } = {};
@@ -607,7 +701,14 @@ export async function synthesizeSceneViaGeminiDirect(params: {
           throw quotaErr;
         }
       }
-      throw new Error(`TTS ত্রুটি (${res.status}): ${safeText.slice(0, 180)}`);
+      const displayMsg = /[\u0980-\u09FF]/.test(safeText)
+        ? safeText.slice(0, 260)
+        : `TTS ত্রুটি (${res.status}): ${safeText.slice(0, 180)}`;
+      throw new ClassifiedTtsError(
+        displayMsg,
+        parsedErr.errorCode ?? 'server_error',
+        res.status
+      );
     }
 
     const json = JSON.parse(rawText) as {
@@ -625,7 +726,9 @@ export async function synthesizeSceneViaGeminiDirect(params: {
   };
 
   const result =
-    preferredProvider === 'gemini'
+    preferredProvider === 'gemini' ||
+    preferredProvider === 'gemini_25_flash' ||
+    preferredProvider === 'gemini_25_pro'
       ? await enqueueModelRequest(model, runFetch)
       : await runFetch();
 
@@ -639,3 +742,91 @@ export async function synthesizeSceneViaGeminiDirect(params: {
     fromServerCache: Boolean(result.fromServerCache),
   };
 }
+
+/**
+ * Ephemeral voice audition helper for the Studio. Never writes to local or server cache.
+ */
+export async function previewVoiceSample(params: {
+  text: string;
+  voiceName: string;
+  gender: 'male' | 'female';
+  style?: string;
+  preferredTtsProvider?: ServerTtsProviderMode;
+  modelId?: string;
+  targetLanguageCode?: AudioLanguageCode | string;
+}): Promise<{
+  audioBase64: string;
+  mimeType: string;
+  providerUsed: string;
+}> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new OfflineError();
+  }
+  const apiBase = getApiBaseUrl();
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase}/api/tts-preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: params.text,
+        voiceName: params.voiceName,
+        gender: params.gender,
+        style: params.style ?? 'Natural expressive voice',
+        preferredTtsProvider: params.preferredTtsProvider ?? 'auto',
+        modelId: params.modelId,
+        targetLanguageCode: params.targetLanguageCode ?? 'bn-BD',
+      }),
+    });
+  } catch {
+    throw new ServerUnavailableError();
+  }
+
+  const rawText = await res.text();
+  if (!res.ok) {
+    let errMsg = rawText;
+    try {
+      const parsed = JSON.parse(rawText) as { error?: string };
+      if (parsed.error) errMsg = parsed.error;
+    } catch {
+      // Keep rawText
+    }
+    throw new Error(redactSecretPatterns(errMsg).slice(0, 220));
+  }
+  const data = JSON.parse(rawText) as {
+    audioBase64?: string;
+    mimeType?: string;
+    providerUsed?: string;
+  };
+  if (!data.audioBase64) {
+    throw new Error('প্রিভিউ অডিও পাওয়া যায়নি।');
+  }
+  return {
+    audioBase64: data.audioBase64,
+    mimeType: data.mimeType ?? 'audio/wav',
+    providerUsed: data.providerUsed ?? 'tts-preview',
+  };
+}
+
+export async function fetchInworldStatus(): Promise<InworldTtsStatus | null> {
+  try {
+    const apiBase = getApiBaseUrl();
+    const res = await fetch(`${apiBase}/api/inworld/status`);
+    if (!res.ok) return null;
+    return (await res.json()) as InworldTtsStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchInworldVoices(): Promise<InworldVoicesResponse | null> {
+  try {
+    const apiBase = getApiBaseUrl();
+    const res = await fetch(`${apiBase}/api/inworld/voices`);
+    if (!res.ok) return null;
+    return (await res.json()) as InworldVoicesResponse;
+  } catch {
+    return null;
+  }
+}
+

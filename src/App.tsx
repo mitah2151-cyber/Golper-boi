@@ -106,7 +106,7 @@ export default function App() {
     document.documentElement.classList.toggle('dark', isDark);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', isDark ? '#0B0F17' : '#F6F7FA');
+      meta.setAttribute('content', isDark ? '#101722' : '#F6F7FA');
     }
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
@@ -283,7 +283,7 @@ export default function App() {
         player.enqueueStoryAudioBuild(updatedStory, changedTrackIds, {
           forceRegenerate: true,
         });
-      } else {
+      } else if (changedTrackIds === undefined) {
         player.enqueueStoryAudioBuild(updatedStory);
       }
     },
@@ -600,8 +600,13 @@ export default function App() {
                 activeBlockIndex={player.activeBlockIndex}
                 isPlaying={player.isPlaying}
                 isLoading={player.isLoading}
+                playbackState={player.playbackState}
+                isOnline={player.isOnline}
                 currentTime={player.currentTime}
                 duration={player.duration}
+                audioVolume={player.audioVolume}
+                sleepTimerMode={player.sleepTimerMode}
+                sleepTimerRemainingSec={player.sleepTimerRemainingSec}
                 error={player.error}
                 quotaError={player.quotaError}
                 fallbackNotice={player.fallbackNotice}
@@ -628,6 +633,8 @@ export default function App() {
                 onSeekTo={player.seekTo}
                 onSkipSeconds={player.skipSeconds}
                 onUpdatePlaybackRate={player.updatePlaybackRate}
+                onChangeAudioVolume={player.updateAudioVolume}
+                onChangeSleepTimer={player.setSleepTimer}
                 onToggleExpressive={() => player.setExpressive((v) => !v)}
                 onToggleAmbience={player.toggleAmbience}
                 onChangeAmbienceVolume={player.updateAmbienceVolume}
@@ -635,6 +642,10 @@ export default function App() {
                 onToggleAutoAdvance={() => player.setAutoAdvance((v) => !v)}
                 onOpenAddStory={() => {
                   setEditingStory(null);
+                  setIsAddModalOpen(true);
+                }}
+                onOpenStudioForStory={(story) => {
+                  setEditingStory(story);
                   setIsAddModalOpen(true);
                 }}
                 onOpenSettings={() => setActiveTab('settings')}
@@ -661,10 +672,19 @@ export default function App() {
                 storageByStory={storageByStoryMap}
                 byTrackId={byTrackId}
                 autoBuildState={player.autoBuildState}
+                playbackHistory={player.playbackHistory}
                 deletedBuiltinsCount={deletedBuiltinsCount}
                 strings={strings}
                 onPlayStory={(storyId) => {
                   player.selectStory(storyId, false);
+                  setActiveTab('player');
+                }}
+                onResumeStory={(storyId) => {
+                  player.resumeStoryFromHistory(storyId, true);
+                  setActiveTab('player');
+                }}
+                onPlayStoryTrack={(storyId, trackIdx) => {
+                  player.selectStoryAndTrack(storyId, trackIdx, true);
                   setActiveTab('player');
                 }}
                 onAddNewStory={() => {
@@ -778,6 +798,13 @@ export default function App() {
         isOpen={isAddModalOpen}
         editingStory={editingStory}
         existingCustomStories={customStories}
+        byTrackId={byTrackId}
+        autoBuildState={player.autoBuildState}
+        preferredTtsProvider={
+          player.voiceSourcePreference === 'device'
+            ? 'auto'
+            : player.voiceSourcePreference
+        }
         onClose={() => {
           setIsAddModalOpen(false);
           setEditingStory(null);
@@ -785,6 +812,14 @@ export default function App() {
         onSaveNewStory={handleSaveNewStory}
         onUpdateStory={handleUpdateStory}
         onAppendEpisodeToStory={handleAppendEpisode}
+        onGenerateTracks={(story, trackIds, forceRegenerate) => {
+          if (forceRegenerate) {
+            void player.regenerateStoryAudio(story, trackIds);
+          } else {
+            player.enqueueStoryAudioBuild(story, trackIds);
+          }
+        }}
+        onRetryFailed={(story) => player.retryFailedSegmentsOnly(story)}
       />
     </div>
   );

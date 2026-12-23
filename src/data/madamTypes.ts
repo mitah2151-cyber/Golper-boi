@@ -80,6 +80,8 @@ export interface AudioStory {
   title: string;
   author: string;
   subtitle: string;
+  category?: string;
+  description?: string;
   defaultVoice: PrebuiltVoiceName;
   characterDirections?: ScriptCharacterDirection[];
   isBuiltIn: boolean;

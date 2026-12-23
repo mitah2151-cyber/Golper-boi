@@ -10,6 +10,7 @@ import {
   buildTrackSceneBlocks,
 } from '../hooks/useAudioDramaPlayer';
 import {
+  isGeminiOrCartesiaModel,
   readSceneAudioBase64ForBackup,
   resolveAnyModeCachedSceneAudio,
   restoreSceneAudioFromBackup,
@@ -210,14 +211,22 @@ export async function downloadStoryAudioOfflineBatch(params: {
       `অডিও তৈরি ও ডাউনলোড হচ্ছে (${i + 1}/${totalScenes}): ${item.trackTitle}...`
     );
 
-    const { base64Wav, mimeType, modelUsed } = await synthesizeSceneViaGeminiDirect({
-      parts: item.parts,
-      useLiteForSingle: !expressive,
-      audioLanguage,
-      sceneCachePrefix: item.blockId,
-      preferredTtsProvider: 'auto',
-      forceRegenerate,
-    });
+    const { base64Wav, mimeType, modelUsed, providerUsed } =
+      await synthesizeSceneViaGeminiDirect({
+        parts: item.parts,
+        useLiteForSingle: !expressive,
+        audioLanguage,
+        sceneCachePrefix: item.blockId,
+        preferredTtsProvider: 'auto',
+        forceRegenerate,
+      });
+    // Strict provider isolation: never persist audio from non-Gemini/Cartesia providers
+    if (
+      !isGeminiOrCartesiaModel(modelUsed) &&
+      !isGeminiOrCartesiaModel(providerUsed)
+    ) {
+      continue;
+    }
     await saveSceneAudioToStorage({
       sceneKey: item.sceneKey,
       storyId: story.id,
@@ -469,11 +478,13 @@ export async function applyBackupImport(params: {
     const zipEntry = inspection.zipInstance.file(rec.filePath);
     if (!zipEntry) continue;
     const base64 = await zipEntry.async('base64');
-    await restoreSceneAudioFromBackup(
+    const restored = await restoreSceneAudioFromBackup(
       { ...rec, storyId: targetStoryId },
       base64
     );
-    importedAudio++;
+    if (restored) {
+      importedAudio++;
+    }
     const pct = 60 + Math.round(((i + 1) / totalAudio) * 38);
     onProgress?.(pct, `অডিও (.wav) পুনঃস্থাপন হচ্ছে (${i + 1}/${totalAudio})...`);
   }

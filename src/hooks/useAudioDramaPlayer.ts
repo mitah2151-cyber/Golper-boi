@@ -56,12 +56,47 @@ import {
   ambienceEngine,
   type AtmosphereSnapshot,
 } from '../utils/ambienceEngine';
+import {
+  loadPlaybackHistory,
+  type PlaybackHistoryMap,
+  removeStoryPlaybackPosition,
+  savePlaybackPosition,
+} from '../utils/playbackHistory';
 
 const VOICE_SOURCE_PREF_KEY = 'madam_voice_source_pref_v1';
 const AUDIO_LANG_PREF_KEY = 'madam_audio_lang_pref_v1';
 const AMBIENCE_PREF_KEY = 'madam_ambience_enabled_v1';
 const AMBIENCE_VOLUME_PREF_KEY = 'golper_boi_ambience_volume_v1';
+const AUDIO_VOLUME_PREF_KEY = 'golper_boi_audio_volume_v1';
 const AUTO_BUILD_QUEUE_KEY = 'golper_boi_auto_build_queue_v1';
+
+export type PlaybackState =
+  | 'idle'
+  | 'loading'
+  | 'generating'
+  | 'playing'
+  | 'paused'
+  | 'buffering'
+  | 'offline'
+  | 'failed'
+  | 'completed';
+
+export type SleepTimerMode = 'off' | 5 | 15 | 30 | 60 | 'episode_end';
+
+function loadAudioVolumePref(): number {
+  try {
+    const raw = localStorage.getItem(AUDIO_VOLUME_PREF_KEY);
+    if (raw !== null) {
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore storage issues
+  }
+  return 1;
+}
 
 function loadAmbiencePref(): boolean {
   try {
@@ -92,13 +127,19 @@ function loadAmbienceVolumePref(): number {
 export type VoiceSourcePreference =
   | 'auto'
   | 'gemini'
+  | 'gemini_25_flash'
+  | 'gemini_25_pro'
   | 'cartesia'
+  | 'inworld'
   | 'google_free'
   | 'device';
 export type ActivePlaybackEngine =
   | 'cache'
   | 'gemini'
+  | 'gemini_25_flash'
+  | 'gemini_25_pro'
   | 'cartesia'
+  | 'inworld'
   | 'google_free'
   | 'device'
   | null;
@@ -108,7 +149,10 @@ function loadVoiceSourcePref(): VoiceSourcePreference {
     const raw = localStorage.getItem(VOICE_SOURCE_PREF_KEY);
     if (
       raw === 'gemini' ||
+      raw === 'gemini_25_flash' ||
+      raw === 'gemini_25_pro' ||
       raw === 'cartesia' ||
+      raw === 'inworld' ||
       raw === 'google_free' ||
       raw === 'device' ||
       raw === 'auto'
@@ -138,15 +182,17 @@ export function buildSceneCacheKey(
   useExpressive: boolean,
   audioLanguage: AudioLanguageCode = 'auto',
   femaleVoiceOverride?: PrebuiltVoiceName,
-  cleanTagVersion?: 'v2'
+  cleanTagVersion?: 'v2',
+  modelNamespaceSuffix?: 'g25f' | 'g25p' | 'inw'
 ): string {
   const mode = useExpressive ? 'exp' : 'lite';
   const voiceSuffix = femaleVoiceOverride ? `::${femaleVoiceOverride}` : '';
   const tagSuffix = cleanTagVersion ? `::${cleanTagVersion}` : '';
+  const modelSuffix = modelNamespaceSuffix ? `::${modelNamespaceSuffix}` : '';
   if (audioLanguage === 'auto' || audioLanguage === 'bn-BD') {
-    return `${blockId}::${mode}${voiceSuffix}${tagSuffix}`;
+    return `${blockId}::${mode}${voiceSuffix}${tagSuffix}${modelSuffix}`;
   }
-  return `${blockId}::${mode}::${audioLanguage}${voiceSuffix}${tagSuffix}`;
+  return `${blockId}::${mode}::${audioLanguage}${voiceSuffix}${tagSuffix}${modelSuffix}`;
 }
 
 const SPEAKER_TAG_MAP: Record<string, string> = {
@@ -424,6 +470,14 @@ export async function invalidateServerCacheForStoryTracks(
   }
 }
 
+export interface FailedSegmentInfo {
+  blockId: string;
+  trackId: string;
+  trackTitle: string;
+  blockIndex: number;
+  error: string;
+}
+
 export interface AutoBuildState {
   active: boolean;
   storyId: string | null;
@@ -432,6 +486,8 @@ export interface AutoBuildState {
   totalBlocks: number;
   queuedStories: number;
   currentTrackTitle: string | null;
+  currentProvider: string | null;
+  failedSegments: FailedSegmentInfo[];
   statusMessage: string | null;
   errorMessage: string | null;
 }
@@ -471,6 +527,8 @@ const INITIAL_AUTO_BUILD_STATE: AutoBuildState = {
   totalBlocks: 0,
   queuedStories: 0,
   currentTrackTitle: null,
+  currentProvider: null,
+  failedSegments: [],
   statusMessage: null,
   errorMessage: null,
 };
@@ -485,8 +543,22 @@ export function useAudioDramaPlayer(
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [playbackState, setPlaybackState] = useState<PlaybackState>('idle');
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [audioVolume, setAudioVolumeState] = useState<number>(() =>
+    loadAudioVolumePref()
+  );
+  const [sleepTimerMode, setSleepTimerMode] = useState<SleepTimerMode>('off');
+  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState<
+    number | null
+  >(null);
+  const [playbackHistory, setPlaybackHistory] = useState<PlaybackHistoryMap>(
+    () => loadPlaybackHistory()
+  );
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
 
   const [error, setError] = useState<string | null>(null);
   const [quotaError, setQuotaError] = useState<QuotaErrorInfo | null>(null);
@@ -521,6 +593,8 @@ export function useAudioDramaPlayer(
   const [activeProviderUsed, setActiveProviderUsed] = useState<string | null>(
     null
   );
+  const lastSavedPosAtRef = useRef<number>(0);
+  const sleepTimerModeRef = useRef<SleepTimerMode>('off');
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
@@ -615,15 +689,26 @@ export function useAudioDramaPlayer(
       block: SceneBlock,
       useExpressive: boolean,
       lang: AudioLanguageCode = audioLanguage,
-      story: AudioStory | undefined = activeStory
-    ) =>
-      buildSceneCacheKey(
+      story: AudioStory | undefined = activeStory,
+      preferredProvider?: ServerTtsProviderMode
+    ) => {
+      const modelSuffix =
+        preferredProvider === 'gemini_25_flash'
+          ? 'g25f'
+          : preferredProvider === 'gemini_25_pro'
+            ? 'g25p'
+            : preferredProvider === 'inworld'
+              ? 'inw'
+              : undefined;
+      return buildSceneCacheKey(
         block.id,
         useExpressive,
         lang,
         story ? getStoryFemaleVoiceOverride(story) : undefined,
-        story && !story.isBuiltIn ? 'v2' : undefined
-      ),
+        story && !story.isBuiltIn ? 'v2' : undefined,
+        modelSuffix
+      );
+    },
     [activeStory, audioLanguage, getStoryFemaleVoiceOverride]
   );
 
@@ -641,6 +726,58 @@ export function useAudioDramaPlayer(
     }
   }, []);
 
+  const persistPosition = useCallback(
+    (params: {
+      storyId: string;
+      trackId: string;
+      trackIndex: number;
+      blockIndex: number;
+      currentTime: number;
+      duration: number;
+      completed?: boolean;
+      force?: boolean;
+    }) => {
+      const now = Date.now();
+      if (!params.force && now - lastSavedPosAtRef.current < 2000) return;
+      lastSavedPosAtRef.current = now;
+      const updated = savePlaybackPosition({
+        storyId: params.storyId,
+        trackId: params.trackId,
+        trackIndex: params.trackIndex,
+        blockIndex: params.blockIndex,
+        currentTime: params.currentTime,
+        duration: params.duration,
+        completed: Boolean(params.completed),
+        updatedAt: now,
+      });
+      setPlaybackHistory(updated);
+    },
+    []
+  );
+
+  useEffect(() => {
+    sleepTimerModeRef.current = sleepTimerMode;
+  }, [sleepTimerMode]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    const onBeforeUnload = () => {
+      if (activeObjectUrlRef.current) {
+        URL.revokeObjectURL(activeObjectUrlRef.current);
+        activeObjectUrlRef.current = null;
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, []);
+
   const stopAudioElement = useCallback(() => {
     clearScheduledPause();
     pendingResumeRef.current = null;
@@ -651,6 +788,9 @@ export function useAudioDramaPlayer(
       audio.onerror = null;
       audio.ontimeupdate = null;
       audio.onloadedmetadata = null;
+      audio.onwaiting = null;
+      audio.onplaying = null;
+      audio.onpause = null;
       audio.pause();
       audio.currentTime = 0;
       audio.removeAttribute('src');
@@ -699,13 +839,26 @@ export function useAudioDramaPlayer(
       providerUsed: string;
     }> => {
       const mode = useExpressive ? 'exp' : 'lite';
-      const sceneKey = getSceneCacheKey(block, useExpressive, targetLang, story);
-      const altSceneKey = getSceneCacheKey(block, !useExpressive, targetLang, story);
+      const isOnlineOnlyProvider = preferredProvider === 'google_free';
+      const sceneKey = getSceneCacheKey(
+        block,
+        useExpressive,
+        targetLang,
+        story,
+        preferredProvider
+      );
+      const altSceneKey = getSceneCacheKey(
+        block,
+        !useExpressive,
+        targetLang,
+        story,
+        preferredProvider
+      );
       const mustForceRegen =
         forceRegenerate || shouldForceRegenerateBlock(block.id);
 
-      // 1. Offline local cache first (only Gemini + Cartesia clips are ever saved offline)
-      if (!mustForceRegen && preferredProvider !== 'google_free') {
+      // 1. Offline local cache first (only Gemini + Gemini 2.5 + Cartesia clips are ever saved offline)
+      if (!mustForceRegen && !isOnlineOnlyProvider) {
         const localCached = await resolveAnyModeCachedSceneAudio(
           sceneKey,
           altSceneKey
@@ -717,7 +870,7 @@ export function useAudioDramaPlayer(
             isObjectUrl: localCached.isObjectUrl,
             fromCache: true,
             translated: false,
-            providerUsed: 'offline-cache',
+            providerUsed: localCached.record.modelUsed || 'offline-cache',
           };
         }
 
@@ -732,7 +885,7 @@ export function useAudioDramaPlayer(
               isObjectUrl: resolved.isObjectUrl,
               fromCache: true,
               translated: false,
-              providerUsed: 'offline-cache',
+              providerUsed: resolved.record.modelUsed || 'offline-cache',
             };
           }
         }
@@ -741,8 +894,8 @@ export function useAudioDramaPlayer(
       // 3. Build canonical synthesis parts
       const parts = buildSceneSynthesisParts(story, block);
 
-      // Online-only engines (e.g. Google Free TTS) stream in-memory and are NEVER stored offline
-      if (preferredProvider === 'google_free') {
+      // Online-only engines (Google Free / Meta / Agora) stream in-memory and are NEVER stored offline
+      if (isOnlineOnlyProvider) {
         const {
           base64Wav,
           mimeType,
@@ -753,7 +906,7 @@ export function useAudioDramaPlayer(
           useLiteForSingle: !useExpressive,
           audioLanguage: targetLang,
           sceneCachePrefix: block.id,
-          preferredTtsProvider: 'google_free',
+          preferredTtsProvider: preferredProvider,
           forceRegenerate: mustForceRegen,
         });
         return {
@@ -795,7 +948,7 @@ export function useAudioDramaPlayer(
         resolvedProviderUsed = providerUsed;
         wasFromServerCache = fromServerCache;
 
-        // Strictly save ONLY Gemini and Cartesia voices offline; anything else stays online-only
+        // Save Gemini, Cartesia, and Inworld voices offline; keep Google Free / other engines online-only
         if (
           !isGeminiOrCartesiaModel(modelUsed) &&
           !isGeminiOrCartesiaModel(providerUsed)
@@ -889,6 +1042,17 @@ export function useAudioDramaPlayer(
         return;
       }
 
+      if (sleepTimerModeRef.current === 'episode_end') {
+        setSleepTimerMode('off');
+        setSleepTimerRemainingSec(null);
+        setIsPlaying(false);
+        setIsLoading(false);
+        setPlaybackState('paused');
+        ambienceEngine.setPlaybackActive(false);
+        void clearLockScreenNotification();
+        return;
+      }
+
       if (autoNext && targetTrackIdx + 1 < targetStory.tracks.length) {
         timerRef.current = window.setTimeout(() => {
           if (sessionTokenRef.current !== token) return;
@@ -904,11 +1068,25 @@ export function useAudioDramaPlayer(
         return;
       }
 
+      const finalTrack = targetStory.tracks[targetTrackIdx];
+      if (finalTrack) {
+        persistPosition({
+          storyId: targetStory.id,
+          trackId: finalTrack.id,
+          trackIndex: targetTrackIdx,
+          blockIndex: targetBlockIdx,
+          currentTime: 0,
+          duration: 0,
+          completed: true,
+          force: true,
+        });
+      }
       setIsPlaying(false);
       setIsLoading(false);
+      setPlaybackState('completed');
       void clearLockScreenNotification();
     },
-    []
+    [persistPosition]
   );
 
   const startDeviceTtsBlock = useCallback(
@@ -1050,6 +1228,18 @@ export function useAudioDramaPlayer(
       setDuration(0);
       setIsLoading(true);
       setIsPlaying(true);
+      setPlaybackState('loading');
+
+      persistPosition({
+        storyId: targetStory.id,
+        trackId: track.id,
+        trackIndex: targetTrackIdx,
+        blockIndex: targetBlockIdx,
+        currentTime: 0,
+        duration: track.estimatedSeconds,
+        completed: false,
+        force: true,
+      });
 
       ambienceEngine.resetCueTrigger();
       ambienceEngine.setScene(track.ambience, {
@@ -1078,23 +1268,43 @@ export function useAudioDramaPlayer(
         return;
       }
 
+      const preferredProvider: ServerTtsProviderMode =
+        voiceSourcePreference === 'google_free'
+          ? 'google_free'
+          : voiceSourcePreference === 'inworld'
+            ? 'inworld'
+            : voiceSourcePreference === 'cartesia'
+              ? 'cartesia'
+              : voiceSourcePreference === 'gemini'
+                ? 'gemini'
+                : voiceSourcePreference === 'gemini_25_flash'
+                  ? 'gemini_25_flash'
+                  : voiceSourcePreference === 'gemini_25_pro'
+                    ? 'gemini_25_pro'
+                    : 'auto';
+
+      const isOnlineOnlyPref = preferredProvider === 'google_free';
+
       // Check local offline cache first across both Drama & Lite modes so already-saved clips never call the API
       const sceneKey = getSceneCacheKey(
         block,
         useExpressive,
         audioLanguage,
-        targetStory
+        targetStory,
+        preferredProvider
       );
       const altSceneKey = getSceneCacheKey(
         block,
         !useExpressive,
         audioLanguage,
-        targetStory
+        targetStory,
+        preferredProvider
       );
       const blockMustRegen = shouldForceRegenerateBlock(block.id);
-      const preCached = blockMustRegen
-        ? null
-        : await resolveAnyModeCachedSceneAudio(sceneKey, altSceneKey);
+      const preCached =
+        blockMustRegen || isOnlineOnlyPref
+          ? null
+          : await resolveAnyModeCachedSceneAudio(sceneKey, altSceneKey);
       if (sessionTokenRef.current !== token) {
         if (preCached?.isObjectUrl) URL.revokeObjectURL(preCached.url);
         return;
@@ -1106,6 +1316,17 @@ export function useAudioDramaPlayer(
 
       // Play offline-cached audio immediately with zero server ping or extra loading delay
       if (!preCached) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setIsLoading(false);
+          setIsPlaying(false);
+          setPlaybackState('offline');
+          void clearLockScreenNotification();
+          setError(
+            'ইন্টারনেট সংযোগ নেই। এই পর্বের Gemini/Cartesia অডিও আগে থেকে সংরক্ষিত না থাকায় চালানো যাচ্ছে না।'
+          );
+          return;
+        }
+        setPlaybackState('generating');
         const status = await fetchServerFreeApiStatus();
         setFreeApisStatus(status);
         setServerGeminiAvailable(status.serverGeminiAvailable);
@@ -1116,9 +1337,10 @@ export function useAudioDramaPlayer(
           if (!autoReady) {
             setIsLoading(false);
             setIsPlaying(false);
+            setPlaybackState('failed');
             void clearLockScreenNotification();
             setError(
-              'Cartesia বা Gemini ইঞ্জিন পাওয়া যাচ্ছে না। স্বয়ংক্রিয়ভাবে অন্য ফ্রি ইঞ্জিন চালানো হয়নি—আবার চেষ্টা করুন অথবা সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন।'
+              'Cartesia, Inworld বা Gemini ইঞ্জিন পাওয়া যাচ্ছে না। স্বয়ংক্রিয়ভাবে অন্য ফ্রি ইঞ্জিন চালানো হয়নি—আবার চেষ্টা করুন অথবা সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন।'
             );
             return;
           }
@@ -1127,6 +1349,7 @@ export function useAudioDramaPlayer(
           if (!serverReachable) {
             setIsLoading(false);
             setIsPlaying(false);
+            setPlaybackState('failed');
             void clearLockScreenNotification();
             setError(
               voiceSourcePreference === 'google_free'
@@ -1137,15 +1360,6 @@ export function useAudioDramaPlayer(
           }
         }
       }
-
-      const preferredProvider: ServerTtsProviderMode =
-        voiceSourcePreference === 'google_free'
-          ? 'google_free'
-          : voiceSourcePreference === 'cartesia'
-            ? 'cartesia'
-            : voiceSourcePreference === 'gemini'
-              ? 'gemini'
-              : 'auto';
 
       try {
         const { url, isObjectUrl, fromCache, translated, providerUsed } =
@@ -1167,6 +1381,9 @@ export function useAudioDramaPlayer(
         }
 
         const isGoogleFree = providerUsed === 'google-free-tts';
+        const isInworld = providerUsed.toLowerCase().includes('inworld');
+        const isGemini25Flash = providerUsed === 'gemini-2.5-flash-preview-tts';
+        const isGemini25Pro = providerUsed === 'gemini-2.5-pro-preview-tts';
         const isCartesia =
           providerUsed === 'cartesia-sonic' ||
           providerUsed.toLowerCase().startsWith('cartesia');
@@ -1175,33 +1392,51 @@ export function useAudioDramaPlayer(
             ? 'cache'
             : isGoogleFree
               ? 'google_free'
-              : isCartesia
-                ? 'cartesia'
-                : 'gemini'
+              : isInworld
+                ? 'inworld'
+                : isGemini25Flash
+                  ? 'gemini_25_flash'
+                  : isGemini25Pro
+                    ? 'gemini_25_pro'
+                    : isCartesia
+                      ? 'cartesia'
+                      : 'gemini'
         );
         setActiveProviderUsed(
           fromCache
             ? providerUsed === 'server-cache'
               ? 'সার্ভার ক্যাশ (০ ক্রেডিট)'
-              : 'স্টোরে সংরক্ষিত (০ ক্রেডিট)'
+              : `${providerUsed} · অফলাইন ক্যাশ`
             : isGoogleFree
               ? 'Google Free TTS (অনলাইন · সেভ হয়নি)'
-              : isCartesia
-                ? 'Cartesia Sonic TTS'
-                : providerUsed
+              : isInworld
+                ? 'Inworld AI TTS (অফলাইন সাপোর্টেড)'
+                : isGemini25Flash
+                  ? 'Gemini 2.5 Flash TTS (Experimental)'
+                  : isGemini25Pro
+                    ? 'Gemini 2.5 Pro TTS (Experimental)'
+                    : isCartesia
+                      ? 'Cartesia Sonic TTS'
+                      : providerUsed
         );
 
         if (!fromCache && translated) {
           const langLabel = getAudioLanguageOption(audioLanguage).nativeLabel;
           const engineTag = isGoogleFree
             ? 'Google Free MP3 TTS (অনলাইন)'
-            : isCartesia
-              ? 'Cartesia Sonic TTS'
-              : 'Gemini TTS';
+            : isInworld
+              ? 'Inworld AI TTS'
+              : isCartesia
+                ? 'Cartesia Sonic TTS'
+                : 'Gemini TTS';
           setFallbackNotice(
             isGoogleFree
               ? `মাল্টি-ল্যাঙ্গুয়েজ ডাবিং (${langLabel}) অনলাইনে চলছে — ফোনে সেভ করা হয়নি · ${engineTag}`
               : `মাল্টি-ল্যাঙ্গুয়েজ ডাবিং (${langLabel}) তৈরি ও সংরক্ষণ হয়েছে · ${engineTag}`
+          );
+        } else if (!fromCache && isInworld && voiceSourcePreference === 'auto') {
+          setFallbackNotice(
+            'Inworld AI TTS দিয়ে অডিও তৈরি ও স্থায়ীভাবে সংরক্ষণ হয়েছে।'
           );
         } else if (!fromCache && isCartesia && voiceSourcePreference === 'auto') {
           setFallbackNotice(
@@ -1215,6 +1450,7 @@ export function useAudioDramaPlayer(
         const audio = audioRef.current;
         audio.src = url;
         audio.playbackRate = rate;
+        audio.volume = audioVolume;
 
         audio.onloadedmetadata = () => {
           if (sessionTokenRef.current === token && Number.isFinite(audio.duration)) {
@@ -1222,12 +1458,47 @@ export function useAudioDramaPlayer(
           }
         };
 
+        audio.onwaiting = () => {
+          if (sessionTokenRef.current === token) {
+            setPlaybackState('buffering');
+          }
+        };
+
+        audio.onplaying = () => {
+          if (sessionTokenRef.current === token) {
+            setPlaybackState('playing');
+          }
+        };
+
+        audio.onpause = () => {
+          if (sessionTokenRef.current === token && !audio.ended) {
+            setPlaybackState((prev) =>
+              prev === 'loading' || prev === 'generating' || prev === 'failed'
+                ? prev
+                : 'paused'
+            );
+          }
+        };
+
         audio.ontimeupdate = () => {
           if (sessionTokenRef.current === token) {
             setCurrentTime(audio.currentTime);
-            if (Number.isFinite(audio.duration) && audio.duration > 0) {
-              setDuration(audio.duration);
+            const dur =
+              Number.isFinite(audio.duration) && audio.duration > 0
+                ? audio.duration
+                : 0;
+            if (dur > 0) {
+              setDuration(dur);
             }
+            persistPosition({
+              storyId: targetStory.id,
+              trackId: track.id,
+              trackIndex: targetTrackIdx,
+              blockIndex: targetBlockIdx,
+              currentTime: audio.currentTime,
+              duration: dur,
+              completed: false,
+            });
           }
         };
 
@@ -1249,6 +1520,7 @@ export function useAudioDramaPlayer(
           if (sessionTokenRef.current !== token) return;
           setIsPlaying(false);
           setIsLoading(false);
+          setPlaybackState('failed');
           ambienceEngine.setPlaybackActive(false);
           setError('অডিও ফাইলটি চালানো যায়নি।');
           void clearLockScreenNotification();
@@ -1257,6 +1529,7 @@ export function useAudioDramaPlayer(
         await audio.play();
         if (sessionTokenRef.current === token) {
           setIsLoading(false);
+          setPlaybackState('playing');
           ambienceEngine.setPlaybackActive(true);
           void updateLockScreenNotification({
             title: track.title,
@@ -1269,6 +1542,7 @@ export function useAudioDramaPlayer(
 
         setIsLoading(false);
         setIsPlaying(false);
+        setPlaybackState(err instanceof OfflineError ? 'offline' : 'failed');
         ambienceEngine.setPlaybackActive(false);
         void clearLockScreenNotification();
 
@@ -1314,7 +1588,9 @@ export function useAudioDramaPlayer(
     },
     [
       audioLanguage,
+      audioVolume,
       getSceneCacheKey,
+      persistPosition,
       scheduleNextAfterBlock,
       stopAudioElement,
       synthesizeAndCacheBlock,
@@ -1444,6 +1720,52 @@ export function useAudioDramaPlayer(
     ]
   );
 
+  const selectStoryAndTrack = useCallback(
+    (nextStoryId: string, nextTrackIdx: number, autoStart = true) => {
+      const target = stories.find((s) => s.id === nextStoryId);
+      if (!target) return;
+      const clamped = Math.max(
+        0,
+        Math.min(target.tracks.length - 1, nextTrackIdx)
+      );
+      if (!autoStart) {
+        sessionTokenRef.current++;
+        stopAudioElement();
+        setActivePlaybackEngine(null);
+        setStoryId(target.id);
+        setTrackIndex(clamped);
+        setActiveBlockIndex(0);
+        setCurrentTime(0);
+        setDuration(0);
+        setIsPlaying(false);
+        setIsLoading(false);
+        setPlaybackState('idle');
+        setError(null);
+        setQuotaError(null);
+        setFallbackNotice(null);
+        void clearLockScreenNotification();
+        return;
+      }
+      ambienceEngine.unlock();
+      void playBlockAt(
+        target,
+        clamped,
+        0,
+        expressive,
+        playbackRate,
+        autoAdvance
+      );
+    },
+    [
+      autoAdvance,
+      expressive,
+      playBlockAt,
+      playbackRate,
+      stopAudioElement,
+      stories,
+    ]
+  );
+
   const togglePlayPause = useCallback(() => {
     if (!activeStory || !activeTrack) return;
     ambienceEngine.unlock();
@@ -1510,6 +1832,12 @@ export function useAudioDramaPlayer(
       setIsLoading(false);
       void clearLockScreenNotification();
       return;
+    }
+
+    if (isPlaying) {
+      audio?.pause();
+      setIsPlaying(false);
+      setPlaybackState('paused');
     }
 
     void playBlockAt(
@@ -1646,6 +1974,94 @@ export function useAudioDramaPlayer(
     },
     [activePlaybackEngine]
   );
+
+  const updateAudioVolume = useCallback((nextVolume: number) => {
+    const clamped = Number.isFinite(nextVolume)
+      ? Math.max(0, Math.min(1, nextVolume))
+      : 1;
+    setAudioVolumeState(clamped);
+    if (audioRef.current) {
+      audioRef.current.volume = clamped;
+    }
+    try {
+      localStorage.setItem(AUDIO_VOLUME_PREF_KEY, clamped.toFixed(2));
+    } catch {
+      // Ignore storage issues
+    }
+  }, []);
+
+  const setSleepTimer = useCallback((mode: SleepTimerMode) => {
+    setSleepTimerMode(mode);
+    if (typeof mode === 'number') {
+      setSleepTimerRemainingSec(mode * 60);
+    } else {
+      setSleepTimerRemainingSec(null);
+    }
+  }, []);
+
+  // Sleep timer countdown
+  useEffect(() => {
+    if (typeof sleepTimerMode !== 'number' || !isPlaying) return;
+    const id = window.setInterval(() => {
+      setSleepTimerRemainingSec((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          const audio = audioRef.current;
+          if (audio) audio.pause();
+          void deviceTtsSequencer.pause();
+          setIsPlaying(false);
+          setPlaybackState('paused');
+          setSleepTimerMode('off');
+          ambienceEngine.setPlaybackActive(false);
+          void clearLockScreenNotification();
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isPlaying, sleepTimerMode]);
+
+  const resumeStoryFromHistory = useCallback(
+    (targetStoryId: string, autoStart = true) => {
+      const target = stories.find((s) => s.id === targetStoryId);
+      if (!target) return;
+      const saved = playbackHistory[targetStoryId];
+      const nextTrackIdx = saved
+        ? Math.max(0, Math.min(target.tracks.length - 1, saved.trackIndex))
+        : 0;
+      const targetTrack = target.tracks[nextTrackIdx];
+      const blocks = buildTrackSceneBlocks(
+        targetTrack,
+        inferStoryDefaultVoice(target),
+        target.characterDirections
+      );
+      const nextBlockIdx = saved
+        ? Math.max(0, Math.min(Math.max(0, blocks.length - 1), saved.blockIndex))
+        : 0;
+      if (autoStart) {
+        ambienceEngine.unlock();
+        void playBlockAt(
+          target,
+          nextTrackIdx,
+          nextBlockIdx,
+          expressive,
+          playbackRate,
+          autoAdvance
+        );
+      } else {
+        setStoryId(target.id);
+        setTrackIndex(nextTrackIdx);
+        setActiveBlockIndex(nextBlockIdx);
+        setPlaybackState('idle');
+      }
+    },
+    [autoAdvance, expressive, playBlockAt, playbackHistory, playbackRate, stories]
+  );
+
+  const forgetStoryHistory = useCallback((targetStoryId: string) => {
+    setPlaybackHistory(removeStoryPlaybackPosition(targetStoryId));
+  }, []);
 
   const toggleAmbience = useCallback(() => {
     if (!activeTrack) return;
@@ -1842,6 +2258,8 @@ export function useAudioDramaPlayer(
         let serverChecked = false;
         let serverReachable = true;
         let completedCount = 0;
+        let lastProvider: string | null = null;
+        const failedSegments: FailedSegmentInfo[] = [];
 
         setAutoBuildState({
           active: true,
@@ -1851,6 +2269,8 @@ export function useAudioDramaPlayer(
           totalBlocks: allJobs.length,
           queuedStories: autoBuildQueueRef.current.length,
           currentTrackTitle: allJobs[0].track.title,
+          currentProvider: null,
+          failedSegments: [],
           statusMessage: null,
           errorMessage: null,
         });
@@ -1897,6 +2317,8 @@ export function useAudioDramaPlayer(
                 totalBlocks: allJobs.length,
                 queuedStories: autoBuildQueueRef.current.length,
                 currentTrackTitle: job.track.title,
+                currentProvider: 'অফলাইন ক্যাশ',
+                failedSegments: [...failedSegments],
                 statusMessage: null,
                 errorMessage: null,
               });
@@ -1913,6 +2335,15 @@ export function useAudioDramaPlayer(
             serverReachable = await checkAutoEnginesAvailable();
             if (!serverReachable) {
               abortedForConnectivity = true;
+              const errMsg =
+                'Cartesia বা Gemini কোনো ইঞ্জিন পাওয়া যায়নি—আবার চেষ্টা করুন।';
+              failedSegments.push({
+                blockId: job.block.id,
+                trackId: job.track.id,
+                trackTitle: job.track.title,
+                blockIndex: job.block.blockIndex,
+                error: errMsg,
+              });
               setAutoBuildState({
                 active: false,
                 storyId: story.id,
@@ -1921,9 +2352,10 @@ export function useAudioDramaPlayer(
                 totalBlocks: allJobs.length,
                 queuedStories: autoBuildQueueRef.current.length,
                 currentTrackTitle: job.track.title,
+                currentProvider: null,
+                failedSegments: [...failedSegments],
                 statusMessage: null,
-                errorMessage:
-                  'Cartesia বা Gemini কোনো ইঞ্জিন পাওয়া যায়নি—আবার চেষ্টা করুন।',
+                errorMessage: errMsg,
               });
               break;
             }
@@ -1937,12 +2369,14 @@ export function useAudioDramaPlayer(
             totalBlocks: allJobs.length,
             queuedStories: autoBuildQueueRef.current.length,
             currentTrackTitle: job.track.title,
+            currentProvider: lastProvider,
+            failedSegments: [...failedSegments],
             statusMessage: null,
             errorMessage: null,
           });
 
           try {
-            await synthesizeAndCacheBlock(
+            const synthResult = await synthesizeAndCacheBlock(
               story,
               job.track,
               job.block,
@@ -1951,6 +2385,7 @@ export function useAudioDramaPlayer(
               preferredProvider,
               mustForceJobRegen
             );
+            lastProvider = synthResult.providerUsed;
             completedCount += 1;
             setAutoBuildState({
               active: true,
@@ -1960,6 +2395,8 @@ export function useAudioDramaPlayer(
               totalBlocks: allJobs.length,
               queuedStories: autoBuildQueueRef.current.length,
               currentTrackTitle: job.track.title,
+              currentProvider: lastProvider,
+              failedSegments: [...failedSegments],
               statusMessage: null,
               errorMessage: null,
             });
@@ -1978,6 +2415,8 @@ export function useAudioDramaPlayer(
                   totalBlocks: allJobs.length,
                   queuedStories: autoBuildQueueRef.current.length,
                   currentTrackTitle: job.track.title,
+                  currentProvider: lastProvider,
+                  failedSegments: [...failedSegments],
                   statusMessage: `রেট লিমিট: ${waitSecs} সেকেন্ড পর অটো অডিও তৈরি আবার শুরু হবে...`,
                   errorMessage: null,
                 });
@@ -1987,6 +2426,13 @@ export function useAudioDramaPlayer(
                 break;
               }
               abortedForConnectivity = true;
+              failedSegments.push({
+                blockId: job.block.id,
+                trackId: job.track.id,
+                trackTitle: job.track.title,
+                blockIndex: job.block.blockIndex,
+                error: err.message,
+              });
               setAutoBuildState({
                 active: false,
                 storyId: story.id,
@@ -1995,6 +2441,8 @@ export function useAudioDramaPlayer(
                 totalBlocks: allJobs.length,
                 queuedStories: autoBuildQueueRef.current.length,
                 currentTrackTitle: job.track.title,
+                currentProvider: lastProvider,
+                failedSegments: [...failedSegments],
                 statusMessage: null,
                 errorMessage: err.message,
               });
@@ -2006,6 +2454,15 @@ export function useAudioDramaPlayer(
               err instanceof ServerUnavailableError
             ) {
               abortedForConnectivity = true;
+              const errMsg =
+                'Cartesia বা Gemini সার্ভারে সংযোগ পাওয়া যায়নি বলে অটো অডিও তৈরি থেমে আছে—আবার চেষ্টা করুন।';
+              failedSegments.push({
+                blockId: job.block.id,
+                trackId: job.track.id,
+                trackTitle: job.track.title,
+                blockIndex: job.block.blockIndex,
+                error: errMsg,
+              });
               setAutoBuildState({
                 active: false,
                 storyId: story.id,
@@ -2014,14 +2471,26 @@ export function useAudioDramaPlayer(
                 totalBlocks: allJobs.length,
                 queuedStories: autoBuildQueueRef.current.length,
                 currentTrackTitle: job.track.title,
+                currentProvider: lastProvider,
+                failedSegments: [...failedSegments],
                 statusMessage: null,
-                errorMessage:
-                  'Cartesia বা Gemini সার্ভারে সংযোগ পাওয়া যায়নি বলে অটো অডিও তৈরি থেমে আছে—আবার চেষ্টা করুন।',
+                errorMessage: errMsg,
               });
               break;
             }
 
             abortedForConnectivity = true;
+            const errMsg =
+              err instanceof Error
+                ? err.message
+                : 'অটো অডিও তৈরি করতে সমস্যা হয়েছে।';
+            failedSegments.push({
+              blockId: job.block.id,
+              trackId: job.track.id,
+              trackTitle: job.track.title,
+              blockIndex: job.block.blockIndex,
+              error: errMsg,
+            });
             setAutoBuildState({
               active: false,
               storyId: story.id,
@@ -2030,11 +2499,10 @@ export function useAudioDramaPlayer(
               totalBlocks: allJobs.length,
               queuedStories: autoBuildQueueRef.current.length,
               currentTrackTitle: job.track.title,
+              currentProvider: lastProvider,
+              failedSegments: [...failedSegments],
               statusMessage: null,
-              errorMessage:
-                err instanceof Error
-                  ? err.message
-                  : 'অটো অডিও তৈরি করতে সমস্যা হয়েছে।',
+              errorMessage: errMsg,
             });
             break;
           }
@@ -2066,6 +2534,8 @@ export function useAudioDramaPlayer(
           totalBlocks: allJobs.length,
           queuedStories: autoBuildQueueRef.current.length,
           currentTrackTitle: null,
+          currentProvider: lastProvider,
+          failedSegments: [],
           statusMessage: `“${story.title}” সম্পূর্ণ অডিও প্রস্তুত ও ফোনে সংরক্ষিত হয়েছে (${allJobs.length}/${allJobs.length}) — এখন সরাসরি অফলাইনে শুনতে পারবেন।`,
           errorMessage: null,
         });
@@ -2271,6 +2741,13 @@ export function useAudioDramaPlayer(
     void processAutoBuildQueueRef.current();
   }, [clearAutoBuildResumeTimer]);
 
+  const retryFailedSegmentsOnly = useCallback(
+    (story: AudioStory, trackIds?: string[]) => {
+      enqueueStoryAudioBuild(story, trackIds, { forceRegenerate: false });
+    },
+    [enqueueStoryAudioBuild]
+  );
+
   return {
     activeStory,
     activeTrack,
@@ -2280,8 +2757,14 @@ export function useAudioDramaPlayer(
     activeBlockIndex,
     isPlaying,
     isLoading,
+    playbackState,
+    isOnline,
     currentTime,
     duration,
+    audioVolume,
+    sleepTimerMode,
+    sleepTimerRemainingSec,
+    playbackHistory,
     error,
     quotaError,
     fallbackNotice,
@@ -2303,10 +2786,15 @@ export function useAudioDramaPlayer(
     setExpressive,
     setAutoAdvance,
     updatePlaybackRate,
+    updateAudioVolume,
+    setSleepTimer,
     toggleAmbience,
     updateAmbienceVolume,
     previewAmbience,
     selectStory,
+    selectStoryAndTrack,
+    resumeStoryFromHistory,
+    forgetStoryHistory,
     selectTrack,
     togglePlayPause,
     playActiveBlockWithDeviceTts,
@@ -2317,6 +2805,7 @@ export function useAudioDramaPlayer(
     skipSeconds,
     autoBuildState,
     enqueueStoryAudioBuild,
+    retryFailedSegmentsOnly,
     regenerateStoryAudio,
     resetActiveAudioIfMatching,
     cancelAutoBuild,
