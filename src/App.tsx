@@ -21,10 +21,7 @@ import { MiniPlayer } from './components/MiniPlayer';
 import { SettingsView, type ThemeMode } from './components/SettingsView';
 import { StoriesLibraryView } from './components/StoriesLibraryView';
 import { getAppStrings } from './data/i18n';
-import {
-  UI_LANGUAGE_OPTIONS,
-  type UiLanguageCode,
-} from './data/languages';
+import type { UiLanguageCode } from './data/languages';
 import type { AudioStory } from './data/madamTypes';
 import {
   BUILTIN_STORIES,
@@ -109,7 +106,7 @@ export default function App() {
     document.documentElement.classList.toggle('dark', isDark);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', isDark ? '#101722' : '#F6F7FA');
+      meta.setAttribute('content', isDark ? '#101722' : '#FAF9F6');
     }
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
@@ -408,9 +405,9 @@ export default function App() {
           onFinish={() => setShowSplash(false)}
         />
       )}
-      {/* Unified Header (Mobile compact + Wide PC top navigation) */}
-      <header className="sticky top-0 z-30 border-b border-[var(--gb-border)] bg-[var(--gb-surface)]/92 pt-[env(safe-area-inset-top)] backdrop-blur-md">
-        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      {/* Unified Minimal Header */}
+      <header className="sticky top-0 z-30 border-b border-[var(--gb-border)] bg-[var(--gb-bg)]/90 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+        <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
           {/* Left: Wordmark */}
           <button
             type="button"
@@ -420,7 +417,7 @@ export default function App() {
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]">
               <Headphones className="h-4 w-4" />
             </span>
-            <span className="font-serif text-lg font-bold tracking-tight text-[var(--gb-text)]">
+            <span className="gb-text-body font-serif font-bold tracking-tight text-[var(--gb-text)]">
               {strings.appName}
             </span>
           </button>
@@ -437,10 +434,10 @@ export default function App() {
                   key={id}
                   type="button"
                   onClick={() => setActiveTab(id)}
-                  className={`gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-bold ${
+                  className={`gb-text-body gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl px-4 font-semibold ${
                     active
                       ? 'bg-[var(--gb-accent-soft)] text-[var(--gb-accent)]'
-                      : 'text-[var(--gb-text-secondary)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]'
+                      : 'text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]'
                   }`}
                 >
                   <Icon className="h-4 w-4" />
@@ -450,65 +447,29 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right: Storage size, Language toggle, Theme toggle */}
-          <div className="flex shrink-0 items-center gap-2 text-xs">
-            {totalClips > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('backup')}
-                className="hidden cursor-pointer whitespace-nowrap rounded-lg px-2 py-1 font-medium text-[var(--gb-text-muted)] tabular-nums hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)] sm:inline"
-              >
-                {formatBytesBn(totalBytes)}
-              </button>
+          {/* Right: Theme toggle */}
+          <button
+            type="button"
+            onClick={handleToggleTheme}
+            title={theme === 'dark' ? 'লাইট থিম' : 'ডার্ক থিম'}
+            aria-label={theme === 'dark' ? 'লাইট থিম চালু করুন' : 'ডার্ক থিম চালু করুন'}
+            className="gb-btn-press inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
+          >
+            {theme === 'dark' ? (
+              <Sun className="h-5 w-5" />
+            ) : (
+              <Moon className="h-5 w-5" />
             )}
-
-            <div
-              role="group"
-              aria-label={strings.uiLanguageTitle}
-              className="flex items-center rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-0.5"
-            >
-              {UI_LANGUAGE_OPTIONS.map((opt) => {
-                const active = uiLanguage === opt.code;
-                return (
-                  <button
-                    key={opt.code}
-                    type="button"
-                    onClick={() => handleChangeUiLanguage(opt.code)}
-                    className={`cursor-pointer whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
-                      active
-                        ? 'bg-[var(--gb-surface)] text-[var(--gb-accent)] shadow-xs'
-                        : 'text-[var(--gb-text-muted)] hover:text-[var(--gb-text)]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleToggleTheme}
-              title={theme === 'dark' ? 'লাইট থিম চালু করুন' : 'ডার্ক থিম চালু করুন'}
-              aria-label={theme === 'dark' ? 'লাইট থিম চালু করুন' : 'ডার্ক থিম চালু করুন'}
-              className="gb-btn-press inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text)] hover:border-[var(--gb-accent)] hover:text-[var(--gb-accent)]"
-            >
-              {theme === 'dark' ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </button>
-          </div>
+          </button>
         </div>
 
-        {/* Live Automatic Background Audio Generation Strip */}
+        {/* Concise One-line Background Audio Strip */}
         {(player.autoBuildState.active ||
           player.autoBuildState.statusMessage ||
           player.autoBuildState.errorMessage) && (
-          <div className="border-t border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-4 py-2.5 text-xs sm:px-6">
+          <div className="border-t border-[var(--gb-border)] bg-[var(--gb-surface)] px-4 py-2 sm:px-6">
             <div className="mx-auto max-w-6xl">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   {player.autoBuildState.active ? (
                     <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--gb-accent)]" />
@@ -518,17 +479,17 @@ export default function App() {
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--gb-success)]" />
                   )}
                   <span
-                    className={`truncate font-medium ${
+                    className={`gb-text-meta truncate font-medium ${
                       player.autoBuildState.errorMessage
                         ? 'text-[var(--gb-danger)]'
                         : 'text-[var(--gb-text)]'
                     }`}
                   >
                     {player.autoBuildState.errorMessage
-                      ? player.autoBuildState.errorMessage
+                      ? 'অডিও তৈরি হয়নি'
                       : player.autoBuildState.statusMessage
                         ? player.autoBuildState.statusMessage
-                        : `অডিও তৈরি হচ্ছে: ${player.autoBuildState.storyTitle ?? ''} (${player.autoBuildState.completedBlocks}/${player.autoBuildState.totalBlocks})`}
+                        : `${player.autoBuildState.storyTitle ?? 'অডিও'} (${player.autoBuildState.completedBlocks}/${player.autoBuildState.totalBlocks})`}
                   </span>
                 </div>
 
@@ -537,17 +498,17 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => player.retryAutoBuild()}
-                      className="gb-btn-press inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 text-xs font-bold text-[var(--gb-accent-fg)]"
+                      className="gb-text-meta gb-btn-press inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 font-bold text-[var(--gb-accent-fg)]"
                     >
                       <RefreshCw className="h-3 w-3" />
-                      <span>আবার চেষ্টা করুন</span>
+                      <span>আবার চেষ্টা</span>
                     </button>
                   )}
                   {player.autoBuildState.active ? (
                     <button
                       type="button"
                       onClick={() => player.cancelAutoBuild()}
-                      className="cursor-pointer font-bold text-[var(--gb-danger)] hover:underline"
+                      className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-danger)]"
                     >
                       বাতিল
                     </button>
@@ -555,7 +516,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => player.dismissAutoBuildNotice()}
-                      className="cursor-pointer font-semibold text-[var(--gb-text-muted)] hover:text-[var(--gb-text)]"
+                      className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-text-muted)]"
                     >
                       বন্ধ
                     </button>
@@ -565,7 +526,7 @@ export default function App() {
 
               {player.autoBuildState.active &&
                 player.autoBuildState.totalBlocks > 0 && (
-                  <div className="relative mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--gb-border)]">
+                  <div className="relative mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--gb-border)]">
                     <div
                       className="gb-progress-shimmer relative h-full rounded-full bg-[var(--gb-accent)] transition-all duration-300"
                       style={{
@@ -588,24 +549,26 @@ export default function App() {
 
       {/* Main Responsive Content */}
       <main
-        className={`mx-auto w-full max-w-6xl flex-1 px-4 pt-5 sm:px-6 ${
+        className={`mx-auto w-full max-w-6xl flex-1 px-4 pt-6 sm:px-6 sm:pt-8 ${
           showMiniPlayer ? 'pb-44 lg:pb-28' : 'pb-28 lg:pb-12'
         }`}
       >
         {cleanupNotice && (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-[var(--gb-success)]/40 bg-[var(--gb-success-soft)] px-4 py-3 text-xs font-medium text-[var(--gb-text)]">
-            <span>{cleanupNotice}</span>
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] px-4 py-2.5">
+            <span className="gb-text-meta truncate text-[var(--gb-text-secondary)]">
+              {cleanupNotice}
+            </span>
             <button
               type="button"
               onClick={() => setCleanupNotice(null)}
-              className="shrink-0 cursor-pointer font-bold text-[var(--gb-success)]"
+              className="gb-text-meta shrink-0 cursor-pointer font-bold text-[var(--gb-accent)]"
             >
               বন্ধ
             </button>
           </div>
         )}
         {!dbInitialized ? (
-          <div className="py-20 text-center text-sm text-[var(--gb-text-muted)]">
+          <div className="gb-text-body py-20 text-center text-[var(--gb-text-muted)]">
             {strings.loadingLibrary}
           </div>
         ) : (
@@ -801,7 +764,7 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar (hidden on lg+ desktop) */}
       <nav
         aria-label="প্রধান নেভিগেশন"
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--gb-border)] bg-[var(--gb-surface)]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--gb-border)] bg-[var(--gb-bg)]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
       >
         <div className="mx-auto grid max-w-lg grid-cols-4">
           {navItems.map(({ id, label, Icon }) => {
@@ -811,7 +774,7 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`gb-btn-press flex min-h-[60px] cursor-pointer flex-col items-center justify-center gap-1 text-[11px] font-bold ${
+                className={`gb-text-meta gb-btn-press flex min-h-[60px] cursor-pointer flex-col items-center justify-center gap-1 font-semibold ${
                   active
                     ? 'text-[var(--gb-accent)]'
                     : 'text-[var(--gb-text-muted)] hover:text-[var(--gb-text)]'

@@ -26,15 +26,15 @@ export function MiniPlayer({
     <div
       role="region"
       aria-label="চলতি গল্প"
-      className="fixed inset-x-0 bottom-[calc(60px+env(safe-area-inset-bottom))] z-30 border-t border-[var(--gb-border-strong)] bg-[var(--gb-surface)]/95 px-3 py-2 backdrop-blur-md lg:bottom-4 lg:left-1/2 lg:right-auto lg:w-full lg:max-w-lg lg:-translate-x-1/2 lg:rounded-2xl lg:border lg:shadow-2xl"
+      className="fixed inset-x-0 bottom-[calc(60px+env(safe-area-inset-bottom))] z-30 border-t border-[var(--gb-border)] bg-[var(--gb-surface)]/95 px-4 py-2.5 backdrop-blur-md lg:bottom-4 lg:left-1/2 lg:right-auto lg:w-full lg:max-w-lg lg:-translate-x-1/2 lg:rounded-2xl lg:border lg:shadow-[var(--gb-shadow)]"
     >
       <div className="mx-auto flex max-w-lg items-center gap-3">
         <button
           type="button"
           onClick={onOpenPlayingStory}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
         >
-          <div className="h-10 w-8 shrink-0 overflow-hidden rounded-lg bg-[var(--gb-surface-alt)]">
+          <div className="h-11 w-9 shrink-0 overflow-hidden rounded-lg bg-[var(--gb-surface-alt)]">
             {theme.coverUrl ? (
               <img
                 src={theme.coverUrl}
@@ -54,10 +54,10 @@ export function MiniPlayer({
             )}
           </div>
           <div className="min-w-0 flex-1">
-            <p className="truncate font-serif text-xs font-bold text-[var(--gb-text)]">
+            <p className="gb-text-body truncate font-serif font-bold text-[var(--gb-text)]">
               {story.title}
             </p>
-            <p className="truncate text-[11px] text-[var(--gb-text-muted)]">
+            <p className="gb-text-meta truncate text-[var(--gb-text-muted)]">
               {track?.title ?? (isPlaying ? 'চলছে...' : 'বিরতি')}
             </p>
           </div>
@@ -67,7 +67,7 @@ export function MiniPlayer({
           type="button"
           onClick={onTogglePlayPause}
           aria-label={isPlaying ? 'বিরতি' : 'চালু করুন'}
-          className="gb-btn-press inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--gb-accent)] text-[var(--gb-accent-fg)] shadow-sm"
+          className="gb-btn-press inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]"
         >
           {isLoading ? (
             <Loader2 className="h-4 w-4 animate-spin" />

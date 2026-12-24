@@ -7,47 +7,47 @@
 }
 
 :root {
-  --gb-bg: #f6f7fa;
-  --gb-surface: #ffffff;
-  --gb-surface-alt: #eef2f7;
-  --gb-surface-hover: #e6ecf4;
-  --gb-border: #e2e8f0;
-  --gb-border-strong: #cbd5e1;
-  --gb-text: #0f172a;
-  --gb-text-secondary: #475569;
-  --gb-text-muted: #64748b;
-  --gb-accent: #d97706;
-  --gb-accent-hover: #b45309;
-  --gb-accent-fg: #ffffff;
-  --gb-accent-soft: rgba(217, 119, 6, 0.12);
-  --gb-success: #059669;
-  --gb-success-soft: rgba(5, 150, 105, 0.1);
-  --gb-danger: #e11d48;
-  --gb-danger-soft: rgba(225, 29, 72, 0.08);
-  --gb-shadow: 0 12px 30px -16px rgba(15, 23, 42, 0.16);
-  --gb-shadow-soft: 0 4px 16px -8px rgba(15, 23, 42, 0.1);
+  --gb-bg: #FAF9F6;
+  --gb-surface: #FFFFFF;
+  --gb-surface-alt: #F2EFEA;
+  --gb-surface-hover: #E9E5DD;
+  --gb-border: #E6E2DA;
+  --gb-border-strong: #D2CCC0;
+  --gb-text: #141923;
+  --gb-text-secondary: #4A5260;
+  --gb-text-muted: #6A7280;
+  --gb-accent: #F5A623;
+  --gb-accent-hover: #E09415;
+  --gb-accent-fg: #101722;
+  --gb-accent-soft: rgba(245, 166, 35, 0.14);
+  --gb-success: #0F8A5F;
+  --gb-success-soft: rgba(15, 138, 95, 0.1);
+  --gb-danger: #C93A4A;
+  --gb-danger-soft: rgba(201, 58, 74, 0.09);
+  --gb-shadow: 0 18px 40px -20px rgba(20, 25, 35, 0.22);
+  --gb-shadow-soft: 0 8px 24px -16px rgba(20, 25, 35, 0.12);
 }
 
 .dark {
   --gb-bg: #101722;
-  --gb-surface: #1B2635;
-  --gb-surface-alt: #151F2E;
-  --gb-surface-hover: #233146;
-  --gb-border: #263549;
-  --gb-border-strong: #364963;
+  --gb-surface: #1A2433;
+  --gb-surface-alt: #141D2A;
+  --gb-surface-hover: #223044;
+  --gb-border: #253347;
+  --gb-border-strong: #34465F;
   --gb-text: #F1F0E9;
-  --gb-text-secondary: #C6CDD6;
-  --gb-text-muted: #8995A5;
+  --gb-text-secondary: #C4CCD6;
+  --gb-text-muted: #8B97A8;
   --gb-accent: #F5A623;
   --gb-accent-hover: #FFB844;
   --gb-accent-fg: #101722;
-  --gb-accent-soft: rgba(245, 166, 35, 0.14);
+  --gb-accent-soft: rgba(245, 166, 35, 0.16);
   --gb-success: #36B37E;
   --gb-success-soft: rgba(54, 179, 126, 0.12);
   --gb-danger: #E45D6A;
   --gb-danger-soft: rgba(228, 93, 106, 0.12);
-  --gb-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.6);
-  --gb-shadow-soft: 0 8px 24px -12px rgba(0, 0, 0, 0.45);
+  --gb-shadow: 0 22px 48px -20px rgba(0, 0, 0, 0.65);
+  --gb-shadow-soft: 0 10px 28px -16px rgba(0, 0, 0, 0.45);
 }
 
 @layer base {
@@ -77,6 +77,22 @@
   }
 }
 
+/* Three-tier typographic scale (Title 24px / Body 15px / Meta 12px) */
+.gb-text-title {
+  font-size: 1.5rem;
+  line-height: 1.3;
+}
+
+.gb-text-body {
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+
+.gb-text-meta {
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
 .gb-card {
   background-color: var(--gb-surface);
   border: 1px solid var(--gb-border);
@@ -98,7 +114,7 @@
 }
 
 .gb-btn-press:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 
 .tabular-nums {
@@ -132,6 +148,34 @@
 
 .gb-tab-enter {
   animation: gbTabEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes gbSheetBackdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes gbSheetUp {
+  from {
+    opacity: 0.92;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.gb-sheet-backdrop {
+  animation: gbSheetBackdrop 180ms ease-out both;
+}
+
+.gb-sheet-panel {
+  animation: gbSheetUp 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @keyframes gbShimmer {
@@ -275,6 +319,8 @@ input[type="range"].gb-slider::-moz-range-thumb {
 
 @media (prefers-reduced-motion: reduce) {
   .gb-tab-enter,
+  .gb-sheet-backdrop,
+  .gb-sheet-panel,
   .eq-bar,
   .gb-progress-shimmer::after,
   .gb-splash-book,

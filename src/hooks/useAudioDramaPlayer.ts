@@ -67,7 +67,7 @@ import {
 const VOICE_SOURCE_PREF_KEY = 'madam_voice_source_pref_v1';
 const AUDIO_LANG_PREF_KEY = 'madam_audio_lang_pref_v1';
 const AMBIENCE_PREF_KEY = 'madam_ambience_enabled_v1';
-const AMBIENCE_VOLUME_PREF_KEY = 'golper_boi_ambience_volume_v1';
+const AMBIENCE_VOLUME_PREF_KEY = 'golper_boi_sfx_volume_v2';
 const AUDIO_VOLUME_PREF_KEY = 'golper_boi_audio_volume_v1';
 const AUTO_BUILD_QUEUE_KEY = 'golper_boi_auto_build_queue_v1';
 
@@ -122,7 +122,7 @@ function loadAmbienceVolumePref(): number {
   } catch {
     // Ignore storage issues
   }
-  return 0.7;
+  return 0.15;
 }
 
 export type VoiceSourcePreference =
@@ -576,6 +576,7 @@ export function useAudioDramaPlayer(
   const [ambienceVolume, setAmbienceVolume] = useState<number>(() => {
     const initial = loadAmbienceVolumePref();
     ambienceEngine.setVolume(initial);
+    ambienceEngine.setVoiceVolume(loadAudioVolumePref());
     return initial;
   });
   const [ambienceEnabled, setAmbienceEnabled] = useState<boolean>(() => {
@@ -1587,11 +1588,15 @@ export function useAudioDramaPlayer(
         audio.onplaying = () => {
           if (sessionTokenRef.current === token) {
             setPlaybackState('playing');
+            if (ambienceEngine.isEnabled()) {
+              ambienceEngine.setPlaybackActive(true);
+            }
           }
         };
 
         audio.onpause = () => {
           if (sessionTokenRef.current === token && !audio.ended) {
+            ambienceEngine.setPlaybackActive(false);
             setPlaybackState((prev) =>
               prev === 'loading' || prev === 'generating' || prev === 'failed'
                 ? prev
@@ -2160,6 +2165,7 @@ export function useAudioDramaPlayer(
       ? Math.max(0, Math.min(1, nextVolume))
       : 1;
     setAudioVolumeState(clamped);
+    ambienceEngine.setVoiceVolume(clamped);
     if (audioRef.current) {
       audioRef.current.volume = clamped;
     }
@@ -2263,7 +2269,7 @@ export function useAudioDramaPlayer(
   const updateAmbienceVolume = useCallback((nextVolume: number) => {
     const clamped = Number.isFinite(nextVolume)
       ? Math.max(0, Math.min(1, nextVolume))
-      : 0.7;
+      : 0.15;
     setAmbienceVolume(clamped);
     ambienceEngine.setVolume(clamped);
     try {

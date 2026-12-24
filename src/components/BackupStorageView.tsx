@@ -1,21 +1,17 @@
-import { Capacitor } from '@capacitor/core';
 import {
-  CheckCircle2,
+  AlertCircle,
+  ChevronDown,
   Download,
-  HardDrive,
-  Music,
   RefreshCw,
-  Smartphone,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { AppStrings } from '../data/i18n';
-import {
-  type AudioLanguageCode,
-  getAudioLanguageOption,
-} from '../data/languages';
+import type { AudioLanguageCode } from '../data/languages';
 import type { AudioStory } from '../data/madamTypes';
+import { invalidateServerCacheForStoryTracks } from '../hooks/useAudioDramaPlayer';
 import {
   clearAllAudioStorage,
   deleteNonGeminiCartesiaAudio,
@@ -25,7 +21,6 @@ import {
   requestPersistentBrowserStorage,
   type StoryStorageBreakdown,
 } from '../services/audioStorage';
-import { invalidateServerCacheForStoryTracks } from '../hooks/useAudioDramaPlayer';
 import {
   applyBackupImport,
   downloadStoryAudioOfflineBatch,
@@ -49,6 +44,54 @@ interface BackupStorageViewProps {
   onResetActiveAudio?: (storyId?: string) => void;
 }
 
+type StorageSection = 'download' | 'stored' | 'backup';
+
+function AccordionSection({
+  title,
+  summary,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex min-h-[60px] w-full cursor-pointer items-center justify-between gap-3 px-5 py-3.5 text-left hover:bg-[var(--gb-surface-alt)]/60"
+      >
+        <span className="gb-text-body font-semibold text-[var(--gb-text)]">
+          {title}
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          {summary && (
+            <span className="gb-text-meta text-[var(--gb-text-muted)] tabular-nums">
+              {summary}
+            </span>
+          )}
+          <ChevronDown
+            className={`h-4 w-4 text-[var(--gb-text-muted)] transition-transform duration-200 ${
+              open ? 'rotate-180' : ''
+            }`}
+          />
+        </span>
+      </button>
+      {open && (
+        <div className="border-t border-[var(--gb-border)] px-5 py-4">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function BackupStorageView({
   stories,
   totalBytes,
@@ -59,10 +102,10 @@ export function BackupStorageView({
   byTrackId,
   expressive = true,
   audioLanguage = 'auto',
-  strings,
   onRefreshData,
   onResetActiveAudio,
 }: BackupStorageViewProps) {
+  const [openSection, setOpenSection] = useState<StorageSection | null>(null);
   const [selectedDownloadStoryId, setSelectedDownloadStoryId] = useState<string>(
     stories[0]?.id ?? ''
   );
@@ -70,29 +113,23 @@ export function BackupStorageView({
   const [progressPct, setProgressPct] = useState<number | null>(null);
   const [progressLabel, setProgressLabel] = useState<string>('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [pendingImport, setPendingImport] = useState<BackupInspection | null>(null);
-  const [isBatchDownloading, setIsBatchDownloading] = useState(false);
-  const [isPersistentStorage, setIsPersistentStorage] = useState<boolean>(
-    () => Capacitor.isNativePlatform()
+  const [errorState, setErrorState] = useState<{
+    text: string;
+    retry?: () => void;
+  } | null>(null);
+  const [pendingImport, setPendingImport] = useState<BackupInspection | null>(
+    null
   );
+  const [isBatchDownloading, setIsBatchDownloading] = useState(false);
   const cancelBatchRef = useRef(false);
 
-  const isNativePhone = Capacitor.isNativePlatform();
-
   useEffect(() => {
-    if (isNativePhone) {
-      setIsPersistentStorage(true);
-      return;
-    }
-    let active = true;
-    void requestPersistentBrowserStorage().then((granted) => {
-      if (active) setIsPersistentStorage(granted);
-    });
-    return () => {
-      active = false;
-    };
-  }, [isNativePhone]);
+    void requestPersistentBrowserStorage().catch(() => undefined);
+  }, []);
+
+  const toggle = (key: StorageSection) => {
+    setOpenSection((prev) => (prev === key ? null : key));
+  };
 
   const storyTitleMap = new Map(stories.map((s) => [s.id, s.title]));
   const selectedDownloadStory =
@@ -100,16 +137,12 @@ export function BackupStorageView({
 
   const handleBatchDownloadStoryAudio = async (forceRegenerate = false) => {
     if (!selectedDownloadStory) return;
-    setErrorMessage(null);
+    setErrorState(null);
     setStatusMessage(null);
     setIsBatchDownloading(true);
     cancelBatchRef.current = false;
     setProgressPct(1);
-    setProgressLabel(
-      forceRegenerate
-        ? `${selectedDownloadStory.title} এর ভয়েস নতুন করে তৈরি হচ্ছে...`
-        : `${selectedDownloadStory.title} এর অডিও ডাউনলোড শুরু হচ্ছে...`
-    );
+    setProgressLabel(selectedDownloadStory.title);
 
     try {
       const res = await downloadStoryAudioOfflineBatch({
@@ -124,22 +157,17 @@ export function BackupStorageView({
         },
       });
       await onRefreshData();
-      if (cancelBatchRef.current) {
-        setStatusMessage(
-          `ডাউনলোড থামানো হয়েছে: ${res.downloaded}টি নতুন ও ${res.skippedCached}টি পুরোনো অডিও ডিভাইসে সংরক্ষিত আছে।`
-        );
-      } else {
-        setStatusMessage(
-          `${selectedDownloadStory.title}: মোট ${res.totalScenes}টি অডিও অংশই (.wav) এখন ডিভাইসে ডাউনলোড ও অফলাইনে সংরক্ষিত (নতুন: ${res.downloaded}টি)।`
-        );
-      }
-    } catch (err) {
-      await onRefreshData();
-      setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : 'অডিও ডাউনলোড করা যায়নি (যতটুকু ডাউনলোড হয়েছে তা সংরক্ষিত আছে)।'
+      setStatusMessage(
+        cancelBatchRef.current
+          ? `থামানো হয়েছে (${res.downloaded}টি সংরক্ষিত)`
+          : `সম্পন্ন (${res.totalScenes} অংশ)`
       );
+    } catch {
+      await onRefreshData();
+      setErrorState({
+        text: 'ডাউনলোড হয়নি',
+        retry: () => void handleBatchDownloadStoryAudio(forceRegenerate),
+      });
     } finally {
       setIsBatchDownloading(false);
       setProgressPct(null);
@@ -149,70 +177,70 @@ export function BackupStorageView({
 
   const handleExportTrackWav = async (trackId: string, trackTitle: string) => {
     if (!selectedDownloadStory) return;
-    setErrorMessage(null);
+    setErrorState(null);
     setStatusMessage(null);
     try {
       const safeName =
         trackTitle.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) || 'episode';
-      const msg = await exportMergedTrackWavFile({
+      await exportMergedTrackWavFile({
         storyId: selectedDownloadStory.id,
         trackId,
         filename: `${safeName}.wav`,
         shareTitle: `${selectedDownloadStory.title} — ${trackTitle}`,
       });
-      setStatusMessage(`${trackTitle}: ${msg}`);
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : '.wav অডিও এক্সপোর্ট করা যায়নি।'
-      );
+      setStatusMessage('WAV সেভ হয়েছে');
+    } catch {
+      setErrorState({
+        text: 'WAV সেভ হয়নি',
+        retry: () => void handleExportTrackWav(trackId, trackTitle),
+      });
     }
   };
 
   const handleExportZip = async () => {
-    setErrorMessage(null);
+    setErrorState(null);
     setStatusMessage(null);
     setProgressPct(1);
-    setProgressLabel('অডিও ব্যাকআপ শুরু হচ্ছে...');
+    setProgressLabel('ব্যাকআপ তৈরি হচ্ছে…');
     try {
-      const res = await exportBackupZip({
+      await exportBackupZip({
         includeAudio: includeAudioInBackup,
         onProgress: (pct, lbl) => {
           setProgressPct(pct);
           setProgressLabel(lbl);
         },
       });
-      setStatusMessage(
-        `${res.filename} (${res.audioCount}টি .wav অডিও অংশ): ${res.sharedOrSaved}`
-      );
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'ব্যাকআপ ZIP তৈরি করা যায়নি।'
-      );
+      setStatusMessage('ব্যাকআপ তৈরি হয়েছে');
+    } catch {
+      setErrorState({
+        text: 'ব্যাকআপ তৈরি হয়নি',
+        retry: () => void handleExportZip(),
+      });
     } finally {
       setProgressPct(null);
       setProgressLabel('');
     }
   };
 
-  const handlePickBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePickBackupFile = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    setErrorMessage(null);
+    setErrorState(null);
     setStatusMessage(null);
     setProgressPct(10);
-    setProgressLabel('ব্যাকআপ ফাইল পরীক্ষা করা হচ্ছে...');
+    setProgressLabel('ফাইল পরীক্ষা হচ্ছে…');
     try {
       const inspection = await inspectBackupZipFile(file, (pct, lbl) => {
         setProgressPct(pct);
         setProgressLabel(lbl);
       });
       setPendingImport(inspection);
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'ব্যাকআপ ফাইলটি পড়া যায়নি।'
-      );
+    } catch {
+      setErrorState({ text: 'ফাইল পড়া যায়নি' });
     } finally {
       setProgressPct(null);
       setProgressLabel('');
@@ -221,10 +249,10 @@ export function BackupStorageView({
 
   const handleConfirmImport = async (strategy: 'skip' | 'keep_copy') => {
     if (!pendingImport) return;
-    setErrorMessage(null);
+    setErrorState(null);
     setStatusMessage(null);
     setProgressPct(45);
-    setProgressLabel('গল্প ও অডিও ইমপোর্ট হচ্ছে...');
+    setProgressLabel('ইমপোর্ট হচ্ছে…');
     try {
       const res = await applyBackupImport({
         inspection: pendingImport,
@@ -236,13 +264,12 @@ export function BackupStorageView({
       });
       setPendingImport(null);
       await onRefreshData();
-      setStatusMessage(
-        `ইমপোর্ট সম্পন্ন: ${res.importedStories}টি নতুন গল্প ও ${res.importedAudio}টি .wav অডিও অংশ যুক্ত হয়েছে।`
-      );
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'ব্যাকআপ ইমপোর্ট ব্যর্থ হয়েছে।'
-      );
+      setStatusMessage(`ইমপোর্ট সম্পন্ন (${res.importedStories} গল্প)`);
+    } catch {
+      setErrorState({
+        text: 'ইমপোর্ট হয়নি',
+        retry: () => void handleConfirmImport(strategy),
+      });
     } finally {
       setProgressPct(null);
       setProgressLabel('');
@@ -257,119 +284,87 @@ export function BackupStorageView({
       await invalidateServerCacheForStoryTracks(story, undefined, audioLanguage);
     }
     await onRefreshData();
-    setStatusMessage('নির্বাচিত গল্পের সংরক্ষিত অডিও (সার্ভার ক্যাশসহ) মুছে ফেলা হয়েছে।');
+    setStatusMessage('অডিও মুছে ফেলা হয়েছে');
   };
 
   const handleClearAllCache = async () => {
     onResetActiveAudio?.();
     await clearAllAudioStorage();
     await onRefreshData();
-    setStatusMessage('সব সংরক্ষিত অডিও ক্যাশ (সার্ভারসহ) পরিষ্কার করা হয়েছে।');
+    setStatusMessage('সব অডিও মুছে ফেলা হয়েছে');
   };
 
   const handlePurgeOtherVoices = async () => {
-    setErrorMessage(null);
+    setErrorState(null);
     const localRes = await deleteNonGeminiCartesiaAudio();
-    let serverDeleted = 0;
     try {
-      const resp = await fetch('/api/audio-cache/purge-other', {
-        method: 'POST',
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as { deletedCount?: number };
-        serverDeleted = Number(data?.deletedCount ?? 0);
-      }
+      await fetch('/api/audio-cache/purge-other', { method: 'POST' });
     } catch {
-      // Ignore if offline / standalone APK
+      // Ignore offline
     }
     await onRefreshData();
-    if (localRes.deletedCount > 0 || serverDeleted > 0) {
-      setStatusMessage(
-        `Gemini + Cartesia ছাড়া তৈরি ভয়েস মুছে ফেলা হয়েছে (ফোন: ${localRes.deletedCount}টি, ${formatBytesBn(localRes.freedBytes)}${serverDeleted > 0 ? `, সার্ভার: ${serverDeleted}টি` : ''})।`
-      );
-    } else {
-      setStatusMessage(
-        'এখন স্টোরেজে শুধু Gemini ও Cartesia ভয়েসই আছে—মুছে ফেলার মতো অন্য কোনো ভয়েস নেই।'
-      );
-    }
+    setStatusMessage(
+      localRes.deletedCount > 0
+        ? `মুছে ফেলা হয়েছে (${localRes.deletedCount}টি)`
+        : 'অন্যান্য ভয়েস নেই'
+    );
   };
 
   return (
-    <section className="space-y-6">
-      <div className="border-b border-[var(--gb-border)] pb-5">
-        <h1 className="font-serif text-2xl font-bold text-[var(--gb-text)] sm:text-3xl">
-          {strings?.backupTitle ?? 'ফোন স্টোরেজ, ডাউনলোড ও ব্যাকআপ'}
-        </h1>
-        <p className="mt-1 text-sm leading-relaxed text-[var(--gb-text-muted)]">
-          শুধু Gemini ও Cartesia ভয়েস ফোনে অফলাইনে সংরক্ষিত হয় — অন্য সব ইঞ্জিনের অডিও শুধু অনলাইনেই চলে, কখনো স্টোর হয় না · ভাষা: {getAudioLanguageOption(audioLanguage).nativeLabel}
-        </p>
-      </div>
+    <section className="mx-auto max-w-2xl space-y-6">
+      <h1 className="gb-text-title font-serif font-bold text-[var(--gb-text)]">
+        স্টোরেজ
+      </h1>
 
-      {/* Phone Storage Summary */}
-      <div className="gb-card space-y-4 rounded-2xl p-5 sm:p-6">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <Smartphone className="mt-0.5 h-5 w-5 shrink-0 text-[var(--gb-accent)]" />
-            <div>
-              <h2 className="font-serif text-lg font-bold text-[var(--gb-text)]">
-                ফোন স্টোরেজ সার্ভার (অফলাইন)
-              </h2>
-              <p className="mt-0.5 text-xs text-[var(--gb-text-muted)]">
-                {isNativePhone
-                  ? 'Android SQLite + প্রাইভেট ফাইল স্টোরেজ সক্রিয়'
-                  : 'ফোন ব্রাউজার স্থায়ী IndexedDB স্টোরেজ সক্রিয়'}
-              </p>
-            </div>
-          </div>
-
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--gb-success-soft)] px-2.5 py-1 text-xs font-bold text-[var(--gb-success)]">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            <span>{isPersistentStorage ? 'স্থায়ী' : 'লোকাল'}</span>
-          </span>
+      {/* Minimal Numeric Summary */}
+      <div className="gb-card grid grid-cols-3 divide-x divide-[var(--gb-border)] rounded-2xl py-4 text-center">
+        <div>
+          <p className="gb-text-title font-bold text-[var(--gb-text)] tabular-nums">
+            {stories.length}
+          </p>
+          <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">গল্প</p>
         </div>
-
-        <div className="grid grid-cols-3 gap-3 border-t border-[var(--gb-border)] pt-4 text-center">
-          <div>
-            <p className="text-xl font-bold text-[var(--gb-text)] tabular-nums">
-              {stories.length}
-            </p>
-            <p className="text-xs text-[var(--gb-text-muted)]">মোট গল্প</p>
-          </div>
-          <div>
-            <p className="text-xl font-bold text-[var(--gb-text)] tabular-nums">
-              {totalClips}
-            </p>
-            <p className="text-xs text-[var(--gb-text-muted)]">সংরক্ষিত ক্লিপ</p>
-          </div>
-          <div>
-            <p className="text-xl font-bold text-[var(--gb-accent)] tabular-nums">
-              {formatBytesBn(totalBytes)}
-            </p>
-            <p className="text-xs text-[var(--gb-text-muted)]">ফোনে ব্যবহৃত</p>
-          </div>
+        <div>
+          <p className="gb-text-title font-bold text-[var(--gb-text)] tabular-nums">
+            {totalClips}
+          </p>
+          <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">ক্লিপ</p>
+        </div>
+        <div>
+          <p className="gb-text-title font-bold text-[var(--gb-accent)] tabular-nums">
+            {formatBytesBn(totalBytes)}
+          </p>
+          <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
+            ব্যবহৃত
+          </p>
         </div>
       </div>
 
+      {/* Live Progress */}
       {progressPct !== null && (
-        <div className="gb-card rounded-2xl border-[var(--gb-accent)] p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--gb-text)]">
-            <span>{progressLabel}</span>
-            <div className="flex items-center gap-3">
-              <span className="tabular-nums">{progressPct}%</span>
+        <div className="gb-card rounded-2xl p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="gb-text-meta min-w-0 truncate font-semibold text-[var(--gb-text)]">
+              {progressLabel}
+            </span>
+            <div className="flex shrink-0 items-center gap-3">
+              <span className="gb-text-meta font-semibold text-[var(--gb-accent)] tabular-nums">
+                {progressPct}%
+              </span>
               {isBatchDownloading && (
                 <button
                   type="button"
                   onClick={() => {
                     cancelBatchRef.current = true;
                   }}
-                  className="gb-btn-press cursor-pointer rounded-lg border border-[var(--gb-danger)] bg-[var(--gb-danger-soft)] px-2.5 py-1 text-xs text-[var(--gb-danger)]"
+                  className="gb-text-meta cursor-pointer font-bold text-[var(--gb-danger)]"
                 >
                   থামান
                 </button>
               )}
             </div>
           </div>
-          <div className="relative mt-2.5 h-2 w-full overflow-hidden rounded-full bg-[var(--gb-surface-alt)]">
+          <div className="relative mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--gb-surface-alt)]">
             <div
               style={{ width: `${progressPct}%` }}
               className="gb-progress-shimmer relative h-full rounded-full bg-[var(--gb-accent)] transition-all"
@@ -378,271 +373,273 @@ export function BackupStorageView({
         </div>
       )}
 
-      {statusMessage && (
-        <div className="rounded-2xl border border-[var(--gb-success)]/40 bg-[var(--gb-success-soft)] px-4 py-3 text-xs font-medium text-[var(--gb-text)]">
-          {statusMessage}
+      {/* One-line Error / Status */}
+      {errorState && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-[var(--gb-danger)]/40 bg-[var(--gb-danger-soft)] px-3.5 py-2.5"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0 text-[var(--gb-danger)]" />
+          <span className="gb-text-meta min-w-0 flex-1 truncate font-medium text-[var(--gb-danger)]">
+            {errorState.text}
+          </span>
+          {errorState.retry && (
+            <button
+              type="button"
+              onClick={errorState.retry}
+              className="gb-text-meta shrink-0 cursor-pointer rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 font-bold text-[var(--gb-accent-fg)]"
+            >
+              আবার চেষ্টা
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setErrorState(null)}
+            aria-label="বন্ধ করুন"
+            className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--gb-danger)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
-      {errorMessage && (
-        <div className="rounded-2xl border border-[var(--gb-danger)] bg-[var(--gb-danger-soft)] px-4 py-3 text-xs font-medium text-[var(--gb-danger)]">
-          {errorMessage}
+      {statusMessage && !errorState && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] px-4 py-2.5">
+          <span className="gb-text-meta truncate text-[var(--gb-text-secondary)]">
+            {statusMessage}
+          </span>
+          <button
+            type="button"
+            onClick={() => setStatusMessage(null)}
+            className="gb-text-meta shrink-0 cursor-pointer font-bold text-[var(--gb-accent)]"
+          >
+            বন্ধ
+          </button>
         </div>
       )}
 
-      {/* Offline Audio Batch Downloader */}
-      <div className="gb-card rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Music className="h-5 w-5 text-[var(--gb-accent)]" />
-            <h2 className="font-serif text-lg font-bold text-[var(--gb-text)]">
-              অফলাইন অডিও (.wav) ডাউনলোড
-            </h2>
+      {/* Grouped Collapsed-by-default Sections */}
+      <div className="gb-card divide-y divide-[var(--gb-border)] overflow-hidden rounded-2xl">
+        {/* 1. Offline Audio Download */}
+        <AccordionSection
+          title="অফলাইন ডাউনলোড"
+          summary={`${stories.length} গল্প`}
+          open={openSection === 'download'}
+          onToggle={() => toggle('download')}
+        >
+          <div className="space-y-4">
+            <select
+              value={selectedDownloadStory?.id ?? ''}
+              onChange={(e) => setSelectedDownloadStoryId(e.target.value)}
+              aria-label="গল্প বাছুন"
+              className="gb-text-body min-h-[46px] w-full rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3.5 text-[var(--gb-text)]"
+            >
+              {stories.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.title} ({st.tracks.length})
+                </option>
+              ))}
+            </select>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={progressPct !== null || !selectedDownloadStory}
+                onClick={() => void handleBatchDownloadStoryAudio(false)}
+                className="gb-text-meta gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--gb-accent)] px-3 font-bold text-[var(--gb-accent-fg)] disabled:opacity-45"
+              >
+                <Download className="h-4 w-4" />
+                <span>ডাউনলোড</span>
+              </button>
+              <button
+                type="button"
+                disabled={progressPct !== null || !selectedDownloadStory}
+                onClick={() => void handleBatchDownloadStoryAudio(true)}
+                className="gb-text-meta gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)] disabled:opacity-45"
+              >
+                <RefreshCw className="h-4 w-4 text-[var(--gb-accent)]" />
+                <span>আবার তৈরি</span>
+              </button>
+            </div>
+
+            {selectedDownloadStory && (
+              <div className="max-h-56 divide-y divide-[var(--gb-border)] overflow-y-auto border-t border-[var(--gb-border)]">
+                {selectedDownloadStory.tracks.map((tr) => {
+                  const cachedCount = byTrackId?.get(tr.id) ?? 0;
+                  return (
+                    <div
+                      key={tr.id}
+                      className="flex min-h-[48px] items-center justify-between gap-2 py-2"
+                    >
+                      <span className="gb-text-meta min-w-0 flex-1 truncate text-[var(--gb-text)]">
+                        {tr.title}
+                      </span>
+                      {cachedCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleExportTrackWav(tr.id, tr.title)
+                          }
+                          className="gb-text-meta shrink-0 cursor-pointer font-semibold text-[var(--gb-accent)]"
+                        >
+                          WAV
+                        </button>
+                      ) : (
+                        <span className="gb-text-meta shrink-0 text-[var(--gb-text-muted)]">
+                          —
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
+        </AccordionSection>
 
-          <select
-            value={selectedDownloadStory?.id ?? ''}
-            onChange={(e) => setSelectedDownloadStoryId(e.target.value)}
-            aria-label="অডিও ডাউনলোডের গল্প বাছুন"
-            className="min-h-[40px] rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2 text-xs font-semibold text-[var(--gb-text)] focus:border-[var(--gb-accent)] focus:outline-none"
-          >
-            {stories.map((st) => (
-              <option key={st.id} value={st.id}>
-                {st.title} ({st.tracks.length} পর্ব)
-              </option>
-            ))}
-          </select>
-        </div>
+        {/* 2. Stored Audio by Story */}
+        <AccordionSection
+          title="গল্প অনুযায়ী অডিও"
+          summary={formatBytesBn(totalBytes)}
+          open={openSection === 'stored'}
+          onToggle={() => toggle('stored')}
+        >
+          <div className="space-y-3">
+            {(otherClipsCount > 0 || totalClips > 0) && (
+              <div className="flex flex-wrap gap-2 pb-1">
+                {otherClipsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handlePurgeOtherVoices()}
+                    className="gb-text-meta gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-accent)]/50 bg-[var(--gb-accent-soft)] px-3 font-semibold text-[var(--gb-accent)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>অন্যান্য ({formatBytesBn(otherBytes)})</span>
+                  </button>
+                )}
+                {totalClips > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearAllCache()}
+                    className="gb-text-meta gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-danger)]/40 bg-[var(--gb-danger-soft)] px-3 font-semibold text-[var(--gb-danger)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>সব মুছুন</span>
+                  </button>
+                )}
+              </div>
+            )}
 
-        <p className="mt-2 text-xs leading-relaxed text-[var(--gb-text-muted)]">
-          যেকোনো গল্পের সব পর্ব একবারে ডাউনলোড করে রাখলে ইন্টারনেট ছাড়াই শোনা যাবে এবং ZIP ব্যাকআপে সব অডিও যুক্ত হবে। ডাউনলোড শুধু Cartesia ও Gemini ইঞ্জিন দিয়েই হয়।
-        </p>
-
-        <div className="mt-4 flex flex-wrap gap-2.5">
-          <button
-            type="button"
-            disabled={progressPct !== null || !selectedDownloadStory}
-            onClick={() => void handleBatchDownloadStoryAudio(false)}
-            className="gb-btn-press inline-flex min-h-[46px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--gb-accent)] px-4 py-2.5 text-xs font-bold text-[var(--gb-accent-fg)] hover:bg-[var(--gb-accent-hover)] disabled:opacity-50"
-          >
-            <Download className="h-4 w-4" />
-            <span>
-              {selectedDownloadStory?.title ?? 'গল্প'} — সব পর্বের ভয়েস তৈরি / ডাউনলোড
-            </span>
-          </button>
-
-          <button
-            type="button"
-            disabled={progressPct !== null || !selectedDownloadStory}
-            onClick={() => void handleBatchDownloadStoryAudio(true)}
-            className="gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-4 py-2.5 text-xs font-bold text-[var(--gb-text)] hover:border-[var(--gb-accent)] disabled:opacity-50"
-          >
-            <RefreshCw className="h-4 w-4 text-[var(--gb-accent)]" />
-            <span>নতুন করে তৈরি</span>
-          </button>
-        </div>
-
-        {selectedDownloadStory && (
-          <div className="mt-4 max-h-60 divide-y divide-[var(--gb-border)] overflow-y-auto border-t border-[var(--gb-border)]">
-            {selectedDownloadStory.tracks.map((tr) => {
-              const cachedCount = byTrackId?.get(tr.id) ?? 0;
-              return (
-                <div
-                  key={tr.id}
-                  className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-bold text-[var(--gb-text)]">
-                      {tr.title}
-                    </p>
-                    <p className="text-[var(--gb-text-muted)] tabular-nums">
-                      {cachedCount > 0
-                        ? `${cachedCount} অংশ .wav ডাউনলোড আছে`
-                        : 'এখনো ডাউনলোড হয়নি'}
-                    </p>
-                  </div>
-
-                  {cachedCount > 0 && (
+            {byStory.length === 0 ? (
+              <p className="gb-text-meta py-4 text-center text-[var(--gb-text-muted)]">
+                সংরক্ষিত অডিও নেই
+              </p>
+            ) : (
+              <div className="divide-y divide-[var(--gb-border)]">
+                {byStory.map((row) => (
+                  <div
+                    key={row.storyId}
+                    className="flex min-h-[52px] items-center justify-between gap-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="gb-text-body truncate text-[var(--gb-text)]">
+                        {storyTitleMap.get(row.storyId) ?? row.storyId}
+                      </p>
+                      <p className="gb-text-meta text-[var(--gb-text-muted)] tabular-nums">
+                        {row.clipCount} · {formatBytesBn(row.totalBytes)}
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => handleExportTrackWav(tr.id, tr.title)}
-                      className="gb-btn-press inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-1.5 font-semibold text-[var(--gb-text)] hover:border-[var(--gb-accent)]"
+                      onClick={() => void handleDeleteStoryCache(row.storyId)}
+                      aria-label="অডিও মুছুন"
+                      className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--gb-danger)] hover:bg-[var(--gb-danger-soft)]"
                     >
-                      <Download className="h-3.5 w-3.5 text-[var(--gb-accent)]" />
-                      <span>.wav সেভ</span>
+                      <Trash2 className="h-4 w-4" />
                     </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* ZIP Audio Backup & Restore */}
-      <div className="grid gap-5 lg:grid-cols-2">
-        <div className="gb-card rounded-2xl p-5 sm:p-6">
-          <h2 className="font-serif text-lg font-bold text-[var(--gb-text)]">
-            অডিও ব্যাকআপ এক্সপোর্ট (ZIP)
-          </h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-[var(--gb-text-muted)]">
-            সব গল্প ও ডাউনলোড করা .wav অডিও ফাইল একসাথে ZIP ফাইলে সংরক্ষণ করুন। (কোনো HTML ফাইল বা API Key ব্যাকআপে যুক্ত হবে না)।
-          </p>
-
-          <label className="mt-4 flex cursor-pointer items-center gap-2.5 text-xs font-medium text-[var(--gb-text-secondary)]">
-            <input
-              type="checkbox"
-              checked={includeAudioInBackup}
-              onChange={(e) => setIncludeAudioInBackup(e.target.checked)}
-              className="h-4 w-4 accent-[var(--gb-accent)]"
-            />
-            <span>
-              ডাউনলোড করা .wav অডিও ফাইলসহ ব্যাকআপ নিন ({totalClips} অংশ ·{' '}
-              {formatBytesBn(totalBytes)})
-            </span>
-          </label>
-
-          <button
-            type="button"
-            disabled={progressPct !== null}
-            onClick={handleExportZip}
-            className="gb-btn-press mt-5 inline-flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--gb-accent)] px-4 py-2.5 text-xs font-bold text-[var(--gb-accent-fg)] hover:bg-[var(--gb-accent-hover)] disabled:opacity-50"
-          >
-            <Download className="h-4 w-4" />
-            <span>অডিও ব্যাকআপ ZIP ডাউনলোড</span>
-          </button>
-        </div>
-
-        <div className="gb-card rounded-2xl p-5 sm:p-6">
-          <h2 className="font-serif text-lg font-bold text-[var(--gb-text)]">
-            অডিও ব্যাকআপ ইমপোর্ট / রিস্টোর
-          </h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-[var(--gb-text-muted)]">
-            আগে ডাউনলোড করা .zip ব্যাকআপ ফাইল নির্বাচন করে সব গল্প ও .wav অডিও পুনরুদ্ধার করুন।
-          </p>
-
-          <label className="gb-btn-press mt-6 inline-flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-4 py-2.5 text-xs font-bold text-[var(--gb-text)] hover:border-[var(--gb-accent)]">
-            <Upload className="h-4 w-4 text-[var(--gb-accent)]" />
-            <span>ব্যাকআপ .zip ফাইল বাছুন</span>
-            <input
-              type="file"
-              accept=".zip,application/zip"
-              onChange={handlePickBackupFile}
-              className="hidden"
-            />
-          </label>
-
-          {pendingImport && (
-            <div className="mt-4 space-y-3 rounded-2xl border border-[var(--gb-accent)] bg-[var(--gb-accent-soft)] p-4 text-xs">
-              <p className="font-semibold text-[var(--gb-text)]">
-                ব্যাকআপে পাওয়া গেছে: {pendingImport.stories.length}টি গল্প (নতুন:{' '}
-                {pendingImport.newStories.length}, ডুপ্লিকেট:{' '}
-                {pendingImport.duplicateStories.length}), অডিও:{' '}
-                {pendingImport.audioRecords.length}টি (.wav)
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleConfirmImport('skip')}
-                  className="gb-btn-press cursor-pointer rounded-xl bg-[var(--gb-accent)] px-3 py-2 font-bold text-[var(--gb-accent-fg)]"
-                >
-                  ডুপ্লিকেট বাদে ইমপোর্ট
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleConfirmImport('keep_copy')}
-                  className="gb-btn-press cursor-pointer rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-3 py-2 font-semibold text-[var(--gb-text)]"
-                >
-                  কপি হিসেবে সব রাখুন
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPendingImport(null)}
-                  className="cursor-pointer px-2 py-2 font-semibold text-[var(--gb-text-muted)]"
-                >
-                  বাতিল
-                </button>
+                  </div>
+                ))}
               </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Private Storage Management */}
-      <div className="gb-card rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--gb-border)] pb-4">
-          <div className="flex items-center gap-3">
-            <HardDrive className="h-5 w-5 text-[var(--gb-accent)]" />
-            <div>
-              <h2 className="font-serif text-lg font-bold text-[var(--gb-text)]">
-                ডিভাইসে সংরক্ষিত অডিও স্টোরেজ
-              </h2>
-              <p className="text-xs text-[var(--gb-text-muted)] tabular-nums">
-                মোট {totalClips}টি .wav অংশ সংরক্ষিত · {formatBytesBn(totalBytes)}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {otherClipsCount > 0 && (
-              <button
-                type="button"
-                onClick={() => void handlePurgeOtherVoices()}
-                className="gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-accent)] bg-[var(--gb-accent-soft)] px-3.5 py-2 text-xs font-bold text-[var(--gb-accent)] hover:opacity-90"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>
-                  অন্যান্য ভয়েস মুছুন ({otherClipsCount}টি ·{' '}
-                  {formatBytesBn(otherBytes)})
-                </span>
-              </button>
-            )}
-
-            {totalClips > 0 && (
-              <button
-                type="button"
-                onClick={handleClearAllCache}
-                className="gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-danger)]/40 bg-[var(--gb-danger-soft)] px-3.5 py-2 text-xs font-bold text-[var(--gb-danger)] hover:border-[var(--gb-danger)]"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>সব অডিও মুছুন</span>
-              </button>
             )}
           </div>
-        </div>
+        </AccordionSection>
 
-        {byStory.length === 0 ? (
-          <p className="py-6 text-center text-xs text-[var(--gb-text-muted)]">
-            এখনো কোনো .wav অডিও ফাইল ডিভাইসে ডাউনলোড করা হয়নি।
-          </p>
-        ) : (
-          <div className="divide-y divide-[var(--gb-border)]">
-            {byStory.map((row) => (
-              <div
-                key={row.storyId}
-                className="flex flex-wrap items-center justify-between gap-3 py-3.5 text-xs"
+        {/* 3. Backup & Restore */}
+        <AccordionSection
+          title="ব্যাকআপ ও রিস্টোর"
+          summary="ZIP"
+          open={openSection === 'backup'}
+          onToggle={() => toggle('backup')}
+        >
+          <div className="space-y-4">
+            <label className="flex min-h-[40px] cursor-pointer items-center gap-2.5">
+              <input
+                type="checkbox"
+                checked={includeAudioInBackup}
+                onChange={(e) => setIncludeAudioInBackup(e.target.checked)}
+                className="h-4 w-4 accent-[var(--gb-accent)]"
+              />
+              <span className="gb-text-meta text-[var(--gb-text-secondary)]">
+                অডিও ফাইলসহ ({formatBytesBn(totalBytes)})
+              </span>
+            </label>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={progressPct !== null}
+                onClick={() => void handleExportZip()}
+                className="gb-text-meta gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--gb-accent)] px-3 font-bold text-[var(--gb-accent-fg)] disabled:opacity-45"
               >
-                <div>
-                  <p className="font-bold text-[var(--gb-text)]">
-                    {storyTitleMap.get(row.storyId) ?? row.storyId}
-                  </p>
-                  <p className="text-[var(--gb-text-muted)] tabular-nums">
-                    {row.clipCount}টি অডিও অংশ · {formatBytesBn(row.totalBytes)}
-                  </p>
-                </div>
+                <Download className="h-4 w-4" />
+                <span>এক্সপোর্ট</span>
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleDeleteStoryCache(row.storyId)}
-                  className="gb-btn-press inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-1.5 font-semibold text-[var(--gb-text-secondary)] hover:border-[var(--gb-danger)] hover:text-[var(--gb-danger)]"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>অডিও মুছুন</span>
-                </button>
+              <label className="gb-text-meta gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)]">
+                <Upload className="h-4 w-4 text-[var(--gb-accent)]" />
+                <span>ইমপোর্ট</span>
+                <input
+                  type="file"
+                  accept=".zip,application/zip"
+                  onChange={(e) => void handlePickBackupFile(e)}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {pendingImport && (
+              <div className="space-y-3 rounded-xl border border-[var(--gb-accent)]/50 bg-[var(--gb-accent-soft)] p-3.5">
+                <p className="gb-text-meta font-semibold text-[var(--gb-text)]">
+                  {pendingImport.stories.length} গল্প ·{' '}
+                  {pendingImport.audioRecords.length} অডিও
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmImport('skip')}
+                    className="gb-text-meta cursor-pointer rounded-lg bg-[var(--gb-accent)] px-3 py-2 font-bold text-[var(--gb-accent-fg)]"
+                  >
+                    নতুনগুলো আনুন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmImport('keep_copy')}
+                    className="gb-text-meta cursor-pointer rounded-lg border border-[var(--gb-border)] bg-[var(--gb-surface)] px-3 py-2 font-semibold text-[var(--gb-text)]"
+                  >
+                    সব কপি রাখুন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingImport(null)}
+                    className="gb-text-meta cursor-pointer px-2 py-2 text-[var(--gb-text-muted)]"
+                  >
+                    বাতিল
+                  </button>
+                </div>
               </div>
-            ))}
+            )}
           </div>
-        )}
+        </AccordionSection>
       </div>
     </section>
   );
