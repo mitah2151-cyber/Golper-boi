@@ -75,6 +75,11 @@ public class MediaPlaybackService extends Service {
             }
 
             @Override
+            public void onStop() {
+                handleStopAndClear();
+            }
+
+            @Override
             public void onSkipToNext() {
                 dispatchMediaAction("next");
             }
@@ -94,6 +99,24 @@ public class MediaPlaybackService extends Service {
         sendBroadcast(broadcast);
     }
 
+    private void handleStopAndClear() {
+        currentIsPlaying = false;
+        dispatchMediaAction("stop");
+        releaseWakeLock();
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) {
+            manager.cancel(NOTIFICATION_ID);
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        handleStopAndClear();
+        super.onTaskRemoved(rootIntent);
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
@@ -101,15 +124,15 @@ public class MediaPlaybackService extends Service {
         }
         String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
-            releaseWakeLock();
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
+            handleStopAndClear();
             return START_NOT_STICKY;
         }
 
         if (ACTION_BROADCAST_MEDIA.equals(action)) {
             String cmd = intent.getStringExtra(EXTRA_MEDIA_CMD);
-            if (cmd != null) {
+            if ("stop".equals(cmd)) {
+                handleStopAndClear();
+            } else if (cmd != null) {
                 dispatchMediaAction(cmd);
             }
             return START_NOT_STICKY;
@@ -127,14 +150,23 @@ public class MediaPlaybackService extends Service {
         syncWakeLock(currentIsPlaying);
 
         Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            );
+        if (currentIsPlaying) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                );
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
         } else {
-            startForeground(NOTIFICATION_ID, notification);
+            // Detach from foreground while paused so the user can swipe away the notification
+            stopForeground(STOP_FOREGROUND_DETACH);
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.notify(NOTIFICATION_ID, notification);
+            }
         }
         return START_NOT_STICKY;
     }
@@ -150,6 +182,7 @@ public class MediaPlaybackService extends Service {
 
         long actions = PlaybackState.ACTION_PLAY
                 | PlaybackState.ACTION_PAUSE
+                | PlaybackState.ACTION_STOP
                 | PlaybackState.ACTION_SKIP_TO_NEXT
                 | PlaybackState.ACTION_SKIP_TO_PREVIOUS;
         PlaybackState state = new PlaybackState.Builder()
@@ -171,6 +204,13 @@ public class MediaPlaybackService extends Service {
         return PendingIntent.getService(this, requestCode, intent, flags);
     }
 
+    private PendingIntent makeStopPendingIntent(int requestCode) {
+        Intent intent = new Intent(this, MediaPlaybackService.class);
+        intent.setAction(ACTION_STOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getService(this, requestCode, intent, flags);
+    }
+
     private Notification buildNotification() {
         Intent launchIntent = new Intent(this, MainActivity.class);
         launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -184,6 +224,8 @@ public class MediaPlaybackService extends Service {
         PendingIntent prevIntent = makeActionPendingIntent("previous", 10);
         PendingIntent toggleIntent = makeActionPendingIntent(currentIsPlaying ? "pause" : "play", 11);
         PendingIntent nextIntent = makeActionPendingIntent("next", 12);
+        PendingIntent stopIntent = makeStopPendingIntent(13);
+        PendingIntent deleteIntent = makeStopPendingIntent(14);
 
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
@@ -193,6 +235,7 @@ public class MediaPlaybackService extends Service {
                 .setContentTitle(currentTitle)
                 .setContentText(currentSubtitle)
                 .setContentIntent(contentIntent)
+                .setDeleteIntent(deleteIntent)
                 .setOngoing(currentIsPlaying)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .addAction(
@@ -218,10 +261,17 @@ public class MediaPlaybackService extends Service {
                                 nextIntent
                         ).build()
                 )
+                .addAction(
+                        new Notification.Action.Builder(
+                                android.R.drawable.ic_menu_close_clear_cancel,
+                                "বন্ধ",
+                                stopIntent
+                        ).build()
+                )
                 .setStyle(
                         new Notification.MediaStyle()
                                 .setMediaSession(mediaSession.getSessionToken())
-                                .setShowActionsInCompactView(0, 1, 2)
+                                .setShowActionsInCompactView(1, 2, 3)
                 );
 
         return builder.build();
@@ -245,6 +295,10 @@ public class MediaPlaybackService extends Service {
     @Override
     public void onDestroy() {
         releaseWakeLock();
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) {
+            manager.cancel(NOTIFICATION_ID);
+        }
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();

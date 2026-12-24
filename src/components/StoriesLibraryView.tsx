@@ -800,14 +800,27 @@ export function StoriesLibraryView({
                   {scriptModalStory.title} — সম্পূর্ণ স্ক্রিপ্ট
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setScriptModalStory(null)}
-                aria-label="বন্ধ করুন"
-                className="inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-xl text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = scriptModalStory;
+                    setScriptModalStory(null);
+                    onEditStory(target);
+                  }}
+                  className="gb-btn-press inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-3 py-1.5 text-xs font-bold text-[var(--gb-accent-fg)]"
+                >
+                  <span>স্ক্রিপ্ট পরিবর্তন</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScriptModalStory(null)}
+                  aria-label="বন্ধ করুন"
+                  className="inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-xl text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 space-y-6 overflow-y-auto p-6 text-sm leading-relaxed">

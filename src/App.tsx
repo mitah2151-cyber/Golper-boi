@@ -16,6 +16,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AddStoryModal } from './components/AddStoryModal';
 import { AudioPlayerShell } from './components/AudioPlayerShell';
 import { BackupStorageView } from './components/BackupStorageView';
+import { BookSplashScreen } from './components/BookSplashScreen';
+import { MiniPlayer } from './components/MiniPlayer';
 import { SettingsView, type ThemeMode } from './components/SettingsView';
 import { StoriesLibraryView } from './components/StoriesLibraryView';
 import { getAppStrings } from './data/i18n';
@@ -83,6 +85,7 @@ export default function App() {
   const [theme, setThemeState] = useState<ThemeMode>(() => loadTheme());
   const [stories, setStories] = useState<AudioStory[]>(BUILTIN_STORIES);
   const [dbInitialized, setDbInitialized] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingStory, setEditingStory] = useState<AudioStory | null>(null);
@@ -150,9 +153,10 @@ export default function App() {
     return loadedStories;
   }, [refreshStorageSummary]);
 
-  // Boot local SQLite/IndexedDB storage and dismiss SplashScreen
+  // Boot local SQLite/IndexedDB storage and swap seamlessly from native splash to animated splash
   useEffect(() => {
     let active = true;
+    void SplashScreen.hide().catch(() => undefined);
     (async () => {
       try {
         const initialStories = await initDatabaseAndLoadStories();
@@ -387,11 +391,23 @@ export default function App() {
     { id: 'settings', label: strings.navSettings, Icon: Settings },
   ];
 
-  const autoEnginesReady =
-    player.serverGeminiAvailable || player.serverCartesiaAvailable;
+  const showMiniPlayer = Boolean(
+    player.playingStory &&
+      (activeTab !== 'player' || !player.isViewingPlayingTrack)
+  );
+  const viewingPlayingTrack =
+    !player.playingStory || player.isViewingPlayingTrack;
+  const showErrorOnViewedTrack =
+    viewingPlayingTrack || player.playbackState === 'failed';
 
   return (
     <div className="flex min-h-screen w-full flex-col bg-[var(--gb-bg)] text-[var(--gb-text)]">
+      {showSplash && (
+        <BookSplashScreen
+          ready={dbInitialized}
+          onFinish={() => setShowSplash(false)}
+        />
+      )}
       {/* Unified Header (Mobile compact + Wide PC top navigation) */}
       <header className="sticky top-0 z-30 border-b border-[var(--gb-border)] bg-[var(--gb-surface)]/92 pt-[env(safe-area-inset-top)] backdrop-blur-md">
         <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
@@ -571,7 +587,11 @@ export default function App() {
       </header>
 
       {/* Main Responsive Content */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-28 sm:px-6 lg:pb-12">
+      <main
+        className={`mx-auto w-full max-w-6xl flex-1 px-4 pt-5 sm:px-6 ${
+          showMiniPlayer ? 'pb-44 lg:pb-28' : 'pb-28 lg:pb-12'
+        }`}
+      >
         {cleanupNotice && (
           <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-[var(--gb-success)]/40 bg-[var(--gb-success-soft)] px-4 py-3 text-xs font-medium text-[var(--gb-text)]">
             <span>{cleanupNotice}</span>
@@ -598,22 +618,31 @@ export default function App() {
                 trackIndex={player.trackIndex}
                 trackBlocks={player.trackBlocks}
                 activeBlockIndex={player.activeBlockIndex}
-                isPlaying={player.isPlaying}
-                isLoading={player.isLoading}
-                playbackState={player.playbackState}
+                isPlaying={viewingPlayingTrack ? player.isPlaying : false}
+                isLoading={viewingPlayingTrack ? player.isLoading : false}
+                playbackState={
+                  viewingPlayingTrack ? player.playbackState : 'idle'
+                }
                 isOnline={player.isOnline}
-                currentTime={player.currentTime}
-                duration={player.duration}
+                currentTime={viewingPlayingTrack ? player.currentTime : 0}
+                duration={viewingPlayingTrack ? player.duration : 0}
                 audioVolume={player.audioVolume}
                 sleepTimerMode={player.sleepTimerMode}
                 sleepTimerRemainingSec={player.sleepTimerRemainingSec}
-                error={player.error}
-                quotaError={player.quotaError}
-                fallbackNotice={player.fallbackNotice}
-                activePlaybackEngine={player.activePlaybackEngine}
-                activeProviderUsed={player.activeProviderUsed}
+                error={showErrorOnViewedTrack ? player.error : null}
+                quotaError={showErrorOnViewedTrack ? player.quotaError : null}
+                fallbackNotice={
+                  viewingPlayingTrack ? player.fallbackNotice : null
+                }
+                activePlaybackEngine={
+                  viewingPlayingTrack ? player.activePlaybackEngine : null
+                }
+                activeProviderUsed={
+                  viewingPlayingTrack ? player.activeProviderUsed : null
+                }
                 audioLanguage={player.audioLanguage}
                 serverGeminiAvailable={player.serverGeminiAvailable}
+                serverEdgeAvailable={player.serverEdgeAvailable}
                 serverCartesiaAvailable={player.serverCartesiaAvailable}
                 strings={strings}
                 playbackRate={player.playbackRate}
@@ -735,6 +764,7 @@ export default function App() {
                 uiLanguage={uiLanguage}
                 theme={theme}
                 serverGeminiAvailable={player.serverGeminiAvailable}
+                serverEdgeAvailable={player.serverEdgeAvailable}
                 serverCartesiaAvailable={player.serverCartesiaAvailable}
                 freeApisStatus={player.freeApisStatus}
                 strings={strings}
@@ -752,20 +782,21 @@ export default function App() {
           </div>
         )}
 
-        {/* Quiet engine hint footer on desktop */}
-        {dbInitialized && !autoEnginesReady && (
-          <div className="mt-8 hidden text-center text-xs text-[var(--gb-text-muted)] lg:block">
-            স্বয়ংক্রিয় অডিও তৈরির জন্য সার্ভারে Cartesia বা Gemini API কী প্রয়োজন —{' '}
-            <button
-              type="button"
-              onClick={() => setActiveTab('settings')}
-              className="cursor-pointer font-semibold text-[var(--gb-accent)] underline"
-            >
-              সেটিংস দেখুন
-            </button>
-          </div>
-        )}
       </main>
+
+      {showMiniPlayer && player.playingStory && (
+        <MiniPlayer
+          story={player.playingStory}
+          track={player.playingTrack ?? undefined}
+          isPlaying={player.isPlaying}
+          isLoading={player.isLoading}
+          onOpenPlayingStory={() => {
+            player.focusPlayingStory();
+            setActiveTab('player');
+          }}
+          onTogglePlayPause={player.togglePlayingStoryPlayPause}
+        />
+      )}
 
       {/* Mobile Bottom Navigation Bar (hidden on lg+ desktop) */}
       <nav

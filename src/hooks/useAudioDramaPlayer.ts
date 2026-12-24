@@ -39,6 +39,7 @@ import {
   deleteServerCachedScenes,
   fetchServerFreeApiStatus,
   GeminiQuotaError,
+  isNativeMissingBackendUrl,
   OfflineError,
   type SceneSynthesisPart,
   type ServerFreeApiStatus,
@@ -130,7 +131,7 @@ export type VoiceSourcePreference =
   | 'gemini_25_flash'
   | 'gemini_25_pro'
   | 'cartesia'
-  | 'inworld'
+  | 'edge'
   | 'google_free'
   | 'device';
 export type ActivePlaybackEngine =
@@ -139,7 +140,7 @@ export type ActivePlaybackEngine =
   | 'gemini_25_flash'
   | 'gemini_25_pro'
   | 'cartesia'
-  | 'inworld'
+  | 'edge'
   | 'google_free'
   | 'device'
   | null;
@@ -152,7 +153,7 @@ function loadVoiceSourcePref(): VoiceSourcePreference {
       raw === 'gemini_25_flash' ||
       raw === 'gemini_25_pro' ||
       raw === 'cartesia' ||
-      raw === 'inworld' ||
+      raw === 'edge' ||
       raw === 'google_free' ||
       raw === 'device' ||
       raw === 'auto'
@@ -183,7 +184,7 @@ export function buildSceneCacheKey(
   audioLanguage: AudioLanguageCode = 'auto',
   femaleVoiceOverride?: PrebuiltVoiceName,
   cleanTagVersion?: 'v2',
-  modelNamespaceSuffix?: 'g25f' | 'g25p' | 'inw'
+  modelNamespaceSuffix?: 'g25f' | 'g25p' | 'edge'
 ): string {
   const mode = useExpressive ? 'exp' : 'lite';
   const voiceSuffix = femaleVoiceOverride ? `::${femaleVoiceOverride}` : '';
@@ -537,9 +538,15 @@ export function useAudioDramaPlayer(
   stories: AudioStory[],
   onStorageMutated?: () => void
 ) {
+  // Viewing state ("দেখছি যে গল্প")
   const [storyId, setStoryId] = useState<string>(stories[0]?.id ?? '');
   const [trackIndex, setTrackIndex] = useState<number>(0);
   const [activeBlockIndex, setActiveBlockIndex] = useState<number>(0);
+
+  // Playing state ("বাজছে যে গল্প") — kept separate so browsing other stories doesn't stop playback
+  const [playingStoryId, setPlayingStoryId] = useState<string>('');
+  const [playingTrackIndex, setPlayingTrackIndex] = useState<number>(0);
+  const [playingBlockIndex, setPlayingBlockIndex] = useState<number>(0);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -585,6 +592,7 @@ export function useAudioDramaPlayer(
     () => loadAudioLanguagePref()
   );
   const [serverGeminiAvailable, setServerGeminiAvailable] = useState(false);
+  const [serverEdgeAvailable, setServerEdgeAvailable] = useState(true);
   const [serverCartesiaAvailable, setServerCartesiaAvailable] = useState(false);
   const [freeApisStatus, setFreeApisStatus] =
     useState<ServerFreeApiStatus | null>(null);
@@ -632,6 +640,7 @@ export function useAudioDramaPlayer(
     void fetchServerFreeApiStatus(true).then((status) => {
       setFreeApisStatus(status);
       setServerGeminiAvailable(status.serverGeminiAvailable);
+      setServerEdgeAvailable(status.serverEdgeAvailable !== false);
       setServerCartesiaAvailable(status.serverCartesiaAvailable);
     });
   }, []);
@@ -675,6 +684,44 @@ export function useAudioDramaPlayer(
 
   const activeBlock = trackBlocks[activeBlockIndex] ?? trackBlocks[0] ?? null;
 
+  const playingStory = useMemo(
+    () => (playingStoryId ? stories.find((s) => s.id === playingStoryId) ?? null : null),
+    [stories, playingStoryId]
+  );
+
+  const playingTrack = useMemo(
+    () => (playingStory ? playingStory.tracks[playingTrackIndex] ?? playingStory.tracks[0] ?? null : null),
+    [playingStory, playingTrackIndex]
+  );
+
+  const playingTrackBlocks = useMemo(
+    () =>
+      playingStory && playingTrack
+        ? buildTrackSceneBlocks(
+            playingTrack,
+            inferStoryDefaultVoice(playingStory),
+            playingStory.characterDirections
+          )
+        : [],
+    [playingStory, playingTrack]
+  );
+
+  const isViewingPlayingTrack = Boolean(
+    playingStory &&
+      activeStory &&
+      playingStory.id === activeStory.id &&
+      playingTrack &&
+      activeTrack &&
+      playingTrack.id === activeTrack.id
+  );
+
+  const viewingStoryIdRef = useRef(storyId);
+  const viewingTrackIndexRef = useRef(trackIndex);
+  useEffect(() => {
+    viewingStoryIdRef.current = storyId;
+    viewingTrackIndexRef.current = trackIndex;
+  }, [storyId, trackIndex]);
+
   const getStoryFemaleVoiceOverride = useCallback(
     (story: AudioStory): PrebuiltVoiceName | undefined => {
       if (story.isBuiltIn) return undefined;
@@ -697,8 +744,8 @@ export function useAudioDramaPlayer(
           ? 'g25f'
           : preferredProvider === 'gemini_25_pro'
             ? 'g25p'
-            : preferredProvider === 'inworld'
-              ? 'inw'
+            : preferredProvider === 'edge'
+              ? 'edge'
               : undefined;
       return buildSceneCacheKey(
         block.id,
@@ -948,7 +995,7 @@ export function useAudioDramaPlayer(
         resolvedProviderUsed = providerUsed;
         wasFromServerCache = fromServerCache;
 
-        // Save Gemini, Cartesia, and Inworld voices offline; keep Google Free / other engines online-only
+        // Save Gemini, Edge TTS, and Cartesia voices offline; keep Google Free / other engines online-only
         if (
           !isGeminiOrCartesiaModel(modelUsed) &&
           !isGeminiOrCartesiaModel(providerUsed)
@@ -1255,9 +1302,22 @@ export function useAudioDramaPlayer(
       setQuotaError(null);
       setFallbackNotice(null);
       setActiveProviderUsed(null);
-      setStoryId(targetStory.id);
-      setTrackIndex(targetTrackIdx);
-      setActiveBlockIndex(targetBlockIdx);
+      // Update playing story pointer
+      setPlayingStoryId(targetStory.id);
+      setPlayingTrackIndex(targetTrackIdx);
+      setPlayingBlockIndex(targetBlockIdx);
+      // Update viewing pointer unless the user has navigated to browse another story/track
+      const wasViewingSameTarget =
+        !playingStoryId ||
+        (viewingStoryIdRef.current === playingStoryId &&
+          viewingTrackIndexRef.current === playingTrackIndex) ||
+        (viewingStoryIdRef.current === targetStory.id &&
+          viewingTrackIndexRef.current === targetTrackIdx);
+      if (wasViewingSameTarget) {
+        setStoryId(targetStory.id);
+        setTrackIndex(targetTrackIdx);
+        setActiveBlockIndex(targetBlockIdx);
+      }
       setCurrentTime(0);
       setDuration(0);
       setIsLoading(true);
@@ -1305,8 +1365,8 @@ export function useAudioDramaPlayer(
       const preferredProvider: ServerTtsProviderMode =
         voiceSourcePreference === 'google_free'
           ? 'google_free'
-          : voiceSourcePreference === 'inworld'
-            ? 'inworld'
+          : voiceSourcePreference === 'edge'
+            ? 'edge'
             : voiceSourcePreference === 'cartesia'
               ? 'cartesia'
               : voiceSourcePreference === 'gemini'
@@ -1358,30 +1418,48 @@ export function useAudioDramaPlayer(
           setPlaybackState('offline');
           void clearLockScreenNotification();
           setError(
-            'ইন্টারনেট সংযোগ নেই। এই পর্বের Gemini/Cartesia অডিও আগে থেকে সংরক্ষিত না থাকায় চালানো যাচ্ছে না।'
+            'ইন্টারনেট সংযোগ নেই। এই পর্বের Gemini/Edge/Cartesia অডিও আগে থেকে সংরক্ষিত না থাকায় চালানো যাচ্ছে না।'
+          );
+          return;
+        }
+        if (isNativeMissingBackendUrl()) {
+          setIsLoading(false);
+          setIsPlaying(false);
+          setPlaybackState('failed');
+          void clearLockScreenNotification();
+          setError(
+            'এই Android APK-তে লাইভ সার্ভার URL (VITE_API_BASE_URL) যুক্ত করা হয়নি, তাই নতুন অনলাইন অডিও (Gemini / Edge TTS / Cartesia) তৈরি করা যাচ্ছে না। আগে সেভ করা অডিও অফলাইনেই চলবে, অথবা সেটিংস থেকে ডিভাইস ভয়েস বেছে নিন কিংবা পাবলিশড সার্ভার URL দিয়ে APK নতুন করে বিল্ড করুন।'
           );
           return;
         }
         setPlaybackState('generating');
-        const status = await fetchServerFreeApiStatus();
+        const status = await fetchServerFreeApiStatus(true);
         setFreeApisStatus(status);
         setServerGeminiAvailable(status.serverGeminiAvailable);
+        setServerEdgeAvailable(status.serverEdgeAvailable !== false);
         setServerCartesiaAvailable(status.serverCartesiaAvailable);
 
         if (voiceSourcePreference === 'auto') {
-          const autoReady = await checkAutoEnginesAvailable();
+          const autoReady = Boolean(
+            status.serverGeminiAvailable || status.serverCartesiaAvailable
+          );
           if (!autoReady) {
             setIsLoading(false);
             setIsPlaying(false);
             setPlaybackState('failed');
             void clearLockScreenNotification();
             setError(
-              'Gemini, Inworld বা Cartesia ইঞ্জিন পাওয়া যাচ্ছে না। স্বয়ংক্রিয়ভাবে অন্য ফ্রি ইঞ্জিন চালানো হয়নি—আবার চেষ্টা করুন অথবা সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন।'
+              'সার্ভার থেকে Gemini বা Cartesia ইঞ্জিন সাড়া দিচ্ছে না (নেটওয়ার্ক ধীর বা API কী অনুপস্থিত থাকতে পারে)। আবার চেষ্টা করুন অথবা সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন।'
             );
             return;
           }
         } else {
-          const serverReachable = await checkServerReachable();
+          const serverReachable = Boolean(
+            status.serverGeminiAvailable ||
+              status.serverEdgeAvailable !== false ||
+              status.serverCartesiaAvailable ||
+              status.freeApis.tts.some((t) => t.id === 'google-free-tts')
+          );
           if (!serverReachable) {
             setIsLoading(false);
             setIsPlaying(false);
@@ -1417,7 +1495,9 @@ export function useAudioDramaPlayer(
         }
 
         const isGoogleFree = providerUsed === 'google-free-tts';
-        const isInworld = providerUsed.toLowerCase().includes('inworld');
+        const isEdge =
+          providerUsed === 'edge-tts' ||
+          providerUsed.toLowerCase().includes('edge');
         const isGemini25Flash = providerUsed === 'gemini-2.5-flash-preview-tts';
         const isGemini25Pro = providerUsed === 'gemini-2.5-pro-preview-tts';
         const isCartesia =
@@ -1428,8 +1508,8 @@ export function useAudioDramaPlayer(
             ? 'cache'
             : isGoogleFree
               ? 'google_free'
-              : isInworld
-                ? 'inworld'
+              : isEdge
+                ? 'edge'
                 : isGemini25Flash
                   ? 'gemini_25_flash'
                   : isGemini25Pro
@@ -1445,8 +1525,8 @@ export function useAudioDramaPlayer(
               : `${providerUsed} · অফলাইন ক্যাশ`
             : isGoogleFree
               ? 'Google Free TTS (অনলাইন · সেভ হয়নি)'
-              : isInworld
-                ? 'Inworld AI TTS (অফলাইন সাপোর্টেড)'
+              : isEdge
+                ? 'Edge TTS (বাংলা)'
                 : isGemini25Flash
                   ? 'Gemini 2.5 Flash TTS (Experimental)'
                   : isGemini25Pro
@@ -1460,8 +1540,8 @@ export function useAudioDramaPlayer(
           const langLabel = getAudioLanguageOption(audioLanguage).nativeLabel;
           const engineTag = isGoogleFree
             ? 'Google Free MP3 TTS (অনলাইন)'
-            : isInworld
-              ? 'Inworld AI TTS'
+            : isEdge
+              ? 'Edge TTS'
               : isCartesia
                 ? 'Cartesia Sonic TTS'
                 : 'Gemini TTS';
@@ -1470,14 +1550,10 @@ export function useAudioDramaPlayer(
               ? `মাল্টি-ল্যাঙ্গুয়েজ ডাবিং (${langLabel}) অনলাইনে চলছে — ফোনে সেভ করা হয়নি · ${engineTag}`
               : `মাল্টি-ল্যাঙ্গুয়েজ ডাবিং (${langLabel}) তৈরি ও সংরক্ষণ হয়েছে · ${engineTag}`
           );
-        } else if (!fromCache && isInworld && voiceSourcePreference === 'auto') {
-          setFallbackNotice(
-            'Inworld AI TTS দিয়ে অডিও তৈরি ও স্থায়ীভাবে সংরক্ষণ হয়েছে।'
-          );
+        } else if (!fromCache && isEdge && voiceSourcePreference === 'auto') {
+          setFallbackNotice(null);
         } else if (!fromCache && isCartesia && voiceSourcePreference === 'auto') {
-          setFallbackNotice(
-            'Cartesia Sonic TTS দিয়ে অডিও তৈরি ও স্থায়ীভাবে সংরক্ষণ হয়েছে।'
-          );
+          setFallbackNotice(null);
         }
 
         if (!audioRef.current) {
@@ -1673,6 +1749,8 @@ export function useAudioDramaPlayer(
       audioVolume,
       getSceneCacheKey,
       persistPosition,
+      playingStoryId,
+      playingTrackIndex,
       scheduleNextAfterBlock,
       stopAudioElement,
       synthesizeAndCacheBlock,
@@ -1728,35 +1806,20 @@ export function useAudioDramaPlayer(
       const target = stories.find((s) => s.id === nextStoryId);
       if (!target) return;
 
-      sessionTokenRef.current++;
-      stopAudioElement();
-      setActivePlaybackEngine(null);
+      // Only update the viewed story ("দেখছি যে গল্প"); keep playing audio, ambience & notification uninterrupted!
       setStoryId(target.id);
       setTrackIndex(0);
       setActiveBlockIndex(0);
-      setCurrentTime(0);
-      setDuration(0);
-      setIsPlaying(false);
-      setIsLoading(false);
-      setError(null);
-      setQuotaError(null);
-      setFallbackNotice(null);
-      void clearLockScreenNotification();
 
-      if (target.tracks[0]) {
-        ambienceEngine.resetCueTrigger();
-        ambienceEngine.setScene(target.tracks[0].ambience, {
-          storyId: target.id,
-          storyTitle: target.title,
-          cue: target.tracks[0].cues[0],
-        });
-      }
       if (autoStart) {
+        setError(null);
+        setQuotaError(null);
+        setFallbackNotice(null);
         ambienceEngine.unlock();
         void playBlockAt(target, 0, 0, expressive, playbackRate, autoAdvance);
       }
     },
-    [autoAdvance, expressive, playBlockAt, playbackRate, stopAudioElement, stories]
+    [autoAdvance, expressive, playBlockAt, playbackRate, stories]
   );
 
   const selectTrack = useCallback(
@@ -1766,20 +1829,9 @@ export function useAudioDramaPlayer(
         0,
         Math.min(activeStory.tracks.length - 1, nextTrackIdx)
       );
+      setTrackIndex(clamped);
+      setActiveBlockIndex(0);
       if (!autoStart) {
-        sessionTokenRef.current++;
-        stopAudioElement();
-        setActivePlaybackEngine(null);
-        setTrackIndex(clamped);
-        setActiveBlockIndex(0);
-        setCurrentTime(0);
-        setDuration(0);
-        setIsPlaying(false);
-        setIsLoading(false);
-        setError(null);
-        setQuotaError(null);
-        setFallbackNotice(null);
-        void clearLockScreenNotification();
         return;
       }
       ambienceEngine.unlock();
@@ -1792,14 +1844,7 @@ export function useAudioDramaPlayer(
         autoAdvance
       );
     },
-    [
-      activeStory,
-      autoAdvance,
-      expressive,
-      playBlockAt,
-      playbackRate,
-      stopAudioElement,
-    ]
+    [activeStory, autoAdvance, expressive, playBlockAt, playbackRate]
   );
 
   const selectStoryAndTrack = useCallback(
@@ -1810,22 +1855,10 @@ export function useAudioDramaPlayer(
         0,
         Math.min(target.tracks.length - 1, nextTrackIdx)
       );
+      setStoryId(target.id);
+      setTrackIndex(clamped);
+      setActiveBlockIndex(0);
       if (!autoStart) {
-        sessionTokenRef.current++;
-        stopAudioElement();
-        setActivePlaybackEngine(null);
-        setStoryId(target.id);
-        setTrackIndex(clamped);
-        setActiveBlockIndex(0);
-        setCurrentTime(0);
-        setDuration(0);
-        setIsPlaying(false);
-        setIsLoading(false);
-        setPlaybackState('idle');
-        setError(null);
-        setQuotaError(null);
-        setFallbackNotice(null);
-        void clearLockScreenNotification();
         return;
       }
       ambienceEngine.unlock();
@@ -1838,28 +1871,29 @@ export function useAudioDramaPlayer(
         autoAdvance
       );
     },
-    [
-      autoAdvance,
-      expressive,
-      playBlockAt,
-      playbackRate,
-      stopAudioElement,
-      stories,
-    ]
+    [autoAdvance, expressive, playBlockAt, playbackRate, stories]
   );
 
-  const togglePlayPause = useCallback(() => {
-    if (!activeStory || !activeTrack) return;
+  const togglePlayingStoryPlayPause = useCallback(() => {
+    const targetStory = playingStory ?? activeStory;
+    const targetTrack = playingTrack ?? activeTrack;
+    const targetTrackIdx = playingStory ? playingTrackIndex : trackIndex;
+    const targetBlockIdx = playingStory ? playingBlockIndex : activeBlockIndex;
+    const targetBlocksLen = playingStory
+      ? playingTrackBlocks.length
+      : trackBlocks.length;
+    if (!targetStory || !targetTrack) return;
     ambienceEngine.unlock();
 
     if (activePlaybackEngine === 'device' && !isLoading) {
       if (isPlaying) {
         void deviceTtsSequencer.pause();
         setIsPlaying(false);
+        setPlaybackState('paused');
         ambienceEngine.setPlaybackActive(false);
         void updateLockScreenNotification({
-          title: activeTrack.title,
-          subtitle: `${activeStory.title} · বিরতি`,
+          title: targetTrack.title,
+          subtitle: `${targetStory.title} · বিরতি`,
           isPlaying: false,
         });
         return;
@@ -1867,10 +1901,11 @@ export function useAudioDramaPlayer(
       if (deviceTtsSequencer.getDuration() > 0) {
         void deviceTtsSequencer.resume();
         setIsPlaying(true);
+        setPlaybackState('playing');
         ambienceEngine.setPlaybackActive(true);
         void updateLockScreenNotification({
-          title: activeTrack.title,
-          subtitle: `${activeStory.title} · ডিভাইস ভয়েস`,
+          title: targetTrack.title,
+          subtitle: `${targetStory.title} · ডিভাইস ভয়েস`,
           isPlaying: true,
         });
         return;
@@ -1882,10 +1917,11 @@ export function useAudioDramaPlayer(
       if (isPlaying) {
         audio.pause();
         setIsPlaying(false);
+        setPlaybackState('paused');
         ambienceEngine.setPlaybackActive(false);
         void updateLockScreenNotification({
-          title: activeTrack.title,
-          subtitle: `${activeStory.title} · বিরতি`,
+          title: targetTrack.title,
+          subtitle: `${targetStory.title} · বিরতি`,
           isPlaying: false,
         });
         return;
@@ -1897,10 +1933,11 @@ export function useAudioDramaPlayer(
       ) {
         void audio.play();
         setIsPlaying(true);
+        setPlaybackState('playing');
         ambienceEngine.setPlaybackActive(true);
         void updateLockScreenNotification({
-          title: activeTrack.title,
-          subtitle: `${activeStory.title} · অংশ ${activeBlockIndex + 1}/${trackBlocks.length}`,
+          title: targetTrack.title,
+          subtitle: `${targetStory.title} · অংশ ${targetBlockIdx + 1}/${targetBlocksLen}`,
           isPlaying: true,
         });
         return;
@@ -1912,6 +1949,8 @@ export function useAudioDramaPlayer(
       stopAudioElement();
       setIsPlaying(false);
       setIsLoading(false);
+      setPlaybackState('idle');
+      ambienceEngine.setPlaybackActive(false);
       void clearLockScreenNotification();
       return;
     }
@@ -1923,9 +1962,9 @@ export function useAudioDramaPlayer(
     }
 
     void playBlockAt(
-      activeStory,
-      trackIndex,
-      activeBlockIndex,
+      targetStory,
+      targetTrackIdx,
+      targetBlockIdx,
       expressive,
       playbackRate,
       autoAdvance
@@ -1941,10 +1980,69 @@ export function useAudioDramaPlayer(
     isPlaying,
     playBlockAt,
     playbackRate,
+    playingBlockIndex,
+    playingStory,
+    playingTrack,
+    playingTrackBlocks.length,
+    playingTrackIndex,
     stopAudioElement,
     trackBlocks.length,
     trackIndex,
   ]);
+
+  const togglePlayPause = useCallback(() => {
+    if (!activeStory || !activeTrack) return;
+    // If the user is browsing a different story/track, pressing Play stops the old one and starts the viewed one.
+    if (playingStory && !isViewingPlayingTrack) {
+      ambienceEngine.unlock();
+      void playBlockAt(
+        activeStory,
+        trackIndex,
+        activeBlockIndex,
+        expressive,
+        playbackRate,
+        autoAdvance
+      );
+      return;
+    }
+    togglePlayingStoryPlayPause();
+  }, [
+    activeBlockIndex,
+    activeStory,
+    activeTrack,
+    autoAdvance,
+    expressive,
+    isViewingPlayingTrack,
+    playBlockAt,
+    playbackRate,
+    playingStory,
+    togglePlayingStoryPlayPause,
+    trackIndex,
+  ]);
+
+  const focusPlayingStory = useCallback(() => {
+    if (!playingStory) return;
+    setStoryId(playingStory.id);
+    setTrackIndex(playingTrackIndex);
+    setActiveBlockIndex(playingBlockIndex);
+  }, [playingBlockIndex, playingStory, playingTrackIndex]);
+
+  const stopAllPlayback = useCallback(() => {
+    sessionTokenRef.current++;
+    stopAudioElement();
+    setIsPlaying(false);
+    setIsLoading(false);
+    setPlaybackState('idle');
+    setCurrentTime(0);
+    setDuration(0);
+    setPlayingStoryId('');
+    setPlayingTrackIndex(0);
+    setPlayingBlockIndex(0);
+    setActivePlaybackEngine(null);
+    setActiveProviderUsed(null);
+    ambienceEngine.setPlaybackActive(false);
+    void clearLockScreenNotification();
+  }, [stopAudioElement]);
 
   const playActiveBlockWithDeviceTts = useCallback(() => {
     if (!activeStory) return;
@@ -2187,14 +2285,18 @@ export function useAudioDramaPlayer(
     return ambienceEngine.subscribe(setAtmosphereSnapshot);
   }, []);
 
-  // Dynamically sync background music mood & SFX to the active scene cue as audio progresses
+  // Dynamically sync SFX mood to the PLAYING story (so browsing another story never alters ambience)
   useEffect(() => {
-    if (!activeTrack) return;
-    const block = trackBlocks[activeBlockIndex];
+    const targetStory = playingStory ?? activeStory;
+    const targetTrack = playingTrack ?? activeTrack;
+    const targetBlocks = playingStory ? playingTrackBlocks : trackBlocks;
+    const targetBlockIdx = playingStory ? playingBlockIndex : activeBlockIndex;
+    if (!targetTrack) return;
+    const block = targetBlocks[targetBlockIdx];
     if (!block || block.cues.length === 0) {
-      ambienceEngine.setScene(activeTrack.ambience, {
-        storyId: activeStory?.id,
-        storyTitle: activeStory?.title,
+      ambienceEngine.setScene(targetTrack.ambience, {
+        storyId: targetStory?.id,
+        storyTitle: targetStory?.title,
       });
       return;
     }
@@ -2214,22 +2316,25 @@ export function useAudioDramaPlayer(
     }
 
     ambienceEngine.updateCueContext({
-      fallbackAmbience: activeTrack.ambience,
-      storyId: activeStory?.id,
-      storyTitle: activeStory?.title,
+      fallbackAmbience: targetTrack.ambience,
+      storyId: targetStory?.id,
+      storyTitle: targetStory?.title,
       cue: estimatedCue,
       isPlaying: isPlaying && !isLoading && ambienceEnabled,
     });
   }, [
     activeBlockIndex,
-    activeStory?.id,
-    activeStory?.title,
+    activeStory,
     activeTrack,
     ambienceEnabled,
     currentTime,
     duration,
     isLoading,
     isPlaying,
+    playingBlockIndex,
+    playingStory,
+    playingTrack,
+    playingTrackBlocks,
     trackBlocks,
   ]);
 
@@ -2237,23 +2342,63 @@ export function useAudioDramaPlayer(
     let cleanup: (() => void) | null = null;
     void bindMediaSessionHandlers({
       onPlay: () => {
-        if (!isPlaying) togglePlayPause();
+        if (!isPlaying) togglePlayingStoryPlayPause();
       },
       onPause: () => {
-        if (isPlaying) togglePlayPause();
+        if (isPlaying) togglePlayingStoryPlayPause();
+      },
+      onStop: () => {
+        stopAllPlayback();
       },
       onNext: () => {
-        if (activeBlockIndex + 1 < trackBlocks.length) {
-          stepBlock(1);
-        } else {
-          stepTrack(1);
+        const targetStory = playingStory ?? activeStory;
+        const targetTrackIdx = playingStory ? playingTrackIndex : trackIndex;
+        const targetBlockIdx = playingStory ? playingBlockIndex : activeBlockIndex;
+        const targetBlocks = playingStory ? playingTrackBlocks : trackBlocks;
+        if (!targetStory) return;
+        if (targetBlockIdx + 1 < targetBlocks.length) {
+          void playBlockAt(
+            targetStory,
+            targetTrackIdx,
+            targetBlockIdx + 1,
+            expressive,
+            playbackRate,
+            autoAdvance
+          );
+        } else if (targetTrackIdx + 1 < targetStory.tracks.length) {
+          void playBlockAt(
+            targetStory,
+            targetTrackIdx + 1,
+            0,
+            expressive,
+            playbackRate,
+            autoAdvance
+          );
         }
       },
       onPrevious: () => {
-        if (activeBlockIndex > 0) {
-          stepBlock(-1);
-        } else {
-          stepTrack(-1);
+        const targetStory = playingStory ?? activeStory;
+        const targetTrackIdx = playingStory ? playingTrackIndex : trackIndex;
+        const targetBlockIdx = playingStory ? playingBlockIndex : activeBlockIndex;
+        if (!targetStory) return;
+        if (targetBlockIdx > 0) {
+          void playBlockAt(
+            targetStory,
+            targetTrackIdx,
+            targetBlockIdx - 1,
+            expressive,
+            playbackRate,
+            autoAdvance
+          );
+        } else if (targetTrackIdx > 0) {
+          void playBlockAt(
+            targetStory,
+            targetTrackIdx - 1,
+            0,
+            expressive,
+            playbackRate,
+            autoAdvance
+          );
         }
       },
       onSeekBackward: () => skipSeconds(-15),
@@ -2267,12 +2412,21 @@ export function useAudioDramaPlayer(
     };
   }, [
     activeBlockIndex,
+    activeStory,
+    autoAdvance,
+    expressive,
     isPlaying,
+    playBlockAt,
+    playbackRate,
+    playingBlockIndex,
+    playingStory,
+    playingTrackBlocks,
+    playingTrackIndex,
     skipSeconds,
-    stepBlock,
-    stepTrack,
-    togglePlayPause,
-    trackBlocks.length,
+    stopAllPlayback,
+    togglePlayingStoryPlayPause,
+    trackBlocks,
+    trackIndex,
   ]);
 
   const clearAutoBuildResumeTimer = useCallback(() => {
@@ -2413,12 +2567,13 @@ export function useAudioDramaPlayer(
             const status = await fetchServerFreeApiStatus();
             setFreeApisStatus(status);
             setServerGeminiAvailable(status.serverGeminiAvailable);
+            setServerEdgeAvailable(status.serverEdgeAvailable !== false);
             setServerCartesiaAvailable(status.serverCartesiaAvailable);
             serverReachable = await checkAutoEnginesAvailable();
             if (!serverReachable) {
               abortedForConnectivity = true;
               const errMsg =
-                'Cartesia বা Gemini কোনো ইঞ্জিন পাওয়া যায়নি—আবার চেষ্টা করুন।';
+                'Gemini বা Cartesia কোনো ইঞ্জিন পাওয়া যায়নি—আবার চেষ্টা করুন।';
               failedSegments.push({
                 blockId: job.block.id,
                 trackId: job.track.id,
@@ -2680,24 +2835,21 @@ export function useAudioDramaPlayer(
 
   const resetActiveAudioIfMatching = useCallback(
     (targetStoryId?: string, targetTrackIds?: string[]) => {
-      const storyMatch = !targetStoryId || activeStory?.id === targetStoryId;
+      const currentPlayId = playingStory?.id ?? '';
+      const currentPlayTrackId = playingTrack?.id ?? '';
+      const storyMatch =
+        !targetStoryId ||
+        (currentPlayId !== '' && currentPlayId === targetStoryId);
       const trackMatch =
         !targetTrackIds ||
         targetTrackIds.length === 0 ||
-        (activeTrack && targetTrackIds.includes(activeTrack.id));
+        (currentPlayTrackId !== '' &&
+          targetTrackIds.includes(currentPlayTrackId));
       if (storyMatch && trackMatch) {
-        sessionTokenRef.current++;
-        stopAudioElement();
-        setIsPlaying(false);
-        setIsLoading(false);
-        setCurrentTime(0);
-        setDuration(0);
-        setActivePlaybackEngine(null);
-        setActiveProviderUsed(null);
-        void clearLockScreenNotification();
+        stopAllPlayback();
       }
     },
-    [activeStory?.id, activeTrack, stopAudioElement]
+    [playingStory?.id, playingTrack?.id, stopAllPlayback]
   );
 
   const regenerateStoryAudio = useCallback(
@@ -2837,6 +2989,11 @@ export function useAudioDramaPlayer(
     trackBlocks,
     activeBlock,
     activeBlockIndex,
+    playingStory,
+    playingTrack,
+    playingTrackIndex,
+    playingBlockIndex,
+    isViewingPlayingTrack,
     isPlaying,
     isLoading,
     playbackState,
@@ -2855,6 +3012,7 @@ export function useAudioDramaPlayer(
     voiceSourcePreference,
     audioLanguage,
     serverGeminiAvailable,
+    serverEdgeAvailable,
     serverCartesiaAvailable,
     freeApisStatus,
     playbackRate,
@@ -2879,6 +3037,9 @@ export function useAudioDramaPlayer(
     forgetStoryHistory,
     selectTrack,
     togglePlayPause,
+    togglePlayingStoryPlayPause,
+    focusPlayingStory,
+    stopAllPlayback,
     playActiveBlockWithDeviceTts,
     retryActiveBlock,
     stepTrack,

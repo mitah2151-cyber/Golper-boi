@@ -21,7 +21,6 @@ import {
   Trash2,
   Volume2,
   VolumeX,
-  Wifi,
 } from 'lucide-react';
 import { useMemo } from 'react';
 import type { AppStrings } from '../data/i18n';
@@ -63,6 +62,7 @@ interface AudioPlayerShellProps {
   activeProviderUsed: string | null;
   audioLanguage: AudioLanguageCode;
   serverGeminiAvailable: boolean;
+  serverEdgeAvailable?: boolean;
   serverCartesiaAvailable?: boolean;
   strings: AppStrings;
   playbackRate: number;
@@ -171,6 +171,7 @@ export function AudioPlayerShell({
   activeProviderUsed,
   audioLanguage,
   serverGeminiAvailable,
+  serverEdgeAvailable = true,
   serverCartesiaAvailable = false,
   strings,
   playbackRate,
@@ -225,74 +226,7 @@ export function AudioPlayerShell({
     return activeBlock.speakers.join(', ');
   }, [activeBlock]);
 
-  // Strict provider-based storage label
-  const providerInfo = useMemo(() => {
-    if (activePlaybackEngine === 'google_free') {
-      return {
-        label: 'Google Free — শুধু অনলাইন',
-        detail: 'অস্থায়ী স্ট্রিম · ফোনে সেভ হয়নি',
-        offlineCapable: false,
-        tone: 'neutral' as const,
-      };
-    }
-    if (activePlaybackEngine === 'device') {
-      return {
-        label: 'ডিভাইস TTS — ম্যানুয়াল',
-        detail: 'অডিও ফাইল তৈরি বা সেভ হয় না',
-        offlineCapable: false,
-        tone: 'neutral' as const,
-      };
-    }
-    if (activePlaybackEngine === 'inworld') {
-      return {
-        label: 'Inworld AI — অফলাইন সাপোর্টেড',
-        detail: activeProviderUsed || 'inworld-tts-2 · স্থায়ীভাবে সংরক্ষণযোগ্য',
-        offlineCapable: true,
-        tone: 'success' as const,
-      };
-    }
-    if (activePlaybackEngine === 'gemini_25_flash') {
-      return {
-        label: 'Gemini 2.5 Flash (Experimental) — অফলাইন',
-        detail: activeProviderUsed || 'gemini-2.5-flash-preview-tts',
-        offlineCapable: true,
-        tone: 'success' as const,
-      };
-    }
-    if (activePlaybackEngine === 'gemini_25_pro') {
-      return {
-        label: 'Gemini 2.5 Pro (Experimental) — অফলাইন',
-        detail: activeProviderUsed || 'gemini-2.5-pro-preview-tts',
-        offlineCapable: true,
-        tone: 'success' as const,
-      };
-    }
-    if (activePlaybackEngine === 'cartesia') {
-      return {
-        label: 'Cartesia — অফলাইন সাপোর্টেড',
-        detail: activeProviderUsed || 'স্থায়ীভাবে সংরক্ষণযোগ্য',
-        offlineCapable: true,
-        tone: 'success' as const,
-      };
-    }
-    if (activePlaybackEngine === 'gemini') {
-      return {
-        label: 'Gemini — অফলাইন সাপোর্টেড',
-        detail: activeProviderUsed || 'স্থায়ীভাবে সংরক্ষণযোগ্য',
-        offlineCapable: true,
-        tone: 'success' as const,
-      };
-    }
-    if (activePlaybackEngine === 'cache') {
-      return {
-        label: 'অফলাইন ক্যাশ প্রস্তুত',
-        detail: activeProviderUsed || 'Gemini/Cartesia সংরক্ষিত অডিও',
-        offlineCapable: true,
-        tone: 'success' as const,
-      };
-    }
-    return null;
-  }, [activePlaybackEngine, activeProviderUsed]);
+  // Keep engine/model/API details out of main player screen (shown in Settings -> "বিস্তারিত তথ্য").
 
   const isOnlineOnlyEngine =
     activePlaybackEngine === 'google_free' ||
@@ -475,35 +409,7 @@ export function AudioPlayerShell({
                       <span>ইন্টারনেট নেই</span>
                     </span>
                   )}
-
-                  {providerInfo && (
-                    <span
-                      className={`inline-flex items-center gap-1 font-semibold ${
-                        providerInfo.offlineCapable
-                          ? 'text-[var(--gb-success)]'
-                          : 'text-[var(--gb-text-muted)]'
-                      }`}
-                    >
-                      {providerInfo.offlineCapable ? (
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                      ) : (
-                        <Wifi className="h-3.5 w-3.5" />
-                      )}
-                      <span>{providerInfo.label}</span>
-                    </span>
-                  )}
                 </div>
-
-                {/* Offline cache status (ONLY shown for real Gemini/Cartesia saved clips, never online-only) */}
-                {!isOnlineOnlyEngine && activeTrackCachedCount > 0 && (
-                  <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--gb-success)]">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>
-                      অফলাইনে সংরক্ষিত: {activeTrackCachedCount}{' '}
-                      {strings.partWord} (Gemini/Cartesia)
-                    </span>
-                  </p>
-                )}
               </div>
 
               {/* Quick Studio + Offline Action Buttons */}
@@ -539,7 +445,7 @@ export function AudioPlayerShell({
                     className="gb-btn-press inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-1.5 text-xs font-bold text-[var(--gb-text)] hover:border-[var(--gb-accent)]"
                   >
                     <Sliders className="h-3.5 w-3.5 text-[var(--gb-accent)]" />
-                    <span>ভয়েস স্টুডিও</span>
+                    <span>স্ক্রিপ্ট ও ভয়েস</span>
                   </button>
                 )}
               </div>
@@ -1011,9 +917,6 @@ export function AudioPlayerShell({
               <h2 className="font-serif text-lg font-bold text-[var(--gb-text)]">
                 {strings.playlistTitle}
               </h2>
-              <p className="text-[11px] text-[var(--gb-text-muted)]">
-                শুধু Gemini/Cartesia অডিও অফলাইনে সেভ থাকে
-              </p>
             </div>
             <span className="text-xs font-semibold text-[var(--gb-text-muted)] tabular-nums">
               {activeStory?.tracks.length ?? 0} {strings.episodesUnit}

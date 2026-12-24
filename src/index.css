@@ -179,13 +179,113 @@ input[type="range"].gb-slider::-moz-range-thumb {
   cursor: pointer;
 }
 
+@keyframes gbBookClose {
+  0%, 16% {
+    transform: rotateY(-165deg);
+  }
+  44%, 100% {
+    transform: rotateY(0deg);
+  }
+}
+
+@keyframes gbBookShift {
+  0%, 16% {
+    transform: translateX(0px);
+  }
+  44%, 100% {
+    transform: translateX(-50px);
+  }
+}
+
+@keyframes gbHeadphonesDrop {
+  0%, 40% {
+    opacity: 0;
+    transform: translateY(-96px) scale(0.92);
+  }
+  62% {
+    opacity: 1;
+    transform: translateY(6px) scale(1.03);
+  }
+  72% {
+    opacity: 1;
+    transform: translateY(-3px) scale(0.99);
+  }
+  80%, 100% {
+    opacity: 1;
+    transform: translateY(0px) scale(1);
+  }
+}
+
+@keyframes gbSplashCaption {
+  0%, 58% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  82%, 100% {
+    opacity: 1;
+    transform: translateY(0px);
+  }
+}
+
+@keyframes gbShadowGrow {
+  0%, 16% {
+    transform: translateX(-50%) scaleX(1.2);
+    opacity: 0.45;
+  }
+  44%, 100% {
+    transform: translateX(-50%) scaleX(0.76);
+    opacity: 0.78;
+  }
+}
+
+.gb-splash-book {
+  perspective: 900px;
+  animation: gbBookShift 2.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gb-splash-book-flap {
+  transform-style: preserve-3d;
+  animation: gbBookClose 2.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gb-splash-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.gb-splash-face-inner {
+  transform: rotateY(180deg);
+}
+
+.gb-splash-face-cover {
+  transform: rotateY(0deg);
+}
+
+.gb-splash-headphones {
+  animation: gbHeadphonesDrop 2.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gb-splash-caption {
+  animation: gbSplashCaption 2.4s ease-out both;
+}
+
+.gb-splash-shadow {
+  animation: gbShadowGrow 2.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gb-tab-enter,
   .eq-bar,
-  .gb-progress-shimmer::after {
+  .gb-progress-shimmer::after,
+  .gb-splash-book,
+  .gb-splash-book-flap,
+  .gb-splash-headphones,
+  .gb-splash-caption,
+  .gb-splash-shadow {
     animation: none;
   }
   .gb-btn-press {
     transition: none;
   }
 }
+

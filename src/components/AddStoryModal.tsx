@@ -5,6 +5,7 @@ import {
   Loader2,
   Play,
   RefreshCw,
+  RotateCcw,
   Square,
   Trash2,
   Upload,
@@ -22,6 +23,7 @@ import type {
   StoryTrack,
 } from '../data/madamTypes';
 import {
+  BUILTIN_STORIES,
   extractScriptMetadataAndBody,
   inferStoryDefaultVoice,
   isFemaleVoiceName,
@@ -269,7 +271,7 @@ export function AddStoryModal({
       setAmbience(editingStory.tracks[0]?.ambience ?? 'hotel_night');
       setEditableTracks(editingStory.tracks);
       setSelectedTrackIdx(0);
-      setStudioTab(editingStory.isBuiltIn ? 'characters' : 'script');
+      setStudioTab('script');
 
       const textMap = new Map<string, string>();
       for (const tr of editingStory.tracks) {
@@ -335,7 +337,7 @@ export function AddStoryModal({
     stopPreviewAudio();
     setPreviewError(null);
     const previewHint =
-      preferredTtsProvider === 'inworld' ? ' (Inworld AI)' : '';
+      preferredTtsProvider === 'edge' ? ' (Edge TTS)' : '';
     setPreviewStatus(`${profile.speaker} এর কণ্ঠ প্রিভিউ তৈরি হচ্ছে${previewHint}...`);
     setPreviewingSpeaker(profile.speaker);
 
@@ -454,37 +456,31 @@ export function AddStoryModal({
       setSaving(true);
       try {
         const changedTrackIds: string[] = [];
-        const finalTracks: StoryTrack[] = isBuiltInEdit
-          ? editingStory.tracks
-          : editableTracks.map((tr, idx) => {
-              const draft = (trackDraftTexts.get(tr.id) ?? '').trim();
-              const orig = (trackOriginalTexts.get(tr.id) ?? '').trim();
-              const baseTrack = { ...tr, number: idx + 1 };
-              if (!draft) return baseTrack;
-              if (draft !== orig) {
-                changedTrackIds.push(tr.id);
-                return rebuildTrackCues(
-                  editingStory.id,
-                  baseTrack,
-                  draft,
-                  voice,
-                  tr.ambience
-                );
-              }
-              return baseTrack;
-            });
+        const finalTracks: StoryTrack[] = editableTracks.map((tr, idx) => {
+          const draft = (trackDraftTexts.get(tr.id) ?? '').trim();
+          const orig = (trackOriginalTexts.get(tr.id) ?? '').trim();
+          const baseTrack = { ...tr, number: idx + 1 };
+          if (!draft) return baseTrack;
+          if (draft !== orig) {
+            changedTrackIds.push(tr.id);
+            return rebuildTrackCues(
+              editingStory.id,
+              baseTrack,
+              draft,
+              voice,
+              tr.ambience
+            );
+          }
+          return baseTrack;
+        });
 
         const updated: AudioStory = {
           ...editingStory,
-          title: isBuiltInEdit ? editingStory.title : title.trim(),
-          author: isBuiltInEdit
-            ? editingStory.author
-            : author.trim() || 'অজানা লেখক',
+          title: title.trim(),
+          author: author.trim() || 'অজানা লেখক',
           description: description.trim() || editingStory.description,
           category,
-          subtitle: isBuiltInEdit
-            ? editingStory.subtitle
-            : `${finalTracks.length} পর্বের অডিওবুক`,
+          subtitle: `${finalTracks.length} পর্বের অডিওবুক`,
           defaultVoice: voice,
           characterDirections:
             characterDrafts.length > 0
@@ -634,7 +630,7 @@ export function AddStoryModal({
                 { id: 'episodes', label: 'পর্ব ও জেনারেট' },
                 {
                   id: 'script',
-                  label: isBuiltInEdit ? 'তথ্য ও বিভাগ' : 'স্ক্রিপ্ট সম্পাদনা',
+                  label: 'স্ক্রিপ্ট পরিবর্তন',
                 },
               ] as Array<{ id: StudioTab; label: string }>
             ).map((tab) => {
@@ -997,11 +993,10 @@ export function AddStoryModal({
                     <input
                       type="text"
                       required
-                      disabled={isBuiltInEdit}
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
                       placeholder="যেমন: শেষের কবিতা"
-                      className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] disabled:opacity-60"
+                      className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)]"
                     />
                   </div>
 
@@ -1011,11 +1006,10 @@ export function AddStoryModal({
                     </label>
                     <input
                       type="text"
-                      disabled={isBuiltInEdit}
                       value={author}
                       onChange={(e) => setAuthor(e.target.value)}
                       placeholder="লেখকের নাম"
-                      className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] disabled:opacity-60"
+                      className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)]"
                     />
                   </div>
                 </div>
@@ -1096,7 +1090,7 @@ export function AddStoryModal({
                   </div>
                 )}
 
-                {isEditMode && !isBuiltInEdit && selectedTrack && (
+                {isEditMode && selectedTrack && (
                   <div className="space-y-4 border-t border-[var(--gb-border)] pt-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-[var(--gb-text-secondary)]">
@@ -1180,23 +1174,50 @@ export function AddStoryModal({
                     </div>
 
                     <div>
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
                           পর্বের স্ক্রিপ্ট (পরিবর্তন করলে নতুন অডিও তৈরি হবে)
                         </label>
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-bold text-[var(--gb-accent)] hover:underline">
-                          <Upload className="h-3.5 w-3.5" />
-                          <span>.txt নিন</span>
-                          <input
-                            type="file"
-                            accept=".txt,text/plain"
-                            onChange={handleFileUpload}
-                            className="hidden"
-                          />
-                        </label>
+                        <div className="flex items-center gap-3">
+                          {isBuiltInEdit && editingStory && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const origStory = BUILTIN_STORIES.find(
+                                  (s) => s.id === editingStory.id
+                                );
+                                const origTrack = origStory?.tracks.find(
+                                  (t) => t.id === selectedTrack.id
+                                );
+                                if (!origTrack) return;
+                                const restored =
+                                  serializeTrackCuesToText(origTrack);
+                                setTrackDraftTexts((prev) => {
+                                  const next = new Map(prev);
+                                  next.set(selectedTrack.id, restored);
+                                  return next;
+                                });
+                              }}
+                              className="inline-flex cursor-pointer items-center gap-1 text-xs font-bold text-[var(--gb-text-secondary)] hover:text-[var(--gb-accent)]"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>মূল স্ক্রিপ্টে ফিরুন</span>
+                            </button>
+                          )}
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-bold text-[var(--gb-accent)] hover:underline">
+                            <Upload className="h-3.5 w-3.5" />
+                            <span>.txt নিন</span>
+                            <input
+                              type="file"
+                              accept=".txt,text/plain"
+                              onChange={handleFileUpload}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
                       </div>
                       <textarea
-                        rows={6}
+                        rows={8}
                         value={trackDraftTexts.get(selectedTrack.id) ?? ''}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -1206,16 +1227,10 @@ export function AddStoryModal({
                             return next;
                           });
                         }}
-                        className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] p-3 text-sm text-[var(--gb-text)]"
+                        className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] p-3 text-sm leading-relaxed text-[var(--gb-text)]"
                       />
                     </div>
                   </div>
-                )}
-
-                {isBuiltInEdit && (
-                  <p className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3.5 py-2.5 text-xs text-[var(--gb-text-muted)]">
-                    মূল বিল্ট-ইন গল্পের স্ক্রিপ্ট সুরক্ষিত রাখা হয়েছে। আপনি “চরিত্র ও ভয়েস” ট্যাব থেকে প্রতিটি চরিত্রের কণ্ঠ বদলাতে ও প্রিভিউ শুনতে পারবেন।
-                  </p>
                 )}
               </>
             )}

@@ -37,8 +37,8 @@ export interface ProviderCatalogItem {
 
 export interface ServerFreeApiStatus {
   serverGeminiAvailable: boolean;
+  serverEdgeAvailable?: boolean;
   serverCartesiaAvailable: boolean;
-  serverInworldConfigured?: boolean;
   multiLanguageSupported: boolean;
   providers?: ProviderCatalogItem[];
   freeApis: {
@@ -47,43 +47,13 @@ export interface ServerFreeApiStatus {
   };
 }
 
-export interface InworldVoiceOption {
-  voiceId: string;
-  displayName: string;
-  gender: 'male' | 'female' | 'neutral';
-  languages: string[];
-  description?: string;
-}
-
-export interface InworldModelOption {
-  id: string;
-  label: string;
-}
-
-export interface InworldTtsStatus {
-  provider: string;
-  endpoint: string;
-  offlineStorageAllowed: boolean;
-  inworldApiKeyConfigured: boolean;
-  defaultModel: string;
-  models: InworldModelOption[];
-  defaultVoices: InworldVoiceOption[];
-  message: string;
-}
-
-export interface InworldVoicesResponse {
-  voices: InworldVoiceOption[];
-  source: 'live' | 'catalog';
-  error?: string;
-}
-
 export type ServerTtsProviderMode =
   | 'auto'
   | 'gemini'
   | 'gemini_25_flash'
   | 'gemini_25_pro'
+  | 'edge'
   | 'cartesia'
-  | 'inworld'
   | 'google_free';
 
 export class OfflineError extends Error {
@@ -162,12 +132,17 @@ const translationCache = new Map<string, string[]>();
 let cachedStatusResult: { status: ServerFreeApiStatus; checkedAt: number } | null =
   null;
 
+const DEFAULT_NATIVE_API_BASE_URL = 'https://golper-boi.onrender.com';
+
 function getApiBaseUrl(): string {
   try {
     const raw = (import.meta.env?.VITE_API_BASE_URL as string | undefined)?.trim();
     if (raw) return raw.replace(/\/+$/, '');
   } catch {
-    // Default to same-origin relative /api routes
+    // Default to same-origin relative /api routes on web
+  }
+  if (Capacitor.isNativePlatform()) {
+    return DEFAULT_NATIVE_API_BASE_URL;
   }
   return '';
 }
@@ -205,6 +180,10 @@ const OFFLINE_STATUS: ServerFreeApiStatus = {
   },
 };
 
+export function isNativeMissingBackendUrl(): boolean {
+  return Capacitor.isNativePlatform() && !getApiBaseUrl();
+}
+
 export async function fetchServerFreeApiStatus(
   forceRefresh = false
 ): Promise<ServerFreeApiStatus> {
@@ -223,20 +202,20 @@ export async function fetchServerFreeApiStatus(
 
   try {
     const controller = new AbortController();
-    const tid = window.setTimeout(() => controller.abort(), 3500);
+    const tid = window.setTimeout(() => controller.abort(), 8000);
     const res = await fetch(`${apiBase}/api/tts-status`, {
       signal: controller.signal,
     });
     window.clearTimeout(tid);
     if (!res.ok) {
-      cachedStatusResult = { status: OFFLINE_STATUS, checkedAt: now };
+      cachedStatusResult = null;
       return OFFLINE_STATUS;
     }
     const json = (await res.json()) as Partial<ServerFreeApiStatus>;
     const normalized: ServerFreeApiStatus = {
       serverGeminiAvailable: Boolean(json.serverGeminiAvailable),
+      serverEdgeAvailable: json.serverEdgeAvailable !== false,
       serverCartesiaAvailable: Boolean(json.serverCartesiaAvailable),
-      serverInworldConfigured: Boolean(json.serverInworldConfigured),
       multiLanguageSupported: Boolean(json.multiLanguageSupported ?? true),
       providers: Array.isArray(json.providers) ? json.providers : undefined,
       freeApis: json.freeApis ?? OFFLINE_STATUS.freeApis,
@@ -244,7 +223,8 @@ export async function fetchServerFreeApiStatus(
     cachedStatusResult = { status: normalized, checkedAt: now };
     return normalized;
   } catch {
-    cachedStatusResult = { status: OFFLINE_STATUS, checkedAt: now };
+    // Do NOT cache OFFLINE_STATUS so Retry immediately re-checks the live server
+    cachedStatusResult = null;
     return OFFLINE_STATUS;
   }
 }
@@ -278,8 +258,8 @@ export async function checkServerReachable(
   const status = await fetchServerFreeApiStatus(forceRefresh);
   return (
     status.serverGeminiAvailable ||
+    Boolean(status.serverEdgeAvailable) ||
     status.serverCartesiaAvailable ||
-    Boolean(status.serverInworldConfigured) ||
     status.freeApis.tts.some((t) => t.id === 'google-free-tts')
   );
 }
@@ -291,9 +271,7 @@ export async function checkAutoEnginesAvailable(
   if (Capacitor.isNativePlatform() && !apiBase) return false;
   const status = await fetchServerFreeApiStatus(forceRefresh);
   return Boolean(
-    status.serverCartesiaAvailable ||
-      status.serverInworldConfigured ||
-      status.serverGeminiAvailable
+    status.serverGeminiAvailable || status.serverCartesiaAvailable
   );
 }
 
@@ -693,7 +671,7 @@ export async function synthesizeSceneViaGeminiDirect(params: {
             forceRegenerate: Boolean(params.forceRegenerate),
           }),
         },
-        45_000
+        90_000
       );
     } catch (err) {
       const isAbort =
@@ -874,26 +852,3 @@ export async function previewVoiceSample(params: {
     ...(data.wordTimestamps ? { wordTimestamps: data.wordTimestamps } : {}),
   };
 }
-
-export async function fetchInworldStatus(): Promise<InworldTtsStatus | null> {
-  try {
-    const apiBase = getApiBaseUrl();
-    const res = await fetch(`${apiBase}/api/inworld/status`);
-    if (!res.ok) return null;
-    return (await res.json()) as InworldTtsStatus;
-  } catch {
-    return null;
-  }
-}
-
-export async function fetchInworldVoices(): Promise<InworldVoicesResponse | null> {
-  try {
-    const apiBase = getApiBaseUrl();
-    const res = await fetch(`${apiBase}/api/inworld/voices`);
-    if (!res.ok) return null;
-    return (await res.json()) as InworldVoicesResponse;
-  } catch {
-    return null;
-  }
-}
-

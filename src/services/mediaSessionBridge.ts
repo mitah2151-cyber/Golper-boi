@@ -9,7 +9,7 @@ interface MediaControlPlugin {
   stopNotification(): Promise<void>;
   addListener(
     eventName: 'mediaAction',
-    listenerFunc: (data: { action: 'play' | 'pause' | 'next' | 'previous' }) => void
+    listenerFunc: (data: { action: 'play' | 'pause' | 'next' | 'previous' | 'stop' }) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -18,6 +18,7 @@ const MediaControl = registerPlugin<MediaControlPlugin>('MediaControl');
 export interface MediaControlHandlers {
   onPlay: () => void;
   onPause: () => void;
+  onStop?: () => void;
   onNext: () => void;
   onPrevious: () => void;
   onSeekBackward: () => void;
@@ -32,6 +33,10 @@ export async function bindMediaSessionHandlers(
     try {
       ms.setActionHandler('play', handlers.onPlay);
       ms.setActionHandler('pause', handlers.onPause);
+      ms.setActionHandler('stop', () => {
+        if (handlers.onStop) handlers.onStop();
+        else handlers.onPause();
+      });
       ms.setActionHandler('nexttrack', handlers.onNext);
       ms.setActionHandler('previoustrack', handlers.onPrevious);
       ms.setActionHandler('seekbackward', handlers.onSeekBackward);
@@ -49,7 +54,10 @@ export async function bindMediaSessionHandlers(
         ({ action }) => {
           if (action === 'play') handlers.onPlay();
           else if (action === 'pause') handlers.onPause();
-          else if (action === 'next') handlers.onNext();
+          else if (action === 'stop') {
+            if (handlers.onStop) handlers.onStop();
+            else handlers.onPause();
+          } else if (action === 'next') handlers.onNext();
           else if (action === 'previous') handlers.onPrevious();
         }
       );

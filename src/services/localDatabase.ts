@@ -28,8 +28,32 @@ const DB_NAME = 'madam_audiobook_db';
 const WEB_IDB_NAME = 'madam_audiobook_web_v1';
 const WEB_IDB_VERSION = 1;
 const DELETED_BUILTIN_KEY = 'golper_boi_deleted_builtin_ids_v1';
+const EDITED_BUILTIN_KEY = 'golper_boi_edited_builtin_ids_v1';
 
 const BUILTIN_ID_SET = new Set(BUILTIN_STORIES.map((s) => s.id));
+
+function getEditedBuiltinIds(): string[] {
+  try {
+    const raw = localStorage.getItem(EDITED_BUILTIN_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function markBuiltinEdited(storyId: string): void {
+  if (!BUILTIN_ID_SET.has(storyId)) return;
+  try {
+    const next = Array.from(new Set([...getEditedBuiltinIds(), storyId]));
+    localStorage.setItem(EDITED_BUILTIN_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage issues
+  }
+}
 
 export function getDeletedBuiltinIds(): string[] {
   try {
@@ -189,10 +213,11 @@ async function ensureNativeSqliteReady(): Promise<void> {
       `,
     });
 
-    // Sync built-in stories that the user has not deleted
+    // Sync built-in stories that the user has not deleted or manually edited
     const deletedSet = new Set(getDeletedBuiltinIds());
+    const editedSet = new Set(getEditedBuiltinIds());
     for (const story of BUILTIN_STORIES) {
-      if (!deletedSet.has(story.id)) {
+      if (!deletedSet.has(story.id) && !editedSet.has(story.id)) {
         await upsertNativeStory(story);
       }
     }
@@ -273,8 +298,9 @@ export async function initDatabaseAndLoadStories(): Promise<AudioStory[]> {
   } else {
     const db = await openWebIdb();
     const deletedSet = new Set(getDeletedBuiltinIds());
+    const editedSet = new Set(getEditedBuiltinIds());
     for (const story of BUILTIN_STORIES) {
-      if (!deletedSet.has(story.id)) {
+      if (!deletedSet.has(story.id) && !editedSet.has(story.id)) {
         await idbPut(db, 'stories', story);
       }
     }
@@ -398,6 +424,7 @@ export async function getAllStories(): Promise<AudioStory[]> {
 }
 
 export async function saveStoryToDb(story: AudioStory): Promise<void> {
+  markBuiltinEdited(story.id);
   if (Capacitor.isNativePlatform()) {
     await ensureNativeSqliteReady();
     await upsertNativeStory(story);

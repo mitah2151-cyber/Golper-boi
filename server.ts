@@ -6,6 +6,7 @@ import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 type GeminiTtsModelId =
   | 'gemini-3.8-flash-tts'
   | 'gemini-3.8-flash-lite-tts'
@@ -30,113 +31,21 @@ const GEMINI_25_VERIFIED_VOICES = [
   'Enceladus',
 ] as const;
 
-const INWORLD_TTS_ENDPOINT = 'https://api.inworld.ai/tts/v1/voice';
-const INWORLD_VOICES_ENDPOINTS = [
-  'https://api.inworld.ai/tts/v1/voices',
-  'https://api.inworld.ai/v1/voices',
-] as const;
-const INWORLD_DEFAULT_MODEL = 'inworld-tts-2';
-const INWORLD_SUPPORTED_MODELS = [
-  {
-    id: 'inworld-tts-2',
-    label: 'Inworld TTS-2 (মানসম্মত · বাংলা সমর্থিত)',
-  },
-  {
-    id: 'inworld-tts-2-flash',
-    label: 'Inworld TTS-2 Flash (দ্রুত লো-লেটেন্সি)',
-  },
-] as const;
-
-interface InworldVoiceOption {
-  voiceId: string;
-  displayName: string;
-  gender: 'male' | 'female' | 'neutral';
-  languages: string[];
-  description?: string;
-}
-
-const INWORLD_DEFAULT_VOICES: InworldVoiceOption[] = [
-  {
-    voiceId: 'Salma',
-    displayName: 'Salma (বাংলা bn-IN)',
-    gender: 'female',
-    languages: ['bn-IN', 'bn'],
-    description: 'Clean and bright young Bengali voice',
-  },
-  {
-    voiceId: 'Sarah',
-    displayName: 'Sarah (Multilingual)',
-    gender: 'female',
-    languages: ['en-US', 'multilingual'],
-    description: 'Warm expressive narrator voice',
-  },
-  {
-    voiceId: 'Ashley',
-    displayName: 'Ashley (Multilingual)',
-    gender: 'female',
-    languages: ['en-US', 'multilingual'],
-    description: 'Clear natural conversational voice',
-  },
-  {
-    voiceId: 'Alex',
-    displayName: 'Alex (Multilingual)',
-    gender: 'male',
-    languages: ['en-US', 'multilingual'],
-    description: 'Energetic expressive male narrator',
-  },
-  {
-    voiceId: 'Dennis',
-    displayName: 'Dennis (Multilingual)',
-    gender: 'male',
-    languages: ['en-US', 'multilingual'],
-    description: 'Calm, deep storytelling voice',
-  },
-  {
-    voiceId: 'Edward',
-    displayName: 'Edward (Multilingual)',
-    gender: 'male',
-    languages: ['en-US', 'multilingual'],
-    description: 'Composed narrative male voice',
-  },
-];
-
-let cachedInworldVoices: { fetchedAt: number; keyFingerprint: string; voices: InworldVoiceOption[] } | null = null;
+const EDGE_TTS_FEMALE_VOICE = 'bn-BD-NabanitaNeural';
+const EDGE_TTS_MALE_VOICE = 'bn-BD-PradeepNeural';
+const EDGE_TTS_MODEL_ID = 'edge-tts';
+const EDGE_TTS_OUTPUT_FORMAT = OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3;
+const EDGE_TTS_TIMEOUT_MS = 30_000;
 
 function isGemini25PreviewModel(model: GeminiTtsModelId): boolean {
   return model === GEMINI_25_FLASH_MODEL || model === GEMINI_25_PRO_MODEL;
 }
 
-function stripWrappingQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    trimmed.length >= 2 &&
-    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-      (trimmed.startsWith("'") && trimmed.endsWith("'")))
-  ) {
-    return trimmed.slice(1, -1).trim();
-  }
-  return trimmed;
-}
-
-function getServerInworldKey(): string {
-  const raw = stripWrappingQuotes(process.env.INWORLD_API_KEY || '');
-  return raw.replace(/^Basic\s+/i, '').trim();
-}
-
-function getServerInworldModel(override?: string): string {
-  const candidate = String(override || process.env.INWORLD_TTS_MODEL || INWORLD_DEFAULT_MODEL).trim();
-  if (INWORLD_SUPPORTED_MODELS.some((m) => m.id === candidate)) {
-    return candidate;
-  }
-  return INWORLD_DEFAULT_MODEL;
-}
-
-function getInworldEnvPresence() {
-  const key = getServerInworldKey();
-  return {
-    inworldApiKeyConfigured: Boolean(key),
-    defaultModel: getServerInworldModel(),
-  };
+function escapeXmlForSsml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -217,7 +126,7 @@ function buildSceneContentHash(
 }
 
 function readServerAudioCache(
-  namespace: 'gemini' | 'cartesia' | 'inworld' | 'free',
+  namespace: 'gemini' | 'cartesia' | 'edge' | 'free',
   hash: string
 ): CachedAudioDiskEntry | null {
   try {
@@ -253,11 +162,11 @@ function isValidAudioBuffer(buf: Buffer, mimeType = 'audio/wav'): boolean {
 }
 
 function writeServerAudioCache(
-  namespace: 'gemini' | 'cartesia' | 'inworld',
+  namespace: 'gemini' | 'cartesia' | 'edge',
   hash: string,
   entry: CachedAudioDiskEntry
 ): void {
-  // Strict provider isolation: only Gemini, Cartesia, and Inworld audio may be cached on disk
+  // Strict provider isolation: only Gemini, Edge TTS, and Cartesia audio may be cached on disk
   if (
     !isGeminiOrCartesiaId(entry.modelUsed) &&
     !isGeminiOrCartesiaId(entry.providerUsed)
@@ -283,9 +192,9 @@ function deleteServerAudioCache(hash: string): {
 } {
   let deletedCount = 0;
   let freedBytes = 0;
-  const namespaces: Array<'cartesia' | 'inworld' | 'gemini' | 'free'> = [
+  const namespaces: Array<'cartesia' | 'edge' | 'gemini' | 'free'> = [
     'cartesia',
-    'inworld',
+    'edge',
     'gemini',
     'free',
   ];
@@ -356,7 +265,8 @@ function isGeminiOrCartesiaId(value?: string): boolean {
     normalized.startsWith('gemini') ||
     normalized.includes('cartesia') ||
     normalized.startsWith('sonic') ||
-    normalized.includes('inworld')
+    normalized.includes('edge') ||
+    normalized.startsWith('bn-bd-')
   );
 }
 
@@ -1795,31 +1705,55 @@ async function synthesizeWithGeminiModel(params: {
         ? 'bn-BD'
         : 'en-US';
 
+  const geminiCallTimeoutMs = model === 'gemini-3.8-flash-lite-tts' ? 10_000 : 8_000;
+  const runInteractionWithTimeout = async <T>(p: Promise<T>): Promise<T> => {
+    let tid: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        p,
+        new Promise<T>((_, reject) => {
+          tid = setTimeout(() => {
+            reject(
+              Object.assign(
+                new Error(`${model} timed out after ${geminiCallTimeoutMs}ms`),
+                { status: 504, errorCode: 'network_error' as TtsErrorCode }
+              )
+            );
+          }, geminiCallTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (tid) clearTimeout(tid);
+    }
+  };
+
   if (canMulti) {
-    const interaction = await ttsAi.interactions.create({
-      model,
-      input: sanitizedParts.map((p) => ({
-        type: 'text' as const,
-        text: `${p.speakerTag}: ${p.text}`,
-        annotations: [
-          {
-            type: 'speech_metadata' as const,
-            speaker: p.speakerTag,
-            style: formatStyle(p),
+    const interaction = await runInteractionWithTimeout(
+      ttsAi.interactions.create({
+        model,
+        input: sanitizedParts.map((p) => ({
+          type: 'text' as const,
+          text: `${p.speakerTag}: ${p.text}`,
+          annotations: [
+            {
+              type: 'speech_metadata' as const,
+              speaker: p.speakerTag,
+              style: formatStyle(p),
+            },
+          ],
+        })),
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: {
+            speakers: uniqueSpeakers.map((sp) => ({
+              speaker: sp.speakerTag,
+              voice: sp.voiceName,
+            })),
           },
-        ],
-      })),
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: {
-          speakers: uniqueSpeakers.map((sp) => ({
-            speaker: sp.speakerTag,
-            voice: sp.voiceName,
-          })),
         },
-      },
-      store: false,
-    });
+        store: false,
+      })
+    );
 
     const audioBase64 = interaction?.output_audio?.data;
     if (!audioBase64) {
@@ -1851,31 +1785,33 @@ async function synthesizeWithGeminiModel(params: {
 
   const wavChunks: string[] = [];
   for (const grp of groups) {
-    const interaction = await ttsAi.interactions.create({
-      model,
-      input: [
-        {
-          type: 'text' as const,
-          text: grp.text,
-          annotations: [
+    const interaction = await runInteractionWithTimeout(
+      ttsAi.interactions.create({
+        model,
+        input: [
+          {
+            type: 'text' as const,
+            text: grp.text,
+            annotations: [
+              {
+                type: 'speech_metadata' as const,
+                style: formatStyle(grp),
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
             {
-              type: 'speech_metadata' as const,
-              style: formatStyle(grp),
+              language: normalizedLang,
+              voice: grp.voiceName,
             },
           ],
         },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [
-          {
-            language: normalizedLang,
-            voice: grp.voiceName,
-          },
-        ],
-      },
-      store: false,
-    });
+        store: false,
+      })
+    );
     const chunkBase64 = interaction?.output_audio?.data;
     if (!chunkBase64) {
       throw Object.assign(new Error(`No audio data returned from ${model}`), {
@@ -1904,7 +1840,7 @@ type PreferredTtsProvider =
   | 'gemini_25_flash'
   | 'gemini_25_pro'
   | 'cartesia'
-  | 'inworld'
+  | 'edge'
   | 'google_free';
 
 interface SynthesizeCoreParams {
@@ -1927,359 +1863,213 @@ interface SynthesizeCoreResult {
   fromServerCache: boolean;
 }
 
-async function fetchInworldVoicesLive(): Promise<{
-  voices: InworldVoiceOption[];
-  source: 'live' | 'catalog';
-  error?: string;
-}> {
-  const apiKey = getServerInworldKey();
-  if (!apiKey) {
-    return { voices: INWORLD_DEFAULT_VOICES, source: 'catalog' };
-  }
-  const keyFingerprint = crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
-  if (
-    cachedInworldVoices &&
-    cachedInworldVoices.keyFingerprint === keyFingerprint &&
-    Date.now() - cachedInworldVoices.fetchedAt < 10 * 60 * 1000
-  ) {
-    return { voices: cachedInworldVoices.voices, source: 'live' };
-  }
+function resolveEdgeVoiceId(part: TtsPartInput): string {
+  const gender = resolvePartGender(part);
+  return gender === 'female' ? EDGE_TTS_FEMALE_VOICE : EDGE_TTS_MALE_VOICE;
+}
 
-  let lastErr = '';
-  for (const url of INWORLD_VOICES_ENDPOINTS) {
-    try {
-      const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 10_000);
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: {
-          Authorization: `Basic ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        signal: ctrl.signal,
-      });
-      clearTimeout(tid);
-      if (!res.ok) {
-        const body = await res.text();
-        lastErr = redactSecret(`HTTP ${res.status}: ${body.slice(0, 180)}`, apiKey);
-        continue;
-      }
-      const data = (await res.json()) as {
-        voices?: Array<{
-          voiceId?: string;
-          id?: string;
-          displayName?: string;
-          name?: string;
-          languages?: string[];
-          language?: string;
-          description?: string;
-          tags?: string[];
-        }>;
-      };
-      const rawList = Array.isArray(data?.voices) ? data.voices : [];
-      if (rawList.length > 0) {
-        const mapped: InworldVoiceOption[] = rawList
-          .map((v): InworldVoiceOption | null => {
-            const voiceId = String(v.voiceId || v.id || '').trim();
-            if (!voiceId) return null;
-            const displayName = String(v.displayName || v.name || voiceId).trim();
-            const desc = String(v.description || '').trim();
-            const langs = Array.isArray(v.languages)
-              ? v.languages.map(String)
-              : v.language
-                ? [String(v.language)]
-                : [];
-            const meta = `${displayName} ${desc} ${(v.tags || []).join(' ')}`.toLowerCase();
-            const gender: 'male' | 'female' | 'neutral' = meta.includes('female') || meta.includes('woman')
-              ? 'female'
-              : meta.includes('male') || meta.includes('man')
-                ? 'male'
-                : 'neutral';
-            return {
-              voiceId,
-              displayName,
-              gender,
-              languages: langs,
-              description: desc ? desc.slice(0, 100) : undefined,
-            };
-          })
-          .filter((item): item is InworldVoiceOption => item !== null)
-          .slice(0, 80);
+async function synthesizeEdgeChunkWithTimeout(
+  voiceName: string,
+  text: string
+): Promise<Buffer> {
+  const escaped = escapeXmlForSsml(text);
+  const tts = new MsEdgeTTS({
+    connectionTimeoutMs: 10_000,
+    synthesisTimeoutMs: EDGE_TTS_TIMEOUT_MS,
+  });
 
-        // Prioritize Bengali voices first
-        mapped.sort((a, b) => {
-          const aBn = a.languages.some((l) => l.toLowerCase().startsWith('bn')) || a.voiceId.toLowerCase() === 'salma' ? 0 : 1;
-          const bBn = b.languages.some((l) => l.toLowerCase().startsWith('bn')) || b.voiceId.toLowerCase() === 'salma' ? 0 : 1;
-          return aBn - bBn;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const streamRef: { current: NodeJS.ReadableStream | null } = { current: null };
+  try {
+    const synthesisPromise = (async () => {
+      await tts.setMetadata(voiceName, EDGE_TTS_OUTPUT_FORMAT);
+      const { audioStream } = tts.toStream(escaped);
+      streamRef.current = audioStream;
+      const chunks: Buffer[] = [];
+      return await new Promise<Buffer>((resolve, reject) => {
+        let settled = false;
+        const doneResolve = (val: Buffer) => {
+          if (settled) return;
+          settled = true;
+          resolve(val);
+        };
+        const doneReject = (err: unknown) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+        audioStream.on('data', (chunk: Buffer | Uint8Array) => {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         });
+        audioStream.once('end', () => {
+          doneResolve(Buffer.concat(chunks));
+        });
+        // Keep persistent error listener so closing the socket in finally never throws uncaughtException
+        audioStream.on('error', (err: unknown) => {
+          doneReject(err);
+        });
+      });
+    })();
 
-        cachedInworldVoices = { fetchedAt: Date.now(), keyFingerprint, voices: mapped };
-        return { voices: mapped, source: 'live' };
-      }
-    } catch (err) {
-      lastErr = redactSecret(err instanceof Error ? err.message : String(err), apiKey);
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => {
+        reject(
+          Object.assign(
+            new Error('Edge TTS অনুরোধ ৩০ সেকেন্ডের মধ্যে শেষ হয়নি।'),
+            { status: 504, errorCode: 'network_error' as TtsErrorCode }
+          )
+        );
+      }, EDGE_TTS_TIMEOUT_MS);
+    });
+
+    const buf = await Promise.race([synthesisPromise, timeoutPromise]);
+    if (!isValidAudioBuffer(buf, 'audio/mpeg')) {
+      throw Object.assign(
+        new Error('Edge TTS থেকে বৈধ MP3 অডিও তৈরি হয়নি।'),
+        { status: 502, errorCode: 'invalid_audio_response' as TtsErrorCode }
+      );
+    }
+    return buf;
+  } catch (err) {
+    const hasBn = err instanceof Error && /[\u0980-\u09FF]/.test(err.message);
+    if (hasBn) throw err;
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    throw Object.assign(
+      new Error(`Edge TTS ত্রুটি: ${rawMsg}`),
+      { status: 502, errorCode: 'network_error' as TtsErrorCode }
+    );
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+    // Keep error listener attached during close
+    if (streamRef.current && typeof streamRef.current.on === 'function') {
+      streamRef.current.on('error', () => undefined);
+    }
+    try {
+      tts.close();
+    } catch {
+      // Ignore close errors
     }
   }
-
-  return {
-    voices: INWORLD_DEFAULT_VOICES,
-    source: 'catalog',
-    error: lastErr || undefined,
-  };
 }
 
-function resolveInworldVoiceId(part: TtsPartInput, voiceOverride?: string): string {
-  const candidate = String(voiceOverride || part.voiceName || '').trim();
-  const knownGeminiVoices = new Set<string>(GEMINI_25_VERIFIED_VOICES as readonly string[]);
-  if (candidate && !knownGeminiVoices.has(candidate)) {
-    return candidate;
+function isTransientEdgeTtsError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (/৩০ সেকেন্ডের মধ্যে শেষ হয়নি/i.test(msg)) {
+    return false;
   }
-  const gender = resolvePartGender(part);
-  return gender === 'female' ? 'Salma' : 'Dennis';
+  return /turn\.end|Stream closed|connection closed|WebSocket error|not open|ECONNRESET|ETIMEDOUT|socket hang up|বৈধ MP3 অডিও তৈরি হয়নি/i.test(
+    msg
+  );
 }
 
-type InworldDeliveryMode = 'STABLE' | 'BALANCED' | 'CREATIVE';
-type InworldTimestampType = 'WORD' | 'CHARACTER';
-
-interface InworldWordTimestamp {
-  word: string;
-  startTimeSeconds: number;
-  endTimeSeconds: number;
-}
-
-function normalizeInworldDeliveryMode(value?: string): InworldDeliveryMode {
-  const v = String(value || '').toUpperCase();
-  if (v === 'STABLE' || v === 'CREATIVE' || v === 'BALANCED') return v;
-  return 'BALANCED';
-}
-
-function normalizeInworldTimestampType(
-  value?: string
-): InworldTimestampType | undefined {
-  const v = String(value || '').toUpperCase();
-  if (v === 'WORD' || v === 'CHARACTER') return v;
-  return undefined;
-}
-
-function parseInworldWordTimestamps(raw: unknown): InworldWordTimestamp[] {
-  if (!raw || typeof raw !== 'object') return [];
-  const info = raw as {
-    wordAlignment?: {
-      words?: string[];
-      wordStartTimeSeconds?: number[];
-      wordEndTimeSeconds?: number[];
-    };
-  };
-  const words = info.wordAlignment?.words;
-  const starts = info.wordAlignment?.wordStartTimeSeconds;
-  const ends = info.wordAlignment?.wordEndTimeSeconds;
-  if (!Array.isArray(words)) return [];
-  const out: InworldWordTimestamp[] = [];
-  for (let i = 0; i < words.length; i++) {
-    const word = String(words[i] ?? '').trim();
-    if (!word) continue;
-    out.push({
-      word,
-      startTimeSeconds: Number(starts?.[i] ?? 0),
-      endTimeSeconds: Number(ends?.[i] ?? starts?.[i] ?? 0),
-    });
-  }
-  return out;
-}
-
-async function synthesizeWithInworldTts(
+async function synthesizeWithEdgeTts(
   parts: TtsPartInput[],
-  _targetLangCode: string,
-  opts?: {
-    voiceOverride?: string;
-    modelOverride?: string;
-    deliveryMode?: string;
-    timestampType?: string;
-    audioFormat?: 'wav' | 'mp3';
-  }
+  _targetLangCode: string
 ): Promise<{
   audioBase64: string;
   modelUsed: string;
   mimeType: string;
-  wordTimestamps?: InworldWordTimestamp[];
 }> {
-  const apiKey = getServerInworldKey();
-  if (!apiKey) {
-    throw Object.assign(
-      new Error(
-        'সার্ভারে INWORLD_API_KEY সেট করা নেই। AI Studio-এর Settings → Secrets-এ INWORLD_API_KEY (Base64 credential) যোগ করুন।'
-      ),
-      { status: 401, errorCode: 'invalid_api_key' as TtsErrorCode }
-    );
-  }
+  // Group consecutive turns with the same voice, keeping chunks compact (<= 600 chars)
+  // so Edge TTS WebSocket requests stay fast and rarely truncate.
+  const MAX_EDGE_CHUNK_CHARS = 600;
+  const MAX_EDGE_RETRIES = 2;
+  const RETRY_DELAYS_MS = [250, 600];
+  const EDGE_CONCURRENCY = 1;
 
-  const modelId = getServerInworldModel(opts?.modelOverride);
-  const deliveryMode = normalizeInworldDeliveryMode(opts?.deliveryMode);
-  const timestampType = normalizeInworldTimestampType(opts?.timestampType);
-  const wantMp3 = opts?.audioFormat === 'mp3';
-  const audioChunks: string[] = [];
-  const collectedTimestamps: InworldWordTimestamp[] = [];
-
+  const groupedTurns: Array<{ voiceName: string; text: string }> = [];
   for (const rawPart of parts) {
     const cleanText = sanitizeTextForTts(rawPart.text || '');
-    if (!cleanText) continue;
-    const voiceId = resolveInworldVoiceId(rawPart, opts?.voiceOverride);
-    const chunks = splitTextIntoSafeChunks(cleanText, 1600);
-
-    for (const chunkText of chunks) {
-      const controller = new AbortController();
-      const tid = setTimeout(() => controller.abort(), 20_000);
-      let res: globalThis.Response;
-      const reqPayload: Record<string, unknown> = {
-        text: chunkText,
-        voiceId,
-        modelId,
-        deliveryMode,
-      };
-      if (timestampType) {
-        reqPayload.timestampType = timestampType;
-      }
-      if (!wantMp3) {
-        reqPayload.audioConfig = {
-          audioEncoding: 'LINEAR16',
-          sampleRateHertz: 24000,
-        };
-      }
-      try {
-        res = await fetch(INWORLD_TTS_ENDPOINT, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Basic ${apiKey}`,
-          },
-          body: JSON.stringify(reqPayload),
-          signal: controller.signal,
-        });
-      } catch (err) {
-        clearTimeout(tid);
-        throw Object.assign(
-          new Error(
-            `Inworld TTS নেটওয়ার্ক ত্রুটি: ${redactSecret(err instanceof Error ? err.message : String(err), apiKey)}`
-          ),
-          { status: 504, errorCode: 'network_error' as TtsErrorCode }
-        );
-      } finally {
-        clearTimeout(tid);
-      }
-
-      const rawText = await res.text();
-      if (!res.ok) {
-        let detail = rawText.slice(0, 220);
-        try {
-          const parsedErr = JSON.parse(rawText) as {
-            message?: string;
-            error?: { message?: string; code?: string };
-          };
-          detail = parsedErr?.error?.message || parsedErr?.message || detail;
-        } catch {
-          // keep truncated raw text
-        }
-        const safeDetail = redactSecret(detail, apiKey);
-        if (res.status === 401 || res.status === 403) {
-          throw Object.assign(
-            new Error(
-              `Inworld TTS অথেনটিকেশন ব্যর্থ (HTTP ${res.status}): ${safeDetail}। Settings → Secrets-এ সঠিক INWORLD_API_KEY (Base64) যাচাই করুন।`
-            ),
-            { status: res.status, errorCode: 'invalid_api_key' as TtsErrorCode }
-          );
-        }
-        if (res.status === 402) {
-          throw Object.assign(
-            new Error(`Inworld TTS বিলিং/ক্রেডিট সমস্যা (HTTP 402): ${safeDetail}`),
-            { status: 402, errorCode: 'insufficient_credits' as TtsErrorCode }
-          );
-        }
-        if (res.status === 429) {
-          throw Object.assign(
-            new Error(`Inworld TTS রেট লিমিট পূর্ণ হয়েছে (HTTP 429): ${safeDetail}`),
-            { status: 429, errorCode: 'quota_exhausted' as TtsErrorCode }
-          );
-        }
-        throw Object.assign(
-          new Error(`Inworld TTS API ত্রুটি (HTTP ${res.status}): ${safeDetail}`),
-          { status: res.status }
-        );
-      }
-
-      let parsed: { audioContent?: string; timestampInfo?: unknown } = {};
-      try {
-        parsed = JSON.parse(rawText) as {
-          audioContent?: string;
-          timestampInfo?: unknown;
-        };
-      } catch {
-        throw Object.assign(new Error('Inworld TTS থেকে অবৈধ JSON উত্তর এসেছে।'), {
-          status: 502,
-          errorCode: 'invalid_audio_response' as TtsErrorCode,
-        });
-      }
-
-      const b64 = parsed?.audioContent;
-      if (!b64 || typeof b64 !== 'string') {
-        throw Object.assign(new Error('Inworld TTS থেকে কোনো অডিও ডেটা পাওয়া যায়নি।'), {
-          status: 502,
-          errorCode: 'invalid_audio_response' as TtsErrorCode,
-        });
-      }
-
-      if (timestampType && parsed.timestampInfo) {
-        collectedTimestamps.push(...parseInworldWordTimestamps(parsed.timestampInfo));
-      }
-
-      const decoded = Buffer.from(b64, 'base64');
-      if (wantMp3) {
-        if (!decoded.length || decoded.length < 128) {
-          throw Object.assign(new Error('Inworld TTS থেকে বৈধ MP3 অডিও তৈরি হয়নি।'), {
-            status: 502,
-            errorCode: 'invalid_audio_response' as TtsErrorCode,
-          });
-        }
-        audioChunks.push(b64);
-      } else if (!isValidAudioBuffer(decoded, 'audio/wav')) {
-        // Fallback if Inworld returns headerless LINEAR16 PCM
-        const wrapped = wrapRawPcmToWavBuffer(decoded, 24000, 1, 16);
-        if (!isValidAudioBuffer(wrapped, 'audio/wav')) {
-          throw Object.assign(new Error('Inworld TTS থেকে বৈধ WAV অডিও তৈরি হয়নি।'), {
-            status: 502,
-            errorCode: 'invalid_audio_response' as TtsErrorCode,
-          });
-        }
-        audioChunks.push(wrapped.toString('base64'));
-      } else {
-        audioChunks.push(b64);
-      }
+    // Skip punctuation-only fragments (e.g. "—") that cause Edge TTS to return 0 bytes
+    if (!cleanText || !/[\p{L}\p{N}]/u.test(cleanText)) continue;
+    const voiceName = resolveEdgeVoiceId(rawPart);
+    const prev = groupedTurns[groupedTurns.length - 1];
+    if (
+      prev &&
+      prev.voiceName === voiceName &&
+      prev.text.length + cleanText.length + 1 <= MAX_EDGE_CHUNK_CHARS
+    ) {
+      prev.text = `${prev.text} ${cleanText}`;
+    } else {
+      groupedTurns.push({ voiceName, text: cleanText });
     }
   }
 
-  if (audioChunks.length === 0) {
+  const jobs: Array<{ voiceName: string; chunkText: string }> = [];
+  for (const turn of groupedTurns) {
+    const chunks = splitTextIntoSafeChunks(turn.text, MAX_EDGE_CHUNK_CHARS);
+    for (const chunkText of chunks) {
+      if (!chunkText || !/[\p{L}\p{N}]/u.test(chunkText)) continue;
+      jobs.push({ voiceName: turn.voiceName, chunkText });
+    }
+  }
+
+  if (jobs.length === 0) {
     throw Object.assign(new Error('পড়ার মতো কোনো টেক্সট পাওয়া যায়নি।'), {
       status: 400,
     });
   }
 
-  if (wantMp3) {
-    const mergedMp3 =
-      audioChunks.length === 1
-        ? audioChunks[0]
-        : Buffer.concat(audioChunks.map((c) => Buffer.from(c, 'base64'))).toString('base64');
-    return {
-      audioBase64: mergedMp3,
-      modelUsed: modelId,
-      mimeType: 'audio/mpeg',
-      ...(collectedTimestamps.length > 0 ? { wordTimestamps: collectedTimestamps } : {}),
-    };
+  const mp3Buffers: Buffer[] = new Array(jobs.length);
+  let nextIdx = 0;
+  let firstError: unknown = null;
+
+  const workerCount = Math.min(EDGE_CONCURRENCY, jobs.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (!firstError) {
+        const idx = nextIdx++;
+        if (idx >= jobs.length) return;
+        const job = jobs[idx];
+        let buf: Buffer | null = null;
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt <= MAX_EDGE_RETRIES; attempt++) {
+          if (firstError) return;
+          try {
+            buf = await synthesizeEdgeChunkWithTimeout(
+              job.voiceName,
+              job.chunkText
+            );
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (attempt < MAX_EDGE_RETRIES && isTransientEdgeTtsError(err)) {
+              const delayMs =
+                RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
+              await new Promise((resolve) => setTimeout(resolve, delayMs));
+              continue;
+            }
+            firstError = err;
+            return;
+          }
+        }
+        if (!buf) {
+          firstError =
+            lastErr ?? new Error('Edge TTS থেকে বৈধ MP3 অডিও তৈরি হয়নি।');
+          return;
+        }
+        mp3Buffers[idx] = buf;
+      }
+    })
+  );
+
+  if (firstError) {
+    throw firstError;
   }
 
+  const validBuffers = mp3Buffers.filter(Boolean);
+  if (validBuffers.length === 0) {
+    throw Object.assign(new Error('পড়ার মতো কোনো টেক্সট পাওয়া যায়নি।'), {
+      status: 400,
+    });
+  }
+
+  const merged =
+    validBuffers.length === 1 ? validBuffers[0] : Buffer.concat(validBuffers);
   return {
-    audioBase64: mergeWavBase64Server(audioChunks),
-    modelUsed: modelId,
-    mimeType: 'audio/wav',
-    ...(collectedTimestamps.length > 0 ? { wordTimestamps: collectedTimestamps } : {}),
+    audioBase64: merged.toString('base64'),
+    modelUsed: EDGE_TTS_MODEL_ID,
+    mimeType: 'audio/mpeg',
   };
 }
 
@@ -2299,8 +2089,8 @@ async function synthesizeSceneCore(
       ? 'g25f'
       : preferredProvider === 'gemini_25_pro'
         ? 'g25p'
-        : preferredProvider === 'inworld'
-          ? 'inw'
+        : preferredProvider === 'edge'
+          ? 'edge'
           : undefined;
   const contentHash = buildSceneContentHash(parts, targetLangCode, modelNamespaceTag);
   const forceRegenerate = Boolean(params.forceRegenerate);
@@ -2309,32 +2099,31 @@ async function synthesizeSceneCore(
     deleteServerAudioCache(contentHash);
   }
 
-  // Direct Inworld AI TTS mode (offline-supported persistent cache)
-  if (preferredProvider === 'inworld') {
+  // Direct Edge TTS mode (no API key required, persistent MP3 cache)
+  if (preferredProvider === 'edge') {
     if (!forceRegenerate) {
-      const cachedInworld = readServerAudioCache('inworld', contentHash);
-      if (cachedInworld) {
+      const cachedEdge = readServerAudioCache('edge', contentHash);
+      if (cachedEdge) {
         return {
-          audioBase64: cachedInworld.audioBase64,
-          modelUsed: cachedInworld.modelUsed,
-          mimeType: cachedInworld.mimeType,
-          providerUsed: cachedInworld.providerUsed,
+          audioBase64: cachedEdge.audioBase64,
+          modelUsed: cachedEdge.modelUsed,
+          mimeType: cachedEdge.mimeType,
+          providerUsed: cachedEdge.providerUsed,
           fromServerCache: true,
         };
       }
     }
-    const inworldRes = await synthesizeWithInworldTts(parts, targetLangCode);
-    const providerTag = `inworld-${inworldRes.modelUsed}`;
-    writeServerAudioCache('inworld', contentHash, {
-      audioBase64: inworldRes.audioBase64,
-      modelUsed: inworldRes.modelUsed,
-      mimeType: inworldRes.mimeType,
-      providerUsed: providerTag,
+    const edgeRes = await synthesizeWithEdgeTts(parts, targetLangCode);
+    writeServerAudioCache('edge', contentHash, {
+      audioBase64: edgeRes.audioBase64,
+      modelUsed: edgeRes.modelUsed,
+      mimeType: edgeRes.mimeType,
+      providerUsed: EDGE_TTS_MODEL_ID,
       createdAt: new Date().toISOString(),
     });
     return {
-      ...inworldRes,
-      providerUsed: providerTag,
+      ...edgeRes,
+      providerUsed: EDGE_TTS_MODEL_ID,
       fromServerCache: false,
     };
   }
@@ -2381,16 +2170,6 @@ async function synthesizeSceneCore(
       };
     }
     if (preferredProvider === 'auto') {
-      const cachedInworld = readServerAudioCache('inworld', contentHash);
-      if (cachedInworld) {
-        return {
-          audioBase64: cachedInworld.audioBase64,
-          modelUsed: cachedInworld.modelUsed,
-          mimeType: cachedInworld.mimeType,
-          providerUsed: cachedInworld.providerUsed,
-          fromServerCache: true,
-        };
-      }
       const cachedCartesia = readServerAudioCache('cartesia', contentHash);
       if (cachedCartesia) {
         return {
@@ -2414,10 +2193,10 @@ async function synthesizeSceneCore(
     };
   }
 
-  // In 'auto' mode, strictly prioritize: 1. Gemini -> 2. Inworld AI -> 3. Cartesia Sonic
+  // In 'auto' mode, strictly prioritize: 1. Gemini -> 2. Cartesia Sonic (Edge TTS is manual-only)
   // (Never auto-fallback to Google Free or Device TTS)
   let lastCartesiaErr: unknown = null;
-  let lastInworldErr: unknown = null;
+  let lastEdgeErr: unknown = null;
 
   const speakerVoiceMap = new Map<string, string>();
   for (const part of parts) {
@@ -2477,19 +2256,12 @@ async function synthesizeSceneCore(
         ? GEMINI_25_PRO_MODEL
         : null;
 
-  const defaultPrimary: GeminiTtsModelId =
-    uniqueSpeakers.length === 2
-      ? 'gemini-3.8-flash-tts'
-      : params.useLiteForSingle
-        ? 'gemini-3.8-flash-lite-tts'
-        : 'gemini-3.8-flash-tts';
+  const defaultPrimary: GeminiTtsModelId = 'gemini-3.8-flash-lite-tts';
 
   const primaryGeminiModel: GeminiTtsModelId = explicitGemini25Model
     ? explicitGemini25Model
     : params.primaryModel && allowedModels.includes(params.primaryModel)
-      ? uniqueSpeakers.length === 2 && !isGemini25PreviewModel(params.primaryModel)
-        ? 'gemini-3.8-flash-tts'
-        : params.primaryModel
+      ? params.primaryModel
       : defaultPrimary;
 
   const secondaryGeminiModel: GeminiTtsModelId =
@@ -2497,9 +2269,9 @@ async function synthesizeSceneCore(
     allowedModels.includes(params.secondaryModel) &&
     params.secondaryModel !== primaryGeminiModel
       ? params.secondaryModel
-      : primaryGeminiModel === 'gemini-3.8-flash-tts'
-        ? 'gemini-3.8-flash-lite-tts'
-        : 'gemini-3.8-flash-tts';
+      : primaryGeminiModel === 'gemini-3.8-flash-lite-tts'
+        ? 'gemini-3.8-flash-tts'
+        : 'gemini-3.8-flash-lite-tts';
 
   let lastGeminiErr: unknown = null;
 
@@ -2508,9 +2280,7 @@ async function synthesizeSceneCore(
 
     const candidateModels: GeminiTtsModelId[] = isExplicitGemini25
       ? [primaryGeminiModel]
-      : preferredProvider === 'auto' && parts.length > 4
-        ? [primaryGeminiModel]
-        : [primaryGeminiModel, secondaryGeminiModel];
+      : [primaryGeminiModel, secondaryGeminiModel];
 
     for (const model of candidateModels) {
       const cooldownUntil = geminiModelCooldownUntil.get(model) ?? 0;
@@ -2529,8 +2299,9 @@ async function synthesizeSceneCore(
               targetLanguageCode: targetLangCode,
             }),
           (err) => {
+            if (model !== 'gemini-3.8-flash-lite-tts') return false;
             const p = parseGeminiError(err, getServerGeminiKey());
-            return p.errorCode === 'network_error' || p.status === 503 || p.errorCode === 'invalid_audio_response';
+            return p.status === 503 || p.errorCode === 'invalid_audio_response';
           },
           2,
           650
@@ -2566,6 +2337,10 @@ async function synthesizeSceneCore(
             break;
           }
         }
+        // Cool down models that time out or return 5xx briefly so fallback stays fast
+        if (parsed.errorCode === 'network_error' || parsed.status >= 500) {
+          geminiModelCooldownUntil.set(model, Date.now() + 2 * 60_000);
+        }
         // Do not blindly retry another Gemini model on permanent API key / permission / billing errors
         if (parsed.errorCode === 'insufficient_credits') {
           geminiModelCooldownUntil.set(model, Date.now() + 15 * 60_000);
@@ -2591,30 +2366,7 @@ async function synthesizeSceneCore(
     throw lastGeminiErr;
   }
 
-  // 2. In 'auto' mode, when Gemini is unavailable / out of credits / failed, fall back to Inworld AI TTS
-  if (preferredProvider === 'auto' && getServerInworldKey()) {
-    try {
-      const inworldRes = await synthesizeWithInworldTts(parts, targetLangCode);
-      const providerTag = `inworld-${inworldRes.modelUsed}`;
-      writeServerAudioCache('inworld', contentHash, {
-        audioBase64: inworldRes.audioBase64,
-        modelUsed: inworldRes.modelUsed,
-        mimeType: inworldRes.mimeType,
-        providerUsed: providerTag,
-        createdAt: new Date().toISOString(),
-      });
-      return {
-        ...inworldRes,
-        providerUsed: providerTag,
-        fromServerCache: false,
-      };
-    } catch (err) {
-      lastInworldErr = err;
-      // Fall through to Cartesia Sonic TTS (never Google Free TTS)
-    }
-  }
-
-  // 3. In 'auto' mode, fall back to Cartesia Sonic TTS if configured and not cooling down
+  // 2. In 'auto' mode, when Gemini is unavailable / out of credits / failed, fall back to Cartesia Sonic TTS (Edge TTS is manual-only)
   if (
     preferredProvider === 'auto' &&
     getServerCartesiaKey() &&
@@ -2641,55 +2393,30 @@ async function synthesizeSceneCore(
       if (errStatus === 401 || errStatus === 402 || errStatus === 403) {
         cartesiaAutoCooldownUntil = Date.now() + 5 * 60 * 1000;
       }
-      // Strictly never fall through to Google Free TTS
+      // Strictly never fall through to Edge TTS or Google Free TTS in auto mode
     }
   }
 
-  // Strictly NO fallback to Google Free TTS in 'auto' (Gemini + Inworld + Cartesia) mode!
-  const hasCartesia = Boolean(getServerCartesiaKey());
-  const hasInworld = Boolean(getServerInworldKey());
-  const hasGemini = Boolean(getServerGeminiKey());
-  if (!hasCartesia && !hasInworld && !hasGemini) {
-    throw Object.assign(
-      new Error(
-        'Gemini, Inworld বা Cartesia কোনো API Key সার্ভারে সেট করা নেই। অনুগ্রহ করে সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন অথবা সার্ভারে কী যুক্ত করুন।'
-      ),
-      { status: 503, errorCode: 'invalid_api_key' }
-    );
-  }
-
+  // Strictly NO fallback to Edge TTS or Google Free TTS in 'auto' (Gemini + Cartesia) mode!
   const parsedGemini = lastGeminiErr
     ? parseGeminiError(lastGeminiErr, getServerGeminiKey())
-    : null;
-  const parsedInworld = lastInworldErr
-    ? parseProviderError(lastInworldErr, 'Inworld AI TTS', getServerInworldKey())
     : null;
   const parsedCartesia = lastCartesiaErr
     ? parseProviderError(lastCartesiaErr, 'Cartesia TTS', getServerCartesiaKey())
     : null;
 
-  if (parsedGemini && parsedGemini.status === 429 && !hasCartesia && !hasInworld) {
-    throw Object.assign(new Error(parsedGemini.messageBn), {
-      status: 429,
-      errorCode: parsedGemini.errorCode,
-      quotaType: parsedGemini.quotaType,
-      retryAfterSeconds: parsedGemini.retryAfterSeconds,
-    });
-  }
-
   const reasons: string[] = [];
   if (parsedGemini) reasons.push(parsedGemini.messageBn);
-  if (parsedInworld) reasons.push(parsedInworld.messageBn);
   if (parsedCartesia) reasons.push(parsedCartesia.messageBn);
-  const finalStatus = parsedGemini?.status ?? parsedInworld?.status ?? parsedCartesia?.status ?? 502;
+  const finalStatus = parsedGemini?.status ?? parsedCartesia?.status ?? 502;
   const finalCode =
-    parsedGemini?.errorCode ?? parsedInworld?.errorCode ?? parsedCartesia?.errorCode ?? 'server_error';
+    parsedGemini?.errorCode ?? parsedCartesia?.errorCode ?? 'server_error';
 
   throw Object.assign(
     new Error(
       reasons.length > 0
-        ? `${reasons.join(' ')} (অন্য ফ্রি ইঞ্জিনে স্বয়ংক্রিয়ভাবে যাওয়া হয়নি।)`
-        : 'Gemini, Inworld ও Cartesia কোনো ইঞ্জিন থেকেই অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন।'
+        ? `${reasons.join(' ')} (অন্য ইঞ্জিনে স্বয়ংক্রিয়ভাবে যাওয়া হয়নি।)`
+        : 'Gemini ও Cartesia কোনো ইঞ্জিন থেকেই অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন বা সেটিংস থেকে অন্য ইঞ্জিন বেছে নিন।'
     ),
     {
       status: finalStatus,
@@ -2723,37 +2450,15 @@ async function createApp() {
     res.json({ ok: true, timestamp: Date.now() });
   });
 
-  app.get('/api/inworld/status', async (_req: Request, res: Response) => {
-    const env = getInworldEnvPresence();
-    res.json({
-      provider: 'inworld',
-      endpoint: INWORLD_TTS_ENDPOINT,
-      offlineStorageAllowed: true,
-      inworldApiKeyConfigured: env.inworldApiKeyConfigured,
-      defaultModel: env.defaultModel,
-      models: INWORLD_SUPPORTED_MODELS,
-      defaultVoices: INWORLD_DEFAULT_VOICES,
-      message: env.inworldApiKeyConfigured
-        ? 'INWORLD_API_KEY সেট করা আছে। Inworld AI TTS ডিফল্ট (auto) ইঞ্জিন ও অফলাইন স্টোরেজের জন্য প্রস্তুত।'
-        : 'INWORLD_API_KEY সার্ভারে সেট করা নেই। AI Studio-এর Settings → Secrets-এ INWORLD_API_KEY (Base64 credential) যোগ করুন।',
-    });
-  });
-
-  app.get('/api/inworld/voices', async (_req: Request, res: Response) => {
-    const result = await fetchInworldVoicesLive();
-    res.json(result);
-  });
-
   app.get('/api/tts-status', (_req: Request, res: Response) => {
     const geminiAvailable = Boolean(getServerGeminiKey());
     const cartesiaAvailable = Boolean(getServerCartesiaKey());
-    const inworldEnv = getInworldEnvPresence();
     const cartesiaModel = process.env.CARTESIA_MODEL_ID?.trim() || CARTESIA_DEFAULT_MODEL;
 
     res.json({
       serverGeminiAvailable: geminiAvailable,
+      serverEdgeAvailable: true,
       serverCartesiaAvailable: cartesiaAvailable,
-      serverInworldConfigured: inworldEnv.inworldApiKeyConfigured,
       multiLanguageSupported: true,
       providers: [
         {
@@ -2815,21 +2520,19 @@ async function createApp() {
           voicesCount: 4,
         },
         {
-          id: 'inworld',
-          name: 'Inworld AI TTS',
-          requestedModel: inworldEnv.defaultModel,
-          model: `${inworldEnv.defaultModel} / inworld-tts-2-flash`,
-          language: 'bn-IN / multilingual',
+          id: 'edge',
+          name: 'Microsoft Edge TTS (বাংলা)',
+          requestedModel: EDGE_TTS_MODEL_ID,
+          model: `${EDGE_TTS_FEMALE_VOICE} / ${EDGE_TTS_MALE_VOICE}`,
+          language: 'bn-BD',
           bengaliStatus: 'supported',
-          onlineGeneration: inworldEnv.inworldApiKeyConfigured ? 'available' : 'unconfigured',
+          onlineGeneration: 'available',
           offlineStorage: true,
           offlinePlayback: true,
-          voicePreview: inworldEnv.inworldApiKeyConfigured,
-          experimental: true,
-          voicesCount: INWORLD_DEFAULT_VOICES.length,
-          note: inworldEnv.inworldApiKeyConfigured
-            ? 'Included in default auto mode & saved offline permanently (POST api.inworld.ai/tts/v1/voice).'
-            : 'Add INWORLD_API_KEY (Base64 credential) in AI Studio Settings → Secrets to enable Inworld AI TTS (auto + offline supported).',
+          voicePreview: true,
+          experimental: false,
+          voicesCount: 2,
+          note: 'No API key required. Output: audio-24khz-48kbitrate-mono-mp3.',
         },
       ],
       freeApis: {
@@ -2867,15 +2570,11 @@ async function createApp() {
                 },
               ]
             : []),
-          ...(inworldEnv.inworldApiKeyConfigured
-            ? [
-                {
-                  id: inworldEnv.defaultModel,
-                  name: `Inworld AI TTS (${inworldEnv.defaultModel})`,
-                  tier: 'offline-supported',
-                },
-              ]
-            : []),
+          {
+            id: EDGE_TTS_MODEL_ID,
+            name: 'Microsoft Edge TTS (Nabanita / Pradeep)',
+            tier: 'offline-supported',
+          },
           {
             id: 'google-free-tts',
             name: 'Google Multi-Language Free TTS (MP3)',
@@ -3060,8 +2759,8 @@ async function createApp() {
       const label =
         preferredProvider === 'cartesia'
           ? 'Cartesia TTS'
-          : preferredProvider === 'inworld'
-            ? 'Inworld AI TTS'
+          : preferredProvider === 'edge'
+            ? 'Edge TTS'
             : preferredProvider === 'google_free'
               ? 'Google Free TTS'
               : preferredProvider === 'gemini_25_flash'
@@ -3072,8 +2771,8 @@ async function createApp() {
       const activeSecret =
         preferredProvider === 'cartesia'
           ? getServerCartesiaKey()
-          : preferredProvider === 'inworld'
-            ? getServerInworldKey()
+          : preferredProvider === 'edge'
+            ? undefined
             : secretForRedaction;
       const parsedErr = parseProviderError(err, label, activeSecret);
       const hasBengaliMessage =
@@ -3136,17 +2835,11 @@ async function createApp() {
         { speakerTag: 'Preview', voiceName, gender, style, text: cleanText },
       ];
 
-      if (preferred === 'inworld') {
-        const inworldRes = await synthesizeWithInworldTts(previewParts, targetLang, {
-          voiceOverride: voiceName,
-          modelOverride: body?.modelId,
-          deliveryMode: body?.deliveryMode,
-          timestampType: body?.timestampType,
-          audioFormat: body?.audioFormat === 'mp3' ? 'mp3' : 'wav',
-        });
+      if (preferred === 'edge') {
+        const edgeRes = await synthesizeWithEdgeTts(previewParts, targetLang);
         res.json({
-          ...inworldRes,
-          providerUsed: `inworld-${inworldRes.modelUsed}`,
+          ...edgeRes,
+          providerUsed: EDGE_TTS_MODEL_ID,
           ephemeral: true,
         });
         return;
@@ -3197,7 +2890,7 @@ async function createApp() {
         return;
       }
 
-      // 'auto' or 'gemini' preview: try Gemini FIRST, then Inworld, then Cartesia
+      // 'auto' or 'gemini' preview: try Gemini FIRST, then Cartesia (Edge TTS is manual-only)
       if (getServerGeminiKey()) {
         try {
           const { ttsAi } = getGeminiClients();
@@ -3224,22 +2917,6 @@ async function createApp() {
         }
       }
 
-      if (preferred === 'auto' && getServerInworldKey()) {
-        try {
-          const inworldRes = await synthesizeWithInworldTts(parts, targetLang, {
-            voiceOverride: voiceName,
-          });
-          res.json({
-            ...inworldRes,
-            providerUsed: `inworld-${inworldRes.modelUsed}`,
-            ephemeral: true,
-          });
-          return;
-        } catch {
-          // Fall through to Cartesia
-        }
-      }
-
       if (preferred === 'auto' && getServerCartesiaKey() && Date.now() >= cartesiaAutoCooldownUntil) {
         try {
           const cartesiaRes = await synthesizeWithCartesiaTts(parts, targetLang);
@@ -3254,16 +2931,16 @@ async function createApp() {
       }
 
       res.status(503).json({
-        error: 'ভয়েস প্রিভিউর জন্য সার্ভারে Gemini, Inworld বা Cartesia API Key পাওয়া যায়নি।',
-        errorCode: 'invalid_api_key',
+        error: 'ভয়েস প্রিভিউ তৈরি করা যায়নি। আবার চেষ্টা করুন।',
+        errorCode: 'server_error',
       });
     } catch (err) {
       const preferred: PreferredTtsProvider =
         (req.body as { preferredTtsProvider?: PreferredTtsProvider } | undefined)
           ?.preferredTtsProvider ?? 'auto';
       const activeSecret =
-        preferred === 'inworld'
-          ? getServerInworldKey()
+        preferred === 'edge'
+          ? undefined
           : preferred === 'cartesia'
             ? getServerCartesiaKey()
             : getServerGeminiKey();

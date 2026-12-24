@@ -18,14 +18,14 @@
 | Gemini 2.5 Flash TTS (Experimental) | `gemini-2.5-flash-preview-tts` (`bn-BD`) | অনলাইন | অফলাইন | অফলাইন |
 | Gemini 2.5 Pro TTS (Experimental) | `gemini-2.5-pro-preview-tts` (`bn-BD`) | অনলাইন | অফলাইন | অফলাইন |
 | Cartesia TTS | `cartesia-sonic` | অনলাইন | অফলাইন | অফলাইন |
-| Inworld AI TTS | `inworld-tts-2` / `inworld-tts-2-flash` (`bn-IN`, `Salma` ইত্যাদি) | অনলাইন | অফলাইন | অফলাইন |
+| Microsoft Edge TTS | `edge-tts` (`bn-BD-NabanitaNeural` / `bn-BD-PradeepNeural`, MP3) | অনলাইন | অফলাইন | অফলাইন |
 | Google Free TTS / অন্যান্য | `google-free-tts` | অনলাইন | শুধু অনলাইন | অনলাইন |
 
 ## TTS আর্কিটেকচার ও এরর হ্যান্ডলিং
-- **সার্ভার-সাইড কী নিরাপত্তা**: `GEMINI_API_KEY`, `CARTESIA_API_KEY` ও `INWORLD_API_KEY` কেবল সার্ভারে ব্যবহৃত হয়; ফ্রন্টএন্ডে কখনো এক্সপোজ হয় না।
-- **ডিফল্ট (auto) ইঞ্জিন ক্রম**: ক্যাশ চেক করার পর সবার আগে `Gemini 3.8 TTS`। Gemini-এর ক্রেডিট/কোটা শেষ হলে `Inworld AI TTS`, তারপর `Cartesia Sonic`। তিনটি প্রোভাইডারেরই অডিও স্থায়ীভাবে অফলাইনে সংরক্ষিত থাকে।
+- **সার্ভার-সাইড কী নিরাপত্তা**: `GEMINI_API_KEY` ও `CARTESIA_API_KEY` কেবল সার্ভারে ব্যবহৃত হয়; ফ্রন্টএন্ডে কখনো এক্সপোজ হয় না। Edge TTS-এর জন্য কোনো API কী লাগে না।
+- **ডিফল্ট (auto) ইঞ্জিন ক্রম**: ক্যাশ চেক করার পর সবার আগে `Gemini 3.8 TTS`। Gemini-এর ক্রেডিট/কোটা শেষ হলে `Cartesia Sonic`। `Edge TTS` শুধু সেটিংস থেকে ম্যানুয়ালি বেছে নিলে চলবে। তিনটি প্রোভাইডারেরই অডিও স্থায়ীভাবে অফলাইনে সংরক্ষিত থাকে।
 - **Gemini 2.5 Experimental TTS**: `models.generateContent` (`v1beta`) দিয়ে চলে এবং রিটার্নকৃত raw PCM (`audio/L16;codec=pcm;rate=24000`) কে স্বয়ংক্রিয়ভাবে বৈধ ৪৪-বাইট `RIFF/WAVE` হেডারে মুড়িয়ে দেয়। দীর্ঘ বাংলা গল্পের জন্য নিরাপদ চাঙ্কিং ও অফলাইন লাইব্রেরি স্টোরেজ চালু আছে।
-- **Inworld AI TTS (ডিফল্ট ও অফলাইন সাপোর্টেড)**: `POST https://api.inworld.ai/tts/v1/voice` (`Authorization: Basic <INWORLD_API_KEY>`, `audioEncoding: LINEAR16`) দিয়ে রিয়েল-টাইম বাংলা/মাল্টিলিঙ্গুয়াল অডিও তৈরি করে এবং অফলাইন লাইব্রেরিতে স্থায়ীভাবে সংরক্ষণ করে।
+- **Microsoft Edge TTS (কোনো API কী ছাড়াই)**: `msedge-tts` প্যাকেজের মাধ্যমে নারী কণ্ঠে `bn-BD-NabanitaNeural` ও পুরুষ কণ্ঠে `bn-BD-PradeepNeural` (`audio-24khz-48kbitrate-mono-mp3`) ব্যবহার করে বাংলা অডিও তৈরি করে।
 - **Gemini 3.8 TTS**: বিদ্যমান `ai.interactions.create` (`v1beta`) অক্ষুণ্ণ রাখা হয়েছে।
 - **বাংলা এরর ক্লাসিফিকেশন**: `invalid_api_key`, `auth_failure`, `quota_exhausted`, `insufficient_credits`, `unsupported_voice`, `unsupported_language`, `unsupported_model`, `network_error`, `server_error`, `permission_error`, `invalid_audio_response`, ও `storage_failure` আলাদা করে স্পষ্ট বাংলা বার্তা দেখায়।
 - **অস্থায়ী নেটওয়ার্ক রিট্রাই**: সাময়িক নেটওয়ার্ক বা 503 ত্রুটিতে এক্সপোনেনশিয়াল ব্যাকঅফ রিট্রাই হয়; কিন্তু অথেনটিকেশন, কোটা (429), বা ক্রেডিট ত্রুটিতে বারবার রিট্রাই করা হয় না।

@@ -1,11 +1,13 @@
 import {
   CheckCircle2,
+  ChevronDown,
   Globe,
   Languages,
   Moon,
   Sun,
   Volume2,
 } from 'lucide-react';
+import { useState } from 'react';
 import type { AppStrings } from '../data/i18n';
 import {
   AUDIO_LANGUAGE_OPTIONS,
@@ -15,7 +17,6 @@ import {
 } from '../data/languages';
 import type { VoiceSourcePreference } from '../hooks/useAudioDramaPlayer';
 import type { ServerFreeApiStatus } from '../services/geminiTtsClient';
-import { InworldTtsLab } from './InworldTtsLab';
 
 export type ThemeMode = 'dark' | 'light';
 
@@ -29,6 +30,7 @@ interface SettingsViewProps {
   uiLanguage: UiLanguageCode;
   theme: ThemeMode;
   serverGeminiAvailable: boolean;
+  serverEdgeAvailable?: boolean;
   serverCartesiaAvailable: boolean;
   freeApisStatus: ServerFreeApiStatus | null;
   strings: AppStrings;
@@ -48,59 +50,50 @@ const VOICE_ENGINE_OPTIONS: Array<{
   title: string;
   desc: string;
   badge?: string;
-  storageTag?: 'offline' | 'online';
 }> = [
   {
     value: 'auto',
-    title: 'Gemini + Inworld + Cartesia — অফলাইন সাপোর্টেড (স্বয়ংক্রিয়)',
+    title: 'স্বয়ংক্রিয় (Gemini → Cartesia)',
     badge: 'ডিফল্ট',
-    storageTag: 'offline',
-    desc: 'আগে ফোনের সংরক্ষিত ক্যাশ দেখবে, না থাকলে সবার আগে Gemini TTS; Gemini-এর ক্রেডিট/কোটা শেষ হলে Inworld AI TTS, তারপর Cartesia Sonic। সব অডিও স্থায়ীভাবে অফলাইনে সেভ থাকে।',
-  },
-  {
-    value: 'gemini_25_flash',
-    title: 'Gemini 2.5 Flash TTS (Experimental) — অফলাইন লাইব্রেরি',
-    badge: 'Experimental',
-    storageTag: 'offline',
-    desc: 'লাইভ API মডেল: gemini-2.5-flash-preview-tts (bn-BD)। অনলাইনে WAV তৈরি হয়ে ফোনে স্থায়ীভাবে সংরক্ষিত থাকে এবং অফলাইনে চলে।',
-  },
-  {
-    value: 'gemini_25_pro',
-    title: 'Gemini 2.5 Pro TTS (Experimental) — অফলাইন লাইব্রেরি',
-    badge: 'Experimental',
-    storageTag: 'offline',
-    desc: 'লাইভ API মডেল: gemini-2.5-pro-preview-tts (bn-BD)। উচ্চমানের ভয়েস ও অফলাইন স্টোরেজ (পেইড কোটা/বিলিং টিয়ার প্রয়োজন হতে পারে)।',
+    desc: 'আগে ফোনের সংরক্ষিত অডিও দেখবে; না থাকলে প্রথমে Gemini, তারপর Cartesia ব্যবহার হবে (Edge TTS শুধু ম্যানুয়ালি বেছে নিলে চলবে)।',
   },
   {
     value: 'gemini',
-    title: 'Gemini TTS (বিদ্যমান 3.8) — অফলাইন লাইব্রেরি',
-    storageTag: 'offline',
-    desc: 'মাল্টি-কণ্ঠ নাটকীয় অডিও (gemini-3.8-flash-tts / lite); তৈরি হলে ফোনে স্থায়ীভাবে সংরক্ষিত থাকে এবং অফলাইনে চলে।',
+    title: 'Gemini TTS (3.8)',
+    desc: 'একাধিক চরিত্রে নাটকীয় কণ্ঠ ও অফলাইন সংরক্ষণ।',
+  },
+  {
+    value: 'gemini_25_flash',
+    title: 'Gemini 2.5 Flash TTS',
+    badge: 'Experimental',
+    desc: 'দ্রুত বাংলা কণ্ঠ ও অফলাইন সংরক্ষণ।',
+  },
+  {
+    value: 'gemini_25_pro',
+    title: 'Gemini 2.5 Pro TTS',
+    badge: 'Experimental',
+    desc: 'উচ্চমানের বাংলা কণ্ঠ (পেইড কোটা লাগতে পারে)।',
+  },
+  {
+    value: 'edge',
+    title: 'Microsoft Edge TTS (বাংলা)',
+    badge: 'কোনো কী নেই',
+    desc: 'নারী (Nabanita) ও পুরুষ (Pradeep) বাংলা কণ্ঠ, কোনো API কী লাগে না।',
   },
   {
     value: 'cartesia',
-    title: 'Cartesia Sonic TTS — অফলাইন লাইব্রেরি',
-    storageTag: 'offline',
-    desc: 'দ্রুত ও স্পষ্ট বাংলা/ইংরেজি কণ্ঠ (.wav); তৈরি হলে ফোনে স্থায়ীভাবে সংরক্ষিত থাকে। সার্ভারে CARTESIA_API_KEY প্রয়োজন।',
-  },
-  {
-    value: 'inworld',
-    title: 'Inworld AI TTS — অফলাইন লাইব্রেরি',
-    badge: 'নতুন',
-    storageTag: 'offline',
-    desc: 'POST api.inworld.ai/tts/v1/voice (inworld-tts-2 / inworld-tts-2-flash · বাংলা Salma ভয়েসসহ)। ডিফল্ট (auto) মোডেও অন্তর্ভুক্ত এবং তৈরি অডিও স্থায়ীভাবে অফলাইনে সংরক্ষিত থাকে।',
+    title: 'Cartesia Sonic TTS',
+    desc: 'দ্রুত ও স্পষ্ট কণ্ঠ ও অফলাইন সংরক্ষণ।',
   },
   {
     value: 'google_free',
-    title: 'Google Free TTS — শুধু অনলাইন (ম্যানুয়াল)',
-    storageTag: 'online',
-    desc: 'শুধুমাত্র অনলাইনে স্ট্রিম হবে — IndexedDB, SQLite, সার্ভার ক্যাশ বা অফলাইন ডাউনলোডে কখনো সংরক্ষিত হবে না।',
+    title: 'Google Free TTS (শুধু অনলাইন)',
+    desc: 'শুধু অনলাইনে চলে, ফোনে সেভ হয় না।',
   },
   {
     value: 'device',
-    title: 'অফলাইন ডিভাইস TTS — ম্যানুয়াল',
-    storageTag: 'online',
-    desc: 'কোনো API কল বা অডিও ফাইল সংরক্ষণ ছাড়াই ফোনের নিজস্ব Text-to-Speech ইঞ্জিনে শুনুন।',
+    title: 'ডিভাইস TTS',
+    desc: 'ফোনের নিজস্ব Text-to-Speech ইঞ্জিন।',
   },
 ];
 
@@ -114,6 +107,7 @@ export function SettingsView({
   uiLanguage,
   theme,
   serverGeminiAvailable,
+  serverEdgeAvailable = true,
   serverCartesiaAvailable,
   freeApisStatus,
   strings,
@@ -127,10 +121,10 @@ export function SettingsView({
   onPreviewAmbience,
   onToggleAutoAdvance,
 }: SettingsViewProps) {
-  const autoReady =
-    serverGeminiAvailable ||
-    serverCartesiaAvailable ||
-    Boolean(freeApisStatus?.serverInworldConfigured);
+  // Collapsed by default per user request: engine/model/API/cache details live here
+  const [detailsOpen, setDetailsOpen] = useState(false);
+
+  const autoReady = serverGeminiAvailable || serverCartesiaAvailable;
 
   return (
     <section className="space-y-6">
@@ -143,9 +137,8 @@ export function SettingsView({
         </p>
       </div>
 
-      {/* Top Row: Voice Engine Selection + Active API Status */}
+      {/* Top Row: Voice Engine Selection + Theme */}
       <div className="grid items-start gap-5 lg:grid-cols-12">
-        {/* Voice Engine Mode Selector */}
         <div className="gb-card rounded-2xl p-5 sm:p-6 lg:col-span-7">
           <div className="flex items-center gap-2.5">
             <Volume2 className="h-5 w-5 text-[var(--gb-accent)]" />
@@ -153,9 +146,6 @@ export function SettingsView({
               {strings.voiceEngineTitle}
             </h2>
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-[var(--gb-text-muted)]">
-            স্বয়ংক্রিয় মোডে সবার আগে Gemini ব্যবহার হয়; Gemini-এর ক্রেডিট শেষ হলে Inworld ও Cartesia চলে এবং সব অডিও অফলাইনে সেভ থাকে। Google Free ও ডিভাইস TTS কখনো স্বয়ংক্রিয় ফলব্যাক হিসেবে চলে না।
-          </p>
 
           <div className="mt-4 grid gap-3">
             {VOICE_ENGINE_OPTIONS.map((opt) => {
@@ -203,9 +193,8 @@ export function SettingsView({
           </div>
         </div>
 
-        {/* Right Column: Theme + Engine Status + Languages */}
+        {/* Right Column: Theme + Languages */}
         <div className="space-y-5 lg:col-span-5">
-          {/* Theme Mode Selector */}
           <div className="gb-card rounded-2xl p-5 sm:p-6">
             <div className="flex items-center gap-2.5">
               {theme === 'dark' ? (
@@ -249,229 +238,79 @@ export function SettingsView({
             </div>
           </div>
 
-          {/* Active APIs Status */}
-          <div className="gb-card space-y-4 rounded-2xl p-5 sm:p-6">
-            <div className="flex items-start gap-3 text-xs leading-relaxed">
-              <CheckCircle2
-                className={`mt-0.5 h-5 w-5 shrink-0 ${
-                  autoReady
-                    ? 'text-[var(--gb-success)]'
-                    : 'text-[var(--gb-text-muted)]'
-                }`}
-              />
-              <div className="space-y-1">
-                <p className="text-sm font-bold text-[var(--gb-text)]">
-                  ফোন স্টোরেজই সার্ভার · ভয়েস API
-                </p>
-                <p className="text-[var(--gb-text-secondary)]">
-                  {autoReady
-                    ? `স্বয়ংক্রিয় ইঞ্জিন সক্রিয়: ${[
-                        serverGeminiAvailable ? 'Gemini TTS' : null,
-                        freeApisStatus?.serverInworldConfigured ? 'Inworld AI' : null,
-                        serverCartesiaAvailable ? 'Cartesia Sonic' : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' → ')}। যে অংশ একবার তৈরি হবে তা ফোনে স্থায়ীভাবে সংরক্ষিত থাকবে।`
-                    : 'Gemini, Inworld বা Cartesia API কী সার্ভারে যুক্ত নেই। অটো অডিও তৈরির জন্য Secrets-এ কী যোগ করুন অথবা ম্যানুয়াল ইঞ্জিন বেছে নিন।'}
-                </p>
-                {!serverCartesiaAvailable && (
-                  <p className="text-[var(--gb-text-muted)]">
-                    Cartesia চালু করতে Settings → Secrets-এ{' '}
-                    <span className="font-mono font-semibold text-[var(--gb-text)]">
-                      CARTESIA_API_KEY
-                    </span>{' '}
-                    যুক্ত করুন।
-                  </p>
-                )}
-              </div>
+          <div className="gb-card rounded-2xl p-5 sm:p-6">
+            <div className="flex items-center gap-2">
+              <Languages className="h-5 w-5 text-[var(--gb-accent)]" />
+              <h2 className="font-serif text-lg font-bold text-[var(--gb-text)]">
+                {strings.uiLanguageTitle}
+              </h2>
             </div>
+            <p className="mt-1 text-xs text-[var(--gb-text-muted)]">
+              {strings.uiLanguageDesc}
+            </p>
 
-            {freeApisStatus && (
-              <div className="grid gap-3 border-t border-[var(--gb-border)] pt-4 text-xs">
-                {freeApisStatus.providers && freeApisStatus.providers.length > 0 && (
-                  <div>
-                    <p className="mb-2 font-bold text-[var(--gb-accent)]">
-                      অডিও স্টুডিও প্রোভাইডার তালিকা ({freeApisStatus.providers.length}টি)
-                    </p>
-                    <p className="mb-2 text-[11px] leading-relaxed text-[var(--gb-text-muted)]">
-                      তৈরি (Generation): সবসময় অনলাইন · অফলাইন স্টোরেজ ও প্লেব্যাক: Gemini (3.8 / 2.5), Cartesia ও Inworld AI।
-                    </p>
-                    <div className="space-y-2">
-                      {freeApisStatus.providers.map((prov) => (
-                        <div
-                          key={prov.id}
-                          className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-3"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <span className="font-bold text-[var(--gb-text)]">
-                              {prov.name}
-                            </span>
-                            <span
-                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                                prov.offlineStorage
-                                  ? 'bg-[var(--gb-success)]/15 text-[var(--gb-success)]'
-                                  : 'bg-[var(--gb-danger)]/15 text-[var(--gb-danger)]'
-                              }`}
-                            >
-                              {prov.offlineStorage ? 'অফলাইন সাপোর্টেড' : 'শুধু অনলাইন'}
-                            </span>
-                          </div>
-                          <p className="mt-1 font-mono text-[10px] text-[var(--gb-text-muted)]">
-                            মডেল: {prov.model} · ভাষা: {prov.language}
-                          </p>
-                          <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[var(--gb-text-secondary)]">
-                            <span>
-                              বাংলা:{' '}
-                              {prov.bengaliStatus === 'supported'
-                                ? 'সমর্থিত'
-                                : 'যাচাইকৃত নয়'}
-                            </span>
-                            <span>
-                              অনলাইন তৈরি:{' '}
-                              {prov.onlineGeneration === 'available'
-                                ? 'প্রস্তুত'
-                                : prov.onlineGeneration === 'quota_limited'
-                                  ? 'কোটা সীমিত (429)'
-                                  : prov.onlineGeneration === 'session_only'
-                                    ? 'সেশন প্রয়োজন'
-                                    : prov.onlineGeneration === 'unsupported'
-                                      ? 'অসমর্থিত'
-                                      : 'কী সেট নেই'}
-                            </span>
-                            <span>প্রিভিউ: {prov.voicePreview ? 'উপলব্ধ' : 'নেই'}</span>
-                          </div>
-                          {prov.note && (
-                            <p className="mt-1 text-[10px] leading-snug text-[var(--gb-text-muted)]">
-                              {prov.note}
-                            </p>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <p className="mb-2 font-bold text-[var(--gb-accent)]">
-                    ভয়েস / TTS API ({freeApisStatus.freeApis.tts.length}টি)
-                  </p>
-                  <ul className="divide-y divide-[var(--gb-border)] overflow-hidden rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]">
-                    {freeApisStatus.freeApis.tts.map((item) => (
-                      <li
-                        key={item.id}
-                        className="flex items-center justify-between gap-2 px-3 py-2"
-                      >
-                        <span className="font-medium text-[var(--gb-text)]">
-                          {item.name}
-                        </span>
-                        <span className="font-mono text-[11px] font-semibold text-[var(--gb-success)]">
-                          {item.tier}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                <div>
-                  <p className="mb-2 font-bold text-[var(--gb-accent)]">
-                    অনুবাদ / ডাবিং API ({freeApisStatus.freeApis.translation.length}টি)
-                  </p>
-                  <ul className="divide-y divide-[var(--gb-border)] overflow-hidden rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]">
-                    {freeApisStatus.freeApis.translation.map((item) => (
-                      <li
-                        key={item.id}
-                        className="flex items-center justify-between gap-2 px-3 py-2"
-                      >
-                        <span className="font-medium text-[var(--gb-text)]">
-                          {item.name}
-                        </span>
-                        <span className="font-mono text-[11px] font-semibold text-[var(--gb-success)]">
-                          {item.tier}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Middle Row: UI Language & Audio Language */}
-      <div className="grid gap-5 lg:grid-cols-2">
-        <div className="gb-card rounded-2xl p-5 sm:p-6">
-          <div className="flex items-center gap-2">
-            <Languages className="h-5 w-5 text-[var(--gb-accent)]" />
-            <h2 className="font-serif text-lg font-bold text-[var(--gb-text)]">
-              {strings.uiLanguageTitle}
-            </h2>
-          </div>
-          <p className="mt-1 text-xs text-[var(--gb-text-muted)]">
-            {strings.uiLanguageDesc}
-          </p>
-
-          <div className="mt-4 grid grid-cols-2 gap-3">
-            {UI_LANGUAGE_OPTIONS.map((opt) => {
-              const active = uiLanguage === opt.code;
-              return (
-                <button
-                  key={opt.code}
-                  type="button"
-                  onClick={() => onChangeUiLanguage(opt.code)}
-                  className={`gb-btn-press min-h-[46px] cursor-pointer rounded-xl border px-3 py-2.5 text-sm font-bold ${
-                    active
-                      ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
-                      : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text)] hover:border-[var(--gb-border-strong)]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="gb-card rounded-2xl p-5 sm:p-6">
-          <div className="flex items-center gap-2">
-            <Globe className="h-5 w-5 text-[var(--gb-accent)]" />
-            <h2 className="font-serif text-lg font-bold text-[var(--gb-text)]">
-              {strings.audioLanguageTitle}
-            </h2>
-          </div>
-          <p className="mt-1 text-xs leading-relaxed text-[var(--gb-text-muted)]">
-            {strings.audioLanguageDesc}
-          </p>
-
-          <div className="mt-4 grid grid-cols-3 gap-2.5">
-            {AUDIO_LANGUAGE_OPTIONS.map((opt) => {
-              const active = audioLanguage === opt.code;
-              return (
-                <button
-                  key={opt.code}
-                  type="button"
-                  onClick={() => onChangeAudioLanguage(opt.code)}
-                  className={`gb-btn-press min-h-[52px] cursor-pointer rounded-xl border px-3 py-2 text-left ${
-                    active
-                      ? 'border-[var(--gb-accent)] bg-[var(--gb-accent-soft)]'
-                      : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] hover:border-[var(--gb-border-strong)]'
-                  }`}
-                >
-                  <span
-                    className={`block text-xs font-bold ${
+            <div className="mt-4 grid grid-cols-2 gap-3">
+              {UI_LANGUAGE_OPTIONS.map((opt) => {
+                const active = uiLanguage === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => onChangeUiLanguage(opt.code)}
+                    className={`gb-btn-press min-h-[46px] cursor-pointer rounded-xl border px-3 py-2.5 text-sm font-bold ${
                       active
-                        ? 'text-[var(--gb-accent)]'
-                        : 'text-[var(--gb-text)]'
+                        ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                        : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text)] hover:border-[var(--gb-border-strong)]'
                     }`}
                   >
-                    {opt.nativeLabel}
-                  </span>
-                  <span className="block text-[11px] text-[var(--gb-text-muted)]">
-                    {opt.englishName}
-                  </span>
-                </button>
-              );
-            })}
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="gb-card rounded-2xl p-5 sm:p-6">
+            <div className="flex items-center gap-2">
+              <Globe className="h-5 w-5 text-[var(--gb-accent)]" />
+              <h2 className="font-serif text-lg font-bold text-[var(--gb-text)]">
+                {strings.audioLanguageTitle}
+              </h2>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--gb-text-muted)]">
+              {strings.audioLanguageDesc}
+            </p>
+
+            <div className="mt-4 grid grid-cols-3 gap-2.5">
+              {AUDIO_LANGUAGE_OPTIONS.map((opt) => {
+                const active = audioLanguage === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => onChangeAudioLanguage(opt.code)}
+                    className={`gb-btn-press min-h-[52px] cursor-pointer rounded-xl border px-3 py-2 text-left ${
+                      active
+                        ? 'border-[var(--gb-accent)] bg-[var(--gb-accent-soft)]'
+                        : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] hover:border-[var(--gb-border-strong)]'
+                    }`}
+                  >
+                    <span
+                      className={`block text-xs font-bold ${
+                        active
+                          ? 'text-[var(--gb-accent)]'
+                          : 'text-[var(--gb-text)]'
+                      }`}
+                    >
+                      {opt.nativeLabel}
+                    </span>
+                    <span className="block text-[11px] text-[var(--gb-text-muted)]">
+                      {opt.englishName}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>
@@ -507,7 +346,7 @@ export function SettingsView({
                 শুধু প্রয়োজনীয় সাউন্ড ইফেক্ট (SFX)
               </p>
               <p className="mt-0.5 text-xs leading-relaxed text-[var(--gb-text-muted)]">
-                কোনো মৃদু ব্যাকগ্রাউন্ড শব্দ চলবে না — শুধু গল্পের প্রয়োজনে হাঁটার শব্দ, পানির উপর হাঁটা, রাতের ঝিঁঝিঁ পোকা, দরজায় ধাক্কা, পালানোর সময় পেছনে ভয়ংকর হাসি ও বজ্রপাত বাজবে
+                শুধু গল্পের প্রয়োজনে হাঁটার শব্দ, পানির উপর হাঁটা, রাতের ঝিঁঝিঁ পোকা, দরজায় ধাক্কা, হাসি ও বজ্রপাত বাজবে
               </p>
             </div>
             <button
@@ -581,8 +420,163 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* Online-only Inworld AI TTS Test Lab */}
-      <InworldTtsLab />
+      {/* Collapsed-by-default technical details ("বিস্তারিত তথ্য") */}
+      <div className="gb-card overflow-hidden rounded-2xl">
+        <button
+          type="button"
+          onClick={() => setDetailsOpen((prev) => !prev)}
+          aria-expanded={detailsOpen}
+          className="flex min-h-[56px] w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left hover:bg-[var(--gb-surface-alt)] sm:px-6"
+        >
+          <span className="font-serif text-base font-bold text-[var(--gb-text)]">
+            বিস্তারিত তথ্য
+          </span>
+          <ChevronDown
+            className={`h-5 w-5 shrink-0 text-[var(--gb-text-muted)] transition-transform duration-200 ${
+              detailsOpen ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+
+        {detailsOpen && (
+          <div className="space-y-4 border-t border-[var(--gb-border)] p-5 text-xs leading-relaxed sm:p-6">
+            <div className="flex items-start gap-3">
+              <CheckCircle2
+                className={`mt-0.5 h-5 w-5 shrink-0 ${
+                  autoReady
+                    ? 'text-[var(--gb-success)]'
+                    : 'text-[var(--gb-text-muted)]'
+                }`}
+              />
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-[var(--gb-text)]">
+                  ইঞ্জিন ক্রম ও ক্যাশ নীতি
+                </p>
+                <p className="text-[var(--gb-text-secondary)]">
+                  স্বয়ংক্রিয় (auto) মোডে সক্রিয় ক্রম:{' '}
+                  {[
+                    serverGeminiAvailable ? 'Gemini TTS' : null,
+                    serverCartesiaAvailable ? 'Cartesia Sonic' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' → ') || 'কোনো সার্ভার ইঞ্জিন পাওয়া যায়নি'}
+                  । Gemini, Cartesia ও ম্যানুয়াল Edge TTS অডিও তৈরি হলে ফোনে ও সার্ভারে স্থায়ীভাবে ক্যাশ থাকে এবং পরে অফলাইনে চলে। Edge TTS, Google Free ও ডিভাইস TTS স্বয়ংক্রিয় মোডে চলে না—শুধু সেটিংস থেকে ম্যানুয়ালি বেছে নিলে চলে।
+                </p>
+                <p className="text-[var(--gb-text-muted)]">
+                  ম্যানুয়াল Edge TTS ({serverEdgeAvailable ? 'সচল' : 'বন্ধ'}): নারী <span className="font-mono">bn-BD-NabanitaNeural</span>, পুরুষ{' '}
+                  <span className="font-mono">bn-BD-PradeepNeural</span> (MP3, কোনো API কী লাগে না)।
+                </p>
+              </div>
+            </div>
+
+            {freeApisStatus && (
+              <div className="grid gap-4 border-t border-[var(--gb-border)] pt-4">
+                {freeApisStatus.providers && freeApisStatus.providers.length > 0 && (
+                  <div>
+                    <p className="mb-2 font-bold text-[var(--gb-accent)]">
+                      অডিও স্টুডিও প্রোভাইডার তালিকা ({freeApisStatus.providers.length}টি)
+                    </p>
+                    <div className="space-y-2">
+                      {freeApisStatus.providers.map((prov) => (
+                        <div
+                          key={prov.id}
+                          className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-bold text-[var(--gb-text)]">
+                              {prov.name}
+                            </span>
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                prov.offlineStorage
+                                  ? 'bg-[var(--gb-success)]/15 text-[var(--gb-success)]'
+                                  : 'bg-[var(--gb-danger)]/15 text-[var(--gb-danger)]'
+                              }`}
+                            >
+                              {prov.offlineStorage ? 'অফলাইন সাপোর্টেড' : 'শুধু অনলাইন'}
+                            </span>
+                          </div>
+                          <p className="mt-1 font-mono text-[10px] text-[var(--gb-text-muted)]">
+                            মডেল: {prov.model} · ভাষা: {prov.language}
+                          </p>
+                          <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[var(--gb-text-secondary)]">
+                            <span>
+                              বাংলা:{' '}
+                              {prov.bengaliStatus === 'supported'
+                                ? 'সমর্থিত'
+                                : 'যাচাইকৃত নয়'}
+                            </span>
+                            <span>
+                              অনলাইন তৈরি:{' '}
+                              {prov.onlineGeneration === 'available'
+                                ? 'প্রস্তুত'
+                                : prov.onlineGeneration === 'quota_limited'
+                                  ? 'কোটা সীমিত (429)'
+                                  : prov.onlineGeneration === 'session_only'
+                                    ? 'সেশন প্রয়োজন'
+                                    : prov.onlineGeneration === 'unsupported'
+                                      ? 'অসমর্থিত'
+                                      : 'কী সেট নেই'}
+                            </span>
+                            <span>প্রিভিউ: {prov.voicePreview ? 'উপলব্ধ' : 'নেই'}</span>
+                          </div>
+                          {prov.note && (
+                            <p className="mt-1 text-[10px] leading-snug text-[var(--gb-text-muted)]">
+                              {prov.note}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <p className="mb-2 font-bold text-[var(--gb-accent)]">
+                    ভয়েস / TTS API ({freeApisStatus.freeApis.tts.length}টি)
+                  </p>
+                  <ul className="divide-y divide-[var(--gb-border)] overflow-hidden rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]">
+                    {freeApisStatus.freeApis.tts.map((item) => (
+                      <li
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2"
+                      >
+                        <span className="font-medium text-[var(--gb-text)]">
+                          {item.name}
+                        </span>
+                        <span className="font-mono text-[11px] font-semibold text-[var(--gb-success)]">
+                          {item.tier}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div>
+                  <p className="mb-2 font-bold text-[var(--gb-accent)]">
+                    অনুবাদ / ডাবিং API ({freeApisStatus.freeApis.translation.length}টি)
+                  </p>
+                  <ul className="divide-y divide-[var(--gb-border)] overflow-hidden rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]">
+                    {freeApisStatus.freeApis.translation.map((item) => (
+                      <li
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2"
+                      >
+                        <span className="font-medium text-[var(--gb-text)]">
+                          {item.name}
+                        </span>
+                        <span className="font-mono text-[11px] font-semibold text-[var(--gb-success)]">
+                          {item.tier}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </section>
   );
 }
