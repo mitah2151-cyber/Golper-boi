@@ -271,7 +271,9 @@ export async function checkAutoEnginesAvailable(
   if (Capacitor.isNativePlatform() && !apiBase) return false;
   const status = await fetchServerFreeApiStatus(forceRefresh);
   return Boolean(
-    status.serverGeminiAvailable || status.serverCartesiaAvailable
+    status.serverGeminiAvailable ||
+      status.serverCartesiaAvailable ||
+      status.serverEdgeAvailable !== false
   );
 }
 

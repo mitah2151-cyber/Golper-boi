@@ -2180,6 +2180,27 @@ async function synthesizeSceneCore(
           fromServerCache: true,
         };
       }
+      const g25fHash = buildSceneContentHash(parts, targetLangCode, 'g25f');
+      const cachedG25f = readServerAudioCache('gemini', g25fHash);
+      if (cachedG25f) {
+        return {
+          audioBase64: cachedG25f.audioBase64,
+          modelUsed: cachedG25f.modelUsed,
+          mimeType: cachedG25f.mimeType,
+          providerUsed: cachedG25f.providerUsed,
+          fromServerCache: true,
+        };
+      }
+      const cachedEdge = readServerAudioCache('edge', contentHash);
+      if (cachedEdge) {
+        return {
+          audioBase64: cachedEdge.audioBase64,
+          modelUsed: cachedEdge.modelUsed,
+          mimeType: cachedEdge.mimeType,
+          providerUsed: cachedEdge.providerUsed,
+          fromServerCache: true,
+        };
+      }
     }
   }
 
@@ -2193,9 +2214,10 @@ async function synthesizeSceneCore(
     };
   }
 
-  // In 'auto' mode, strictly prioritize: 1. Gemini -> 2. Cartesia Sonic (Edge TTS is manual-only)
+  // In 'auto' mode, prioritize: 1. Gemini (3.8) -> 2. Cartesia Sonic -> 3. Gemini 2.5 -> 4. Edge TTS
   // (Never auto-fallback to Google Free or Device TTS)
   let lastCartesiaErr: unknown = null;
+  let lastGemini25Err: unknown = null;
   let lastEdgeErr: unknown = null;
 
   const speakerVoiceMap = new Map<string, string>();
@@ -2366,7 +2388,7 @@ async function synthesizeSceneCore(
     throw lastGeminiErr;
   }
 
-  // 2. In 'auto' mode, when Gemini is unavailable / out of credits / failed, fall back to Cartesia Sonic TTS (Edge TTS is manual-only)
+  // 2. In 'auto' mode, fall back to Cartesia Sonic TTS
   if (
     preferredProvider === 'auto' &&
     getServerCartesiaKey() &&
@@ -2393,36 +2415,125 @@ async function synthesizeSceneCore(
       if (errStatus === 401 || errStatus === 402 || errStatus === 403) {
         cartesiaAutoCooldownUntil = Date.now() + 5 * 60 * 1000;
       }
-      // Strictly never fall through to Edge TTS or Google Free TTS in auto mode
     }
   }
 
-  // Strictly NO fallback to Edge TTS or Google Free TTS in 'auto' (Gemini + Cartesia) mode!
+  // 3. In 'auto' mode, fall back to Gemini 2.5 (Flash -> Pro) if key is valid
+  const parsedPrimaryGemini = lastGeminiErr
+    ? parseGeminiError(lastGeminiErr, getServerGeminiKey())
+    : null;
+  const geminiKeyUsableFor25 =
+    Boolean(getServerGeminiKey()) &&
+    parsedPrimaryGemini?.errorCode !== 'invalid_api_key' &&
+    parsedPrimaryGemini?.errorCode !== 'permission_error';
+
+  if (preferredProvider === 'auto' && geminiKeyUsableFor25) {
+    const { ttsAi } = getGeminiClients();
+    const fallback25Models: Array<{ model: GeminiTtsModelId; tag: 'g25f' | 'g25p' }> = [
+      { model: GEMINI_25_FLASH_MODEL, tag: 'g25f' },
+      { model: GEMINI_25_PRO_MODEL, tag: 'g25p' },
+    ];
+    for (const candidate of fallback25Models) {
+      const cooldownUntil = geminiModelCooldownUntil.get(candidate.model) ?? 0;
+      if (Date.now() < cooldownUntil) continue;
+      try {
+        const audioBase64 = await synthesizeWithGeminiModel({
+          ttsAi,
+          model: candidate.model,
+          parts,
+          uniqueSpeakers,
+          langPrefix,
+          targetLanguageCode: targetLangCode,
+        });
+        geminiModelCooldownUntil.delete(candidate.model);
+        const hash25 = buildSceneContentHash(parts, targetLangCode, candidate.tag);
+        writeServerAudioCache('gemini', hash25, {
+          audioBase64,
+          modelUsed: candidate.model,
+          mimeType: 'audio/wav',
+          providerUsed: candidate.model,
+          createdAt: new Date().toISOString(),
+        });
+        return {
+          audioBase64,
+          modelUsed: candidate.model,
+          mimeType: 'audio/wav',
+          providerUsed: candidate.model,
+          fromServerCache: false,
+        };
+      } catch (err) {
+        lastGemini25Err = err;
+        const parsed = parseGeminiError(err, getServerGeminiKey());
+        if (parsed.status === 429) {
+          const cooldownMs =
+            parsed.quotaType === 'RPD'
+              ? 15 * 60_000
+              : Math.min(90_000, Math.max(30_000, (parsed.retryAfterSeconds ?? 45) * 1000));
+          geminiModelCooldownUntil.set(candidate.model, Date.now() + cooldownMs);
+        } else if (parsed.errorCode === 'network_error' || parsed.status >= 500) {
+          geminiModelCooldownUntil.set(candidate.model, Date.now() + 2 * 60_000);
+        } else if (
+          parsed.errorCode === 'insufficient_credits' ||
+          parsed.errorCode === 'invalid_api_key' ||
+          parsed.errorCode === 'permission_error'
+        ) {
+          break;
+        }
+      }
+    }
+  }
+
+  // 4. In 'auto' mode, final fallback to Edge TTS (no API key needed, persistent MP3 cache)
+  if (preferredProvider === 'auto') {
+    try {
+      const edgeRes = await synthesizeWithEdgeTts(parts, targetLangCode);
+      writeServerAudioCache('edge', contentHash, {
+        audioBase64: edgeRes.audioBase64,
+        modelUsed: edgeRes.modelUsed,
+        mimeType: edgeRes.mimeType,
+        providerUsed: EDGE_TTS_MODEL_ID,
+        createdAt: new Date().toISOString(),
+      });
+      return {
+        ...edgeRes,
+        providerUsed: EDGE_TTS_MODEL_ID,
+        fromServerCache: false,
+      };
+    } catch (err) {
+      lastEdgeErr = err;
+    }
+  }
+
   const parsedGemini = lastGeminiErr
     ? parseGeminiError(lastGeminiErr, getServerGeminiKey())
     : null;
   const parsedCartesia = lastCartesiaErr
     ? parseProviderError(lastCartesiaErr, 'Cartesia TTS', getServerCartesiaKey())
     : null;
+  const parsedGemini25 = lastGemini25Err
+    ? parseGeminiError(lastGemini25Err, getServerGeminiKey())
+    : null;
 
   const reasons: string[] = [];
   if (parsedGemini) reasons.push(parsedGemini.messageBn);
   if (parsedCartesia) reasons.push(parsedCartesia.messageBn);
-  const finalStatus = parsedGemini?.status ?? parsedCartesia?.status ?? 502;
+  if (parsedGemini25 && !parsedGemini) reasons.push(parsedGemini25.messageBn);
+  if (lastEdgeErr instanceof Error) reasons.push(`Edge TTS: ${lastEdgeErr.message}`);
+  const finalStatus = parsedGemini?.status ?? parsedCartesia?.status ?? parsedGemini25?.status ?? 502;
   const finalCode =
-    parsedGemini?.errorCode ?? parsedCartesia?.errorCode ?? 'server_error';
+    parsedGemini?.errorCode ?? parsedCartesia?.errorCode ?? parsedGemini25?.errorCode ?? 'server_error';
 
   throw Object.assign(
     new Error(
       reasons.length > 0
-        ? `${reasons.join(' ')} (অন্য ইঞ্জিনে স্বয়ংক্রিয়ভাবে যাওয়া হয়নি।)`
-        : 'Gemini ও Cartesia কোনো ইঞ্জিন থেকেই অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন বা সেটিংস থেকে অন্য ইঞ্জিন বেছে নিন।'
+        ? reasons.join(' ')
+        : 'Gemini, Cartesia, Gemini 2.5 ও Edge কোনো ইঞ্জিন থেকেই অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন।'
     ),
     {
       status: finalStatus,
       errorCode: finalCode,
-      quotaType: parsedGemini?.quotaType,
-      retryAfterSeconds: parsedGemini?.retryAfterSeconds,
+      quotaType: parsedGemini?.quotaType ?? parsedGemini25?.quotaType,
+      retryAfterSeconds: parsedGemini?.retryAfterSeconds ?? parsedGemini25?.retryAfterSeconds,
     }
   );
 }
@@ -2890,7 +3001,7 @@ async function createApp() {
         return;
       }
 
-      // 'auto' or 'gemini' preview: try Gemini FIRST, then Cartesia (Edge TTS is manual-only)
+      // 'auto' or 'gemini' preview: Gemini -> Cartesia -> Gemini 2.5 -> Edge TTS
       if (getServerGeminiKey()) {
         try {
           const { ttsAi } = getGeminiClients();
@@ -2927,6 +3038,46 @@ async function createApp() {
           if (errStatus === 401 || errStatus === 402 || errStatus === 403) {
             cartesiaAutoCooldownUntil = Date.now() + 5 * 60 * 1000;
           }
+        }
+      }
+
+      if (preferred === 'auto' && getServerGeminiKey()) {
+        try {
+          const { ttsAi } = getGeminiClients();
+          const audioBase64 = await synthesizeWithGeminiModel({
+            ttsAi,
+            model: GEMINI_25_FLASH_MODEL,
+            parts,
+            uniqueSpeakers: [{ speakerTag: 'Preview', voiceName }],
+            langPrefix: targetLang.startsWith('bn')
+              ? 'Speak naturally in clear Bangladeshi Bengali (বাংলা). '
+              : '',
+            targetLanguageCode: targetLang,
+          });
+          res.json({
+            audioBase64,
+            modelUsed: GEMINI_25_FLASH_MODEL,
+            mimeType: 'audio/wav',
+            providerUsed: GEMINI_25_FLASH_MODEL,
+            ephemeral: true,
+          });
+          return;
+        } catch {
+          // Fall through to Edge TTS preview
+        }
+      }
+
+      if (preferred === 'auto') {
+        try {
+          const edgeRes = await synthesizeWithEdgeTts(previewParts, targetLang);
+          res.json({
+            ...edgeRes,
+            providerUsed: EDGE_TTS_MODEL_ID,
+            ephemeral: true,
+          });
+          return;
+        } catch {
+          // Fall through to 503
         }
       }
 

@@ -1442,7 +1442,9 @@ export function useAudioDramaPlayer(
 
         if (voiceSourcePreference === 'auto') {
           const autoReady = Boolean(
-            status.serverGeminiAvailable || status.serverCartesiaAvailable
+            status.serverGeminiAvailable ||
+              status.serverCartesiaAvailable ||
+              status.serverEdgeAvailable !== false
           );
           if (!autoReady) {
             setIsLoading(false);
@@ -1450,7 +1452,7 @@ export function useAudioDramaPlayer(
             setPlaybackState('failed');
             void clearLockScreenNotification();
             setError(
-              'সার্ভার থেকে Gemini বা Cartesia ইঞ্জিন সাড়া দিচ্ছে না (নেটওয়ার্ক ধীর বা API কী অনুপস্থিত থাকতে পারে)। আবার চেষ্টা করুন অথবা সেটিংস থেকে ম্যানুয়াল ইঞ্জিন বেছে নিন।'
+              'সার্ভার থেকে কোনো ভয়েস ইঞ্জিন সাড়া দিচ্ছে না। আবার চেষ্টা করুন।'
             );
             return;
           }

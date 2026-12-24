@@ -41,12 +41,12 @@ const VOICE_ENGINE_OPTIONS: Array<{
   value: VoiceSourcePreference;
   title: string;
 }> = [
-  { value: 'auto', title: 'স্বয়ংক্রিয়' },
+  { value: 'auto', title: 'Gemini → Cartesia (ডিফল্ট)' },
   { value: 'gemini', title: 'Gemini TTS' },
+  { value: 'cartesia', title: 'Cartesia Sonic' },
   { value: 'gemini_25_flash', title: 'Gemini 2.5 Flash' },
   { value: 'gemini_25_pro', title: 'Gemini 2.5 Pro' },
   { value: 'edge', title: 'Edge TTS (বাংলা)' },
-  { value: 'cartesia', title: 'Cartesia Sonic' },
   { value: 'google_free', title: 'Google Free' },
   { value: 'device', title: 'ডিভাইস TTS' },
 ];
@@ -132,7 +132,7 @@ export function SettingsView({
 
   const activeEngineLabel =
     VOICE_ENGINE_OPTIONS.find((o) => o.value === voiceSourcePreference)
-      ?.title ?? 'স্বয়ংক্রিয়';
+      ?.title ?? 'Gemini → Cartesia (ডিফল্ট)';
   const activeAudioLangLabel =
     AUDIO_LANGUAGE_OPTIONS.find((o) => o.code === audioLanguage)?.nativeLabel ??
     'বাংলা';
@@ -376,14 +376,16 @@ export function SettingsView({
                 ইঞ্জিন ক্রম ও ক্যাশ নীতি
               </p>
               <p className="gb-text-meta text-[var(--gb-text-secondary)]">
-                স্বয়ংক্রিয় (auto) মোডে ক্রম:{' '}
+                ডিফল্ট ক্রম:{' '}
                 {[
                   serverGeminiAvailable ? 'Gemini TTS' : null,
                   serverCartesiaAvailable ? 'Cartesia Sonic' : null,
+                  serverGeminiAvailable ? 'Gemini 2.5' : null,
+                  serverEdgeAvailable ? 'Edge TTS' : null,
                 ]
                   .filter(Boolean)
                   .join(' → ') || 'কোনো সার্ভার ইঞ্জিন পাওয়া যায়নি'}
-                । Gemini, Cartesia ও ম্যানুয়াল Edge TTS অডিও ক্যাশ হয় এবং
+                । Gemini, Cartesia, Gemini 2.5 ও Edge TTS অডিও ক্যাশ হয় এবং
                 অফলাইনে চলে।
               </p>
               <p className="gb-text-meta text-[var(--gb-text-muted)]">
