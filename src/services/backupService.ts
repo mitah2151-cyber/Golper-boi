@@ -24,6 +24,17 @@ import {
   listAudioCacheRecords,
   saveStoryToDb,
 } from './localDatabase';
+import { scheduleIncrementalAutoBackup } from './autoBackupService';
+import {
+  exportAllPlaybackHistoryState,
+  importPlaybackHistoryState,
+  type PlaybackHistoryMap,
+} from '../utils/playbackHistory';
+import {
+  type AllVoiceLocks,
+  exportAllVoiceLocks,
+  importVoiceLocks,
+} from './voiceLockService';
 
 export interface BackupManifest {
   format: 'madam-audiobook-backup-v1';
@@ -40,6 +51,8 @@ export interface BackupInspection {
   audioRecords: AudioCacheRecord[];
   newStories: AudioStory[];
   duplicateStories: AudioStory[];
+  voiceLocks?: AllVoiceLocks;
+  playbackHistory?: { history?: PlaybackHistoryMap; lastStoryId?: string | null };
   zipInstance: JSZip;
 }
 
@@ -90,6 +103,43 @@ const SPEAKER_TAG_MAP: Record<string, string> = {
   'গ্রামের মানুষ': 'Villager',
   বিষ্ণু: 'Bishnu',
   নকুল: 'Nokul',
+  সোলায়মান: 'Solaiman',
+  সোলায়মান: 'Solaiman',
+  লোকটা: 'Traveler',
+  'হাবিব মিয়া': 'HabibMia',
+  'হাবিব মিয়া': 'HabibMia',
+  জামাই: 'Jamai',
+  শ্বশুর: 'FatherInLaw',
+  বস: 'Boss',
+  'মেয়ে ১': 'Girl1',
+  'মেয়ে ১': 'Girl1',
+  'মেয়ে ২': 'Girl2',
+  'মেয়ে ২': 'Girl2',
+  'মেয়ে ৩': 'Girl3',
+  'মেয়ে ৩': 'Girl3',
+  হেলপার: 'Helper',
+  গার্লফ্রেন্ড: 'Girlfriend',
+  সাহেব: 'Saheb',
+  'এয়ার হোস্টেস': 'AirHostess',
+  'এয়ার হোস্টেস': 'AirHostess',
+  লোক: 'Man',
+  আব্বু: 'Abbu',
+  আব্বা: 'Abba',
+  অতিথি: 'Guest',
+  চাচা: 'Uncle',
+  ভদ্রলোক: 'Gentleman',
+  সাংবাদিক: 'Journalist',
+  'পিচ্চি মেয়ে': 'LittleGirl',
+  'পিচ্চি মেয়ে': 'LittleGirl',
+  'মেয়ের বাবা': 'GirlsFather',
+  'মেয়ের বাবা': 'GirlsFather',
+  প্রেমিকা: 'Lover',
+  নাবিলা: 'Nabila',
+  'নাবিলার মা': 'NabilasMom',
+  নাসির: 'Nasir',
+  বুয়া: 'Maid',
+  বুয়া: 'Maid',
+  কুলসুম: 'Kulsum',
 };
 
 function toSafeTag(speaker: string): string {
@@ -238,6 +288,7 @@ export async function downloadStoryAudioOfflineBatch(params: {
       mimeType,
     });
     downloaded++;
+    scheduleIncrementalAutoBackup('audio_saved');
   }
 
   return { downloaded, skippedCached, totalScenes };
@@ -276,6 +327,11 @@ export async function exportBackupZip(options: {
 
   zip.file('manifest.json', JSON.stringify(manifest, null, 2));
   zip.file('stories.json', JSON.stringify(stories, null, 2));
+  zip.file('voice_locks.json', JSON.stringify(exportAllVoiceLocks(), null, 2));
+  zip.file(
+    'playback_history.json',
+    JSON.stringify(exportAllPlaybackHistoryState(), null, 2)
+  );
 
   if (includeAudio && audioRecords.length > 0) {
     zip.file('audio_index.json', JSON.stringify(audioRecords, null, 2));
@@ -412,6 +468,18 @@ export async function inspectBackupZipFile(
     }
   }
 
+  const voiceLocksFile = zipInstance.file('voice_locks.json');
+  const voiceLocks = voiceLocksFile
+    ? (JSON.parse(await voiceLocksFile.async('string')) as AllVoiceLocks)
+    : undefined;
+  const playbackFile = zipInstance.file('playback_history.json');
+  const playbackHistory = playbackFile
+    ? (JSON.parse(await playbackFile.async('string')) as {
+        history?: PlaybackHistoryMap;
+        lastStoryId?: string | null;
+      })
+    : undefined;
+
   onProgress?.(40, 'ব্যাকআপ বিশ্লেষণ সম্পন্ন');
   return {
     manifest,
@@ -419,6 +487,8 @@ export async function inspectBackupZipFile(
     audioRecords,
     newStories,
     duplicateStories,
+    voiceLocks,
+    playbackHistory,
     zipInstance,
   };
 }
@@ -487,6 +557,13 @@ export async function applyBackupImport(params: {
     }
     const pct = 60 + Math.round(((i + 1) / totalAudio) * 38);
     onProgress?.(pct, `অডিও (.wav) পুনঃস্থাপন হচ্ছে (${i + 1}/${totalAudio})...`);
+  }
+
+  if (inspection.voiceLocks) {
+    importVoiceLocks(inspection.voiceLocks, true);
+  }
+  if (inspection.playbackHistory) {
+    importPlaybackHistoryState(inspection.playbackHistory);
   }
 
   onProgress?.(100, 'ইমপোর্ট সম্পন্ন হয়েছে');

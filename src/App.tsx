@@ -48,6 +48,11 @@ import {
   restoreDeletedBuiltinStories,
   saveStoryToDb,
 } from './services/localDatabase';
+import { scheduleIncrementalAutoBackup } from './services/autoBackupService';
+import {
+  ensureStoryVoiceLocks,
+  removeStoryVoiceLocks,
+} from './services/voiceLockService';
 
 type AppTab = 'player' | 'library' | 'backup' | 'settings';
 
@@ -205,9 +210,13 @@ export default function App() {
     };
   }, [refreshStorageSummary]);
 
-  const player = useAudioDramaPlayer(stories, () => {
-    void refreshStorageSummary();
-  });
+  const player = useAudioDramaPlayer(
+    stories,
+    () => {
+      void refreshStorageSummary();
+    },
+    dbInitialized
+  );
 
   // Handle Android hardware Back button
   useEffect(() => {
@@ -252,8 +261,10 @@ export default function App() {
 
   const handleSaveNewStory = useCallback(
     async (story: AudioStory) => {
+      ensureStoryVoiceLocks(story);
       await saveStoryToDb(story);
       await refreshAllData();
+      scheduleIncrementalAutoBackup('story_added');
       player.selectStory(story.id, false);
       setActiveTab('player');
       // Immediately convert the uploaded story into cached offline audio without requiring playback
@@ -278,8 +289,10 @@ export default function App() {
           );
         }
       }
+      ensureStoryVoiceLocks(updatedStory);
       await saveStoryToDb(updatedStory);
       await refreshAllData();
+      scheduleIncrementalAutoBackup('story_updated');
       if (changedTrackIds && changedTrackIds.length > 0) {
         player.enqueueStoryAudioBuild(updatedStory, changedTrackIds, {
           forceRegenerate: true,
@@ -318,8 +331,11 @@ export default function App() {
         subtitle: `${target.tracks.length + newTracks.length} পর্বের অডিওবুক`,
       };
 
+      // Preserve locked voices for existing characters; assign deterministic locks only to new characters
+      ensureStoryVoiceLocks(updatedStory);
       await saveStoryToDb(updatedStory);
       await refreshAllData();
+      scheduleIncrementalAutoBackup('episode_appended');
       player.enqueueStoryAudioBuild(
         updatedStory,
         newTracks.map((t) => t.id)
@@ -342,10 +358,13 @@ export default function App() {
         );
       }
       await deleteStoryFromDb(storyId);
+      removeStoryVoiceLocks(storyId);
       const remaining = await refreshAllData();
+      scheduleIncrementalAutoBackup('story_deleted');
       if (player.activeStory?.id === storyId && remaining.length > 0) {
         player.selectStory(remaining[0].id, false);
       }
+      player.forgetStoryHistory(storyId);
     },
     [player, refreshAllData, stories]
   );
@@ -397,8 +416,14 @@ export default function App() {
   const showErrorOnViewedTrack =
     viewingPlayingTrack || player.playbackState === 'failed';
 
+  const isPlayerTab = activeTab === 'player';
+
   return (
-    <div className="flex min-h-screen w-full flex-col bg-[var(--gb-bg)] text-[var(--gb-text)]">
+    <div
+      className={`flex w-full flex-col bg-[var(--gb-bg)] text-[var(--gb-text)] ${
+        isPlayerTab ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+      }`}
+    >
       {showSplash && (
         <BookSplashScreen
           ready={dbInitialized}
@@ -406,7 +431,7 @@ export default function App() {
         />
       )}
       {/* Unified Minimal Header */}
-      <header className="sticky top-0 z-30 border-b border-[var(--gb-border)] bg-[var(--gb-bg)]/90 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+      <header className="sticky top-0 z-30 shrink-0 border-b border-[var(--gb-border)] bg-[var(--gb-bg)]/90 pt-[env(safe-area-inset-top)] backdrop-blur-md">
         <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
           {/* Left: Wordmark */}
           <button
@@ -549,12 +574,20 @@ export default function App() {
 
       {/* Main Responsive Content */}
       <main
-        className={`mx-auto w-full max-w-6xl flex-1 px-4 pt-6 sm:px-6 sm:pt-8 ${
-          showMiniPlayer ? 'pb-44 lg:pb-28' : 'pb-28 lg:pb-12'
+        className={`mx-auto w-full max-w-6xl flex-1 px-4 sm:px-6 ${
+          isPlayerTab
+            ? `flex min-h-0 flex-col overflow-hidden pt-2 ${
+                showMiniPlayer
+                  ? 'pb-[calc(132px+env(safe-area-inset-bottom))] lg:pb-24'
+                  : 'pb-[calc(68px+env(safe-area-inset-bottom))] lg:pb-4'
+              }`
+            : `pt-6 sm:pt-8 ${
+                showMiniPlayer ? 'pb-44 lg:pb-28' : 'pb-28 lg:pb-12'
+              }`
         }`}
       >
         {cleanupNotice && (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] px-4 py-2.5">
+          <div className="mb-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] px-4 py-2.5">
             <span className="gb-text-meta truncate text-[var(--gb-text-secondary)]">
               {cleanupNotice}
             </span>
@@ -572,7 +605,12 @@ export default function App() {
             {strings.loadingLibrary}
           </div>
         ) : (
-          <div key={activeTab} className="gb-tab-enter">
+          <div
+            key={activeTab}
+            className={`gb-tab-enter ${
+              isPlayerTab ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : ''
+            }`}
+          >
             {activeTab === 'player' ? (
               <AudioPlayerShell
                 stories={stories}
@@ -656,6 +694,7 @@ export default function App() {
                 onDeleteTrackAudio={(trackId) => void handleDeleteTrackAudio(trackId)}
                 onDismissFallbackNotice={player.dismissFallbackNotice}
                 onClearError={player.clearError}
+                onRestartStory={player.restartStoryFromBeginning}
               />
             ) : activeTab === 'library' ? (
               <StoriesLibraryView
@@ -740,6 +779,10 @@ export default function App() {
                 onChangeAmbienceVolume={player.updateAmbienceVolume}
                 onPreviewAmbience={player.previewAmbience}
                 onToggleAutoAdvance={() => player.setAutoAdvance((v) => !v)}
+                onRestoreComplete={async () => {
+                  await refreshAllData();
+                  await player.reloadPlaybackHistoryFromStorage();
+                }}
               />
             )}
           </div>

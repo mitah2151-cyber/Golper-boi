@@ -28,6 +28,14 @@ import {
   PETNIR_JAMAI_STORY,
   PETNIR_JAMAI_VOICE_CAST,
 } from './petnirJamaiStory';
+import {
+  SOLAIMANER_PORA_STORY,
+  SOLAIMANER_PORA_VOICE_CAST,
+} from './solaimanerPoraStory';
+import {
+  HAWAI_MITHAI_STORIES,
+  HAWAI_MITHAI_VOICE_CAST,
+} from './hawaiMithaiStories';
 
 function estimateTrackSeconds(cues: ScriptCue[]): number {
   const totalChars = cues.reduce((sum, c) => sum + c.text.length, 0);
@@ -63,6 +71,8 @@ export const BUILTIN_STORIES: AudioStory[] = [
   EK_MUTHO_BHALOBASHA_STORY,
   OSHORIRI_STORY,
   NOKUL_STORY,
+  SOLAIMANER_PORA_STORY,
+  ...HAWAI_MITHAI_STORIES,
 ];
 
 const ALL_KNOWN_VOICE_CAST = [
@@ -71,6 +81,8 @@ const ALL_KNOWN_VOICE_CAST = [
   ...EK_MUTHO_BHALOBASHA_VOICE_CAST,
   ...OSHORIRI_VOICE_CAST,
   ...NOKUL_VOICE_CAST,
+  ...SOLAIMANER_PORA_VOICE_CAST,
+  ...HAWAI_MITHAI_VOICE_CAST,
 ];
 
 export function isFemaleVoiceName(voice: PrebuiltVoiceName): boolean {

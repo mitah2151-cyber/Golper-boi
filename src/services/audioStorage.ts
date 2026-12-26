@@ -494,6 +494,7 @@ export async function saveSceneAudioToStorage(params: {
 
 export interface ResolvedAudioSource {
   url: string;
+  nativeUri?: string;
   isObjectUrl: boolean;
   record: AudioCacheRecord;
 }
@@ -534,6 +535,7 @@ export async function resolveCachedSceneAudio(
       });
       return {
         url: Capacitor.convertFileSrc(uriRes.uri),
+        nativeUri: uriRes.uri,
         isObjectUrl: false,
         record,
       };

@@ -1,5 +1,18 @@
-import { Check, ChevronDown, Moon, Sun, Volume2 } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import {
+  Check,
+  ChevronDown,
+  FolderOpen,
+  HardDriveUpload,
+  Loader2,
+  Moon,
+  RefreshCw,
+  RotateCcw,
+  Sun,
+  Upload,
+  Volume2,
+} from 'lucide-react';
+import { type ChangeEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { AppStrings } from '../data/i18n';
 import {
   AUDIO_LANGUAGE_OPTIONS,
@@ -8,6 +21,16 @@ import {
   type UiLanguageCode,
 } from '../data/languages';
 import type { VoiceSourcePreference } from '../hooks/useAudioDramaPlayer';
+import {
+  type AutoBackupMetadata,
+  loadAutoBackupMeta,
+  loadAutoBackupMetaAsync,
+  restoreFromBackupFiles,
+  restoreFromNativeDocumentsBackup,
+  runIncrementalAutoBackup,
+  setAutoBackupEnabled,
+  subscribeAutoBackupMeta,
+} from '../services/autoBackupService';
 import type { ServerFreeApiStatus } from '../services/geminiTtsClient';
 
 export type ThemeMode = 'dark' | 'light';
@@ -35,6 +58,7 @@ interface SettingsViewProps {
   onChangeAmbienceVolume: (volume: number) => void;
   onPreviewAmbience: () => void;
   onToggleAutoAdvance: () => void;
+  onRestoreComplete?: () => Promise<void>;
 }
 
 const VOICE_ENGINE_OPTIONS: Array<{
@@ -51,7 +75,21 @@ const VOICE_ENGINE_OPTIONS: Array<{
   { value: 'device', title: 'ডিভাইস TTS' },
 ];
 
-type SettingsSection = 'voice' | 'appearance' | 'playback' | 'about';
+type SettingsSection = 'voice' | 'appearance' | 'playback' | 'backup' | 'about';
+
+function formatBackupTimestampBn(iso: string | null): string {
+  if (!iso) return 'এখনো হয়নি';
+  try {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return 'এখনো হয়নি';
+    return dt.toLocaleString('bn-BD', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+  } catch {
+    return iso.slice(0, 16).replace('T', ' ');
+  }
+}
 
 function AccordionSection({
   title,
@@ -122,12 +160,124 @@ export function SettingsView({
   onChangeAmbienceVolume,
   onPreviewAmbience,
   onToggleAutoAdvance,
+  onRestoreComplete,
 }: SettingsViewProps) {
   // All sections start collapsed by default
   const [openSection, setOpenSection] = useState<SettingsSection | null>(null);
+  const [backupMeta, setBackupMeta] = useState<AutoBackupMetadata>(() =>
+    loadAutoBackupMeta()
+  );
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupStatusText, setBackupStatusText] = useState<string | null>(null);
+  const [restorePanelOpen, setRestorePanelOpen] = useState(false);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreProgressText, setRestoreProgressText] = useState<string | null>(
+    null
+  );
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoreSummary, setRestoreSummary] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const isNative = Capacitor.isNativePlatform();
+
+  useEffect(() => {
+    let active = true;
+    void loadAutoBackupMetaAsync().then((meta) => {
+      if (active) setBackupMeta(meta);
+    });
+    const unsub = subscribeAutoBackupMeta((meta) => {
+      setBackupMeta(meta);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   const toggle = (key: SettingsSection) => {
     setOpenSection((prev) => (prev === key ? null : key));
+  };
+
+  const handleToggleAutoBackup = () => {
+    const next = setAutoBackupEnabled(!backupMeta.enabled);
+    setBackupMeta(next);
+    setBackupStatusText(null);
+  };
+
+  const handleRunBackupNow = async () => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    setBackupStatusText('ব্যাকআপ নেওয়া হচ্ছে...');
+    try {
+      const res = await runIncrementalAutoBackup({
+        reason: 'manual_settings',
+        forceEvenIfDisabled: true,
+      });
+      if (res.ok) {
+        setBackupStatusText(
+          res.addedAudioCount > 0
+            ? `নতুন ${res.addedAudioCount}টি অডিওসহ ব্যাকআপ সম্পন্ন।`
+            : 'সব অডিও আগেই ব্যাকআপ আছে — তথ্য হালনাগাদ হয়েছে।'
+        );
+      } else {
+        setBackupStatusText(null);
+      }
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreFileInput = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setRestoreError(null);
+    setRestoreSummary(null);
+    setRestoreBusy(true);
+    setRestoreProgressText('ব্যাকআপ পড়া হচ্ছে...');
+    try {
+      const res = await restoreFromBackupFiles(files, (_pct, label) => {
+        setRestoreProgressText(label);
+      });
+      await onRestoreComplete?.();
+      setRestoreSummary(
+        `${res.restoredStories}টি গল্প, ${res.restoredVoiceLockCharacters}টি গলা লক, ${res.restoredHistoryCount}টি অবস্থান ও ${res.restoredAudioCount}টি অডিও ফিরে এসেছে।`
+      );
+      setRestoreProgressText(null);
+    } catch (err) {
+      setRestoreError(
+        err instanceof Error ? err.message : 'ব্যাকআপ থেকে ফেরত আনা যায়নি।'
+      );
+      setRestoreProgressText(null);
+    } finally {
+      e.target.value = '';
+      setRestoreBusy(false);
+    }
+  };
+
+  const handleRestoreFromNativeDocs = async () => {
+    if (restoreBusy) return;
+    setRestoreError(null);
+    setRestoreSummary(null);
+    setRestoreBusy(true);
+    setRestoreProgressText('Documents/GolperBoi/ পড়া হচ্ছে...');
+    try {
+      const res = await restoreFromNativeDocumentsBackup((_pct, label) => {
+        setRestoreProgressText(label);
+      });
+      await onRestoreComplete?.();
+      setRestoreSummary(
+        `${res.restoredStories}টি গল্প, ${res.restoredVoiceLockCharacters}টি গলা লক, ${res.restoredHistoryCount}টি অবস্থান ও ${res.restoredAudioCount}টি অডিও ফিরে এসেছে।`
+      );
+      setRestoreProgressText(null);
+    } catch (err) {
+      setRestoreError(
+        err instanceof Error ? err.message : 'ব্যাকআপ ফোল্ডার পড়া যায়নি।'
+      );
+      setRestoreProgressText(null);
+    } finally {
+      setRestoreBusy(false);
+    }
   };
 
   const activeEngineLabel =
@@ -364,7 +514,157 @@ export function SettingsView({
           </div>
         </AccordionSection>
 
-        {/* 4. About the App — ALL technical/engine/model/API/cache details */}
+        {/* 4. Automatic Backup & Restore */}
+        <AccordionSection
+          title="স্বয়ংক্রিয় ব্যাকআপ"
+          summary={backupMeta.enabled ? 'চালু' : 'বন্ধ'}
+          open={openSection === 'backup'}
+          onToggle={() => toggle('backup')}
+        >
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <span className="gb-text-body text-[var(--gb-text)]">
+                অটো ব্যাকআপ (Documents/GolperBoi/)
+              </span>
+              <button
+                type="button"
+                onClick={handleToggleAutoBackup}
+                className={`gb-text-meta gb-btn-press min-h-[40px] min-w-[76px] cursor-pointer rounded-xl border px-3 font-bold ${
+                  backupMeta.enabled
+                    ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                    : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
+                }`}
+              >
+                {backupMeta.enabled ? strings.onText : strings.offText}
+              </button>
+            </div>
+
+            <div className="space-y-1 border-t border-[var(--gb-border)] pt-3">
+              <p className="gb-text-meta text-[var(--gb-text-secondary)]">
+                শেষ ব্যাকআপ: {formatBackupTimestampBn(backupMeta.lastBackupAt)}
+              </p>
+              {backupMeta.lastError && (
+                <p className="gb-text-meta text-[var(--gb-danger)]">
+                  ব্যর্থ: {backupMeta.lastError}
+                </p>
+              )}
+              {backupStatusText && (
+                <p className="gb-text-meta text-[var(--gb-success)]">
+                  {backupStatusText}
+                </p>
+              )}
+              {!isNative && (
+                <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                  ফোনের Documents/GolperBoi/ ফোল্ডারে অটো ব্যাকআপ Android অ্যাপে চলে।
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                disabled={backupBusy || restoreBusy}
+                onClick={() => void handleRunBackupNow()}
+                className="gb-text-meta gb-btn-press inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3.5 font-semibold text-[var(--gb-text)] disabled:opacity-50"
+              >
+                {backupBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <HardDriveUpload className="h-4 w-4" />
+                )}
+                <span>এখনই ব্যাকআপ</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={restoreBusy}
+                onClick={() => {
+                  setRestorePanelOpen((v) => !v);
+                  setRestoreError(null);
+                }}
+                className="gb-text-meta gb-btn-press inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-3.5 font-bold text-[var(--gb-accent-fg)] disabled:opacity-50"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>ব্যাকআপ থেকে ফেরত আনো</span>
+              </button>
+            </div>
+
+            {restorePanelOpen && (
+              <div className="space-y-2.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-3.5">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,.zip,application/json,application/zip"
+                  onChange={(e) => void handleRestoreFileInput(e)}
+                  className="hidden"
+                />
+                <input
+                  ref={folderInputRef}
+                  type="file"
+                  multiple
+                  {...({
+                    webkitdirectory: '',
+                    directory: '',
+                  } as Record<string, string>)}
+                  onChange={(e) => void handleRestoreFileInput(e)}
+                  className="hidden"
+                />
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={restoreBusy}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="gb-text-meta gb-btn-press inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-3 font-semibold text-[var(--gb-text)] disabled:opacity-50"
+                  >
+                    <Upload className="h-4 w-4 text-[var(--gb-accent)]" />
+                    <span>ফাইল বাছুন</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={restoreBusy}
+                    onClick={() => folderInputRef.current?.click()}
+                    className="gb-text-meta gb-btn-press inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-3 font-semibold text-[var(--gb-text)] disabled:opacity-50"
+                  >
+                    <FolderOpen className="h-4 w-4 text-[var(--gb-accent)]" />
+                    <span>ফোল্ডার বাছুন</span>
+                  </button>
+                </div>
+
+                {isNative && (
+                  <button
+                    type="button"
+                    disabled={restoreBusy}
+                    onClick={() => void handleRestoreFromNativeDocs()}
+                    className="gb-text-meta gb-btn-press inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-3 font-semibold text-[var(--gb-text-secondary)] disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Documents/GolperBoi/ থেকে সরাসরি</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {restoreProgressText && (
+              <p className="gb-text-meta flex items-center gap-2 text-[var(--gb-text-secondary)]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--gb-accent)]" />
+                <span>{restoreProgressText}</span>
+              </p>
+            )}
+            {restoreError && (
+              <p className="gb-text-meta text-[var(--gb-danger)]">
+                {restoreError}
+              </p>
+            )}
+            {restoreSummary && (
+              <p className="gb-text-meta text-[var(--gb-success)]">
+                {restoreSummary}
+              </p>
+            )}
+          </div>
+        </AccordionSection>
+
+        {/* 5. About the App — ALL technical/engine/model/API/cache details */}
         <AccordionSection
           title="অ্যাপ সম্পর্কে"
           open={openSection === 'about'}

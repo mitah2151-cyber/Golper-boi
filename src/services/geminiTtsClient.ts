@@ -11,6 +11,9 @@ export interface SceneSynthesisPart {
   gender?: 'male' | 'female';
   style: string;
   text: string;
+  engineVoices?: Partial<
+    Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro' | 'edge', string>
+  >;
 }
 
 export interface FreeApiCatalogItem {
@@ -671,6 +674,8 @@ export async function synthesizeSceneViaGeminiDirect(params: {
             targetLanguageLabel: langMeta.englishName,
             preferredTtsProvider: preferredProvider,
             forceRegenerate: Boolean(params.forceRegenerate),
+            primaryModel: model,
+            bengaliPronunciationBoost: effectiveLang.startsWith('bn'),
           }),
         },
         90_000
@@ -772,6 +777,9 @@ export async function previewVoiceSample(params: {
   deliveryMode?: 'STABLE' | 'BALANCED' | 'CREATIVE';
   timestampType?: 'WORD' | 'CHARACTER';
   audioFormat?: 'wav' | 'mp3';
+  engineVoices?: Partial<
+    Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro' | 'edge', string>
+  >;
 }): Promise<{
   audioBase64: string;
   mimeType: string;
@@ -809,6 +817,7 @@ export async function previewVoiceSample(params: {
           ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
           ...(params.timestampType ? { timestampType: params.timestampType } : {}),
           ...(params.audioFormat ? { audioFormat: params.audioFormat } : {}),
+          ...(params.engineVoices ? { engineVoices: params.engineVoices } : {}),
         }),
       },
       25_000

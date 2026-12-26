@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import { type ReactNode, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 
 interface BottomSheetProps {
   open: boolean;
@@ -9,17 +10,30 @@ interface BottomSheetProps {
   maxHeightClass?: string;
 }
 
+let openSheetLockCount = 0;
+let savedBodyOverflow = '';
+let savedHtmlOverflow = '';
+let savedBodyOverscroll = '';
+
 export function BottomSheet({
   open,
   title,
   onClose,
   children,
-  maxHeightClass = 'max-h-[82vh]',
+  maxHeightClass = 'max-h-[85dvh]',
 }: BottomSheetProps) {
   useEffect(() => {
     if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+
+    if (openSheetLockCount === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      savedHtmlOverflow = document.documentElement.style.overflow;
+      savedBodyOverscroll = document.body.style.overscrollBehavior;
+      document.documentElement.style.overflow = 'hidden';
+      document.body.style.overflow = 'hidden';
+      document.body.style.overscrollBehavior = 'none';
+    }
+    openSheetLockCount += 1;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -27,27 +41,32 @@ export function BottomSheet({
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
-      document.body.style.overflow = prevOverflow;
+      openSheetLockCount = Math.max(0, openSheetLockCount - 1);
+      if (openSheetLockCount === 0) {
+        document.documentElement.style.overflow = savedHtmlOverflow;
+        document.body.style.overflow = savedBodyOverflow;
+        document.body.style.overscrollBehavior = savedBodyOverscroll;
+      }
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+      className="fixed inset-0 z-[100] flex items-end justify-center sm:items-center sm:p-4"
     >
       <div
         onClick={onClose}
-        className="gb-sheet-backdrop absolute inset-0 bg-black/55 backdrop-blur-[2px]"
+        className="gb-sheet-backdrop fixed inset-0 touch-none bg-black/55 backdrop-blur-[2px]"
       />
 
       <div
-        className={`gb-sheet-panel relative flex w-full ${maxHeightClass} flex-col overflow-hidden rounded-t-3xl border border-[var(--gb-border)] bg-[var(--gb-surface)] text-[var(--gb-text)] shadow-2xl sm:max-w-md sm:rounded-3xl`}
+        className={`gb-sheet-panel relative z-10 flex w-full ${maxHeightClass} flex-col overflow-hidden rounded-t-3xl border border-[var(--gb-border)] bg-[var(--gb-surface)] text-[var(--gb-text)] shadow-2xl sm:max-w-md sm:rounded-3xl`}
       >
         {/* Mobile grab handle */}
         <div
@@ -70,11 +89,12 @@ export function BottomSheet({
           </button>
         </div>
 
-        {/* Scrollable body */}
-        <div className="flex-1 overflow-y-auto px-5 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+        {/* Single scrollable body */}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4 pb-[calc(2rem+env(safe-area-inset-bottom))]">
           {children}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

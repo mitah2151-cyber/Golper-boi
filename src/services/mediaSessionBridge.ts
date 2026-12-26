@@ -1,19 +1,91 @@
 import { Capacitor, type PluginListenerHandle, registerPlugin } from '@capacitor/core';
 
+export interface NativeAudioEventPayload {
+  eventType:
+    | 'nativeTimeUpdate'
+    | 'nativeState'
+    | 'nativeTrackAdvanced'
+    | 'nativeAudioEnded'
+    | 'nativeAudioError';
+  token: number;
+  storyId: string;
+  trackId: string;
+  trackIndex: number;
+  blockIndex: number;
+  isPlaying: boolean;
+  positionMs: number;
+  durationMs: number;
+  errorMsg?: string;
+}
+
+export interface NativePlayTrackOptions {
+  uri: string;
+  title: string;
+  subtitle: string;
+  storyId: string;
+  trackId: string;
+  trackIndex: number;
+  blockIndex: number;
+  token: number;
+  seekMs?: number;
+  rate?: number;
+  volume?: number;
+}
+
+export interface NativeNextTrackOptions {
+  uri: string;
+  title: string;
+  subtitle: string;
+  storyId: string;
+  trackId: string;
+  trackIndex: number;
+  blockIndex: number;
+}
+
+export interface NativePositionSnapshot {
+  hasNativeTrack: boolean;
+  isPlaying: boolean;
+  positionMs: number;
+  durationMs: number;
+  token: number;
+  storyId: string;
+  trackId: string;
+  trackIndex: number;
+  blockIndex: number;
+}
+
 interface MediaControlPlugin {
   updatePlaybackState(options: {
     title: string;
     subtitle: string;
     isPlaying: boolean;
+    keepForeground?: boolean;
   }): Promise<void>;
   stopNotification(): Promise<void>;
+  requestNotificationPermission(): Promise<{ granted: boolean }>;
+  playTrack(options: NativePlayTrackOptions): Promise<{ ok: boolean }>;
+  pauseTrack(options?: { keepForeground?: boolean }): Promise<void>;
+  resumeTrack(): Promise<void>;
+  seekTo(options: { positionMs: number }): Promise<void>;
+  setPlaybackRate(options: { rate: number }): Promise<void>;
+  setVolume(options: { volume: number }): Promise<void>;
+  setNextTrack(options: NativeNextTrackOptions): Promise<void>;
+  getPosition(): Promise<NativePositionSnapshot>;
   addListener(
     eventName: 'mediaAction',
     listenerFunc: (data: { action: 'play' | 'pause' | 'next' | 'previous' | 'stop' }) => void
   ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'nativeAudioEvent',
+    listenerFunc: (data: NativeAudioEventPayload) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const MediaControl = registerPlugin<MediaControlPlugin>('MediaControl');
+
+export function isNativeMediaAvailable(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+}
 
 export interface MediaControlHandlers {
   onPlay: () => void;
@@ -73,10 +145,128 @@ export async function bindMediaSessionHandlers(
   };
 }
 
+export async function bindNativeAudioEvents(
+  handler: (event: NativeAudioEventPayload) => void
+): Promise<() => void> {
+  if (!isNativeMediaAvailable()) {
+    return () => undefined;
+  }
+  let listener: PluginListenerHandle | null = null;
+  try {
+    listener = await MediaControl.addListener('nativeAudioEvent', handler);
+  } catch {
+    listener = null;
+  }
+  return () => {
+    if (listener) {
+      void listener.remove();
+    }
+  };
+}
+
+export async function requestNativeNotificationPermission(): Promise<boolean> {
+  if (!isNativeMediaAvailable()) return true;
+  try {
+    const res = await MediaControl.requestNotificationPermission();
+    return Boolean(res?.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativePlayTrack(
+  options: NativePlayTrackOptions
+): Promise<boolean> {
+  if (!isNativeMediaAvailable()) return false;
+  try {
+    const res = await MediaControl.playTrack(options);
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativePauseTrack(keepForeground = false): Promise<void> {
+  if (!isNativeMediaAvailable()) return;
+  try {
+    await MediaControl.pauseTrack({ keepForeground });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function nativeResumeTrack(): Promise<boolean> {
+  if (!isNativeMediaAvailable()) return false;
+  try {
+    await MediaControl.resumeTrack();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeSeekTo(positionMs: number): Promise<void> {
+  if (!isNativeMediaAvailable()) return;
+  try {
+    await MediaControl.seekTo({ positionMs: Math.max(0, Math.round(positionMs)) });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function nativeSetPlaybackRate(rate: number): Promise<void> {
+  if (!isNativeMediaAvailable()) return;
+  try {
+    await MediaControl.setPlaybackRate({ rate });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function nativeSetVolume(volume: number): Promise<void> {
+  if (!isNativeMediaAvailable()) return;
+  try {
+    await MediaControl.setVolume({ volume: Math.max(0, Math.min(1, volume)) });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function nativeSetNextTrack(
+  options: NativeNextTrackOptions | null
+): Promise<void> {
+  if (!isNativeMediaAvailable()) return;
+  try {
+    await MediaControl.setNextTrack(
+      options ?? {
+        uri: '',
+        title: '',
+        subtitle: '',
+        storyId: '',
+        trackId: '',
+        trackIndex: 0,
+        blockIndex: 0,
+      }
+    );
+  } catch {
+    // Ignore
+  }
+}
+
+export async function nativeGetPosition(): Promise<NativePositionSnapshot | null> {
+  if (!isNativeMediaAvailable()) return null;
+  try {
+    return await MediaControl.getPosition();
+  } catch {
+    return null;
+  }
+}
+
 export async function updateLockScreenNotification(params: {
   title: string;
   subtitle: string;
   isPlaying: boolean;
+  keepForeground?: boolean;
 }): Promise<void> {
   if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
     try {

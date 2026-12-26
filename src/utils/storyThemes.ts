@@ -3,6 +3,17 @@ import coverMadam from '../assets/images/cover_madam_1797942922136.jpg';
 import coverNokul from '../assets/images/cover_nokul_1797942924962.jpg';
 import coverOshoriri from '../assets/images/cover_oshoriri_1797942924883.jpg';
 import coverPetnirJamai from '../assets/images/cover_petnir_jamai_1797942925256.jpg';
+import coverSolaimanerPora from '../assets/images/solaimaner_pora_cover_1798291420484.jpg';
+import coverHmFacebookShoshur from '../assets/images/hm_facebook_shoshur_1798296221009.jpg';
+import coverHmLocalBus from '../assets/images/hm_local_bus_1798296221306.jpg';
+import coverHmHawker from '../assets/images/hm_hawker_1798296221393.jpg';
+import coverHmBlackmail from '../assets/images/hm_blackmail_1798296223306.jpg';
+import coverHmNimontron from '../assets/images/hm_nimontron_1798296220361.jpg';
+import coverHmAbegAgain from '../assets/images/hm_abeg_again_1798296239020.jpg';
+import coverHmDustami from '../assets/images/hm_dustami_1798296240103.jpg';
+import coverHmSurpriseAgain from '../assets/images/hm_surprise_again_1798296241316.jpg';
+import coverHmBeerBolod from '../assets/images/hm_beer_bolod_1798296241765.jpg';
+import coverHmShoshurerOnko from '../assets/images/hm_shoshurer_onko_1798296241924.jpg';
 import type { AudioStory } from '../data/madamTypes';
 
 export type StoryCategory =
@@ -87,7 +98,7 @@ const CATEGORY_MAP = new Map<StoryCategory, StoryCategoryMeta>(
 const BUILTIN_METADATA: Record<
   string,
   {
-    cover: string;
+    cover?: string;
     category: StoryCategory;
     descriptionBn: string;
     tagsBn: string[];
@@ -127,6 +138,83 @@ const BUILTIN_METADATA: Record<
     descriptionBn:
       'রহস্যময় চরিত্র, অপ্রত্যাশিত মোড় আর টানটান উত্তেজনার এক দুর্দান্ত অডিও থ্রিলার।',
     tagsBn: ['থ্রিলার', 'রহস্য'],
+  },
+  'story-solaimaner-pora': {
+    cover: coverSolaimanerPora,
+    category: 'drama',
+    descriptionBn:
+      'রাতের চায়ের দোকানে এক এতিম কিশোর ও ভবঘুরে পথিকের অদ্ভুত মায়ার গল্প—অক্ষর শেখার আনন্দ, অপেক্ষা আর বাবা-ছেলের মতো অটুট বন্ধনের ২ পর্বের হৃদয়ছোঁয়া অডিও নাটক।',
+    tagsBn: ['ড্রামা', 'আবেগময়'],
+  },
+  'story-hm-facebook-pagol-shoshur': {
+    cover: coverHmFacebookShoshur,
+    category: 'drama',
+    descriptionBn:
+      'বাসর রাতে শ্বশুরের ফ্রেন্ড রিকোয়েস্ট থেকে শুরু করে চাঁদে যাওয়ার রকেট পোস্ট—ফেসবুক পাগল শ্বশুরকে নিয়ে এক জামাইয়ের হাস্যরসাত্মক ভোগান্তির গল্প।',
+    tagsBn: ['হাস্যরস', 'ড্রামা'],
+  },
+  'story-hm-local-bus': {
+    cover: coverHmLocalBus,
+    category: 'drama',
+    descriptionBn:
+      'এক ফেসওয়াশ মাখার পর লোকাল বাসে হঠাৎ সুন্দরী মেয়েদের প্রেমের প্রস্তাব—আর শেষমেশ অপ্রত্যাশিত এক হাস্যরসাত্মক মোড়।',
+    tagsBn: ['হাস্যরস', 'ড্রামা'],
+  },
+  'story-hm-hawker': {
+    cover: coverHmHawker,
+    category: 'drama',
+    descriptionBn:
+      'গার্লফ্রেন্ডের অদ্ভুত চ্যালেঞ্জে প্লেনের ভেতরে দাঁতের ব্রাশ হকারি—আর দেশে ফিরে এয়ারপোর্টে অবিশ্বাস্য সংবর্ধনা!',
+    tagsBn: ['হাস্যরস', 'ড্রামা'],
+  },
+  'story-hm-blackmail': {
+    cover: coverHmBlackmail,
+    category: 'drama',
+    descriptionBn:
+      'ফেসবুকে ছদ্মনামের ছেলের লেখার ভক্ত হয়ে আব্বু যখন মনের গোপন কথা বলে ফেলেন—তারপর এক দারুণ মিষ্টি-হাসির ব্ল্যাকমেইল!',
+    tagsBn: ['হাস্যরস', 'ড্রামা'],
+  },
+  'story-hm-nimontron': {
+    cover: coverHmNimontron,
+    category: 'drama',
+    descriptionBn:
+      'প্রাক্তন প্রেমিকার বউভাতে তিন দিন না খেয়ে হাজির হওয়া এক প্রেমিক আর তার অভিনব হ্যান্ড মাইক উপহার!',
+    tagsBn: ['হাস্যরস', 'ড্রামা'],
+  },
+  'story-hm-abeg-again': {
+    cover: coverHmAbegAgain,
+    category: 'drama',
+    descriptionBn:
+      'ঈদ মার্কেটে সাংবাদিকের মাইক কেড়ে নিয়ে লাইভ টিভিতে প্রেমিকদের দুঃখের মহাকাব্য—আর আব্বার অপ্রত্যাশিত মেসেজ!',
+    tagsBn: ['হাস্যরস', 'ড্রামা'],
+  },
+  'story-hm-dustami': {
+    cover: coverHmDustami,
+    category: 'drama',
+    descriptionBn:
+      'বাচ্চা মেয়ের সাথে দুষ্টামি করে চোখ মারার শাস্তি, ঢিলে প্যান্ট হাতে দৌড় আর অভিনয় কোচিং করা নাটুকে প্রেমিকার তাণ্ডব!',
+    tagsBn: ['হাস্যরস', 'ড্রামা'],
+  },
+  'story-hm-surprise-again': {
+    cover: coverHmSurpriseAgain,
+    category: 'drama',
+    descriptionBn:
+      'কুরিয়ারে প্রেমিকের পাঠানো সারপ্রাইজ ব্যাগ খুলতেই গন্ধে বমি—তারপর লুকানো চিঠি আর নাবিলার আলকাতরা-প্রতিশোধ!',
+    tagsBn: ['হাস্যরস', 'ড্রামা'],
+  },
+  'story-hm-beer-bolod': {
+    cover: coverHmBeerBolod,
+    category: 'drama',
+    descriptionBn:
+      'বাচ্চা কুকুর তাড়িয়ে সুন্দরী মেয়ের চোখে বীর সেজে দাঁড়ানো—কিন্তু রিকশায় তুলে দেওয়ার পরই এল অদ্ভুত এক মেসেজ!',
+    tagsBn: ['হাস্যরস', 'ড্রামা'],
+  },
+  'story-hm-shoshurer-onko': {
+    cover: coverHmShoshurerOnko,
+    category: 'drama',
+    descriptionBn:
+      'অংকের মাস্টার শ্বশুরের পাশে ঘুম, গভীর রাতে ভূতের ভয় আর প্রতিটি ভুলের শাস্তি হিসেবে ক্লাস সেভেনের পাটিগণিত!',
+    tagsBn: ['হাস্যরস', 'ড্রামা'],
   },
 };
 
@@ -189,7 +277,7 @@ export function getStoryTheme(story: AudioStory | undefined): ResolvedStoryTheme
   const categoryMeta = CATEGORY_MAP.get(category) ?? CATEGORY_MAP.get('drama')!;
 
   return {
-    coverUrl: builtIn?.cover ?? null,
+    coverUrl: story.coverImage?.trim() || builtIn?.cover || null,
     category,
     categoryMeta,
     descriptionBn:

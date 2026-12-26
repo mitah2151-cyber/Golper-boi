@@ -93,10 +93,38 @@ const ORIGINAL_BUILTIN_SPEAKER_TAGS = new Set([
   'Friend',
 ]);
 
+function normalizeCustomEngineOverrides(
+  p: TtsPartInput
+): Record<string, string> | undefined {
+  if (!p.engineVoices) return undefined;
+  const baseVoice = String(p.voiceName || 'Puck').trim();
+  const gender = resolvePartGender(p);
+  const defaultEdge =
+    gender === 'female' ? EDGE_TTS_FEMALE_VOICE : EDGE_TTS_MALE_VOICE;
+  const overrides: Record<string, string> = {};
+  for (const [k, rawVal] of Object.entries(p.engineVoices)) {
+    const val = typeof rawVal === 'string' ? rawVal.trim() : '';
+    if (!val) continue;
+    // Skip redundant defaults matching base voice / gender default Edge so old caches remain valid
+    if (
+      (k === 'gemini' || k === 'gemini_25_flash' || k === 'gemini_25_pro') &&
+      val === baseVoice
+    ) {
+      continue;
+    }
+    if (k === 'edge' && val === defaultEdge) {
+      continue;
+    }
+    overrides[k] = val;
+  }
+  return Object.keys(overrides).length > 0 ? overrides : undefined;
+}
+
 function buildSceneContentHash(
   parts: TtsPartInput[],
   targetLangCode: string,
-  modelNamespaceTag?: string
+  modelNamespaceTag?: string,
+  includeOverrides = true
 ): string {
   const normalizedLang =
     !targetLangCode || targetLangCode === 'auto'
@@ -108,12 +136,21 @@ function buildSceneContentHash(
   const payload: Record<string, unknown> = {
     v: usesNewCleanTags ? 2 : 1,
     lang: normalizedLang,
-    parts: parts.map((p) => ({
-      s: String(p.speakerTag || 'Narrator').trim(),
-      v: String(p.voiceName || 'Puck').trim(),
-      g: resolvePartGender(p),
-      t: sanitizeTextForTts(p.text || ''),
-    })),
+    parts: parts.map((p) => {
+      const base: Record<string, unknown> = {
+        s: String(p.speakerTag || 'Narrator').trim(),
+        v: String(p.voiceName || 'Puck').trim(),
+        g: resolvePartGender(p),
+        t: sanitizeTextForTts(p.text || ''),
+      };
+      if (includeOverrides) {
+        const overrides = normalizeCustomEngineOverrides(p);
+        if (overrides) {
+          base.ev = overrides;
+        }
+      }
+      return base;
+    }),
   };
   if (modelNamespaceTag) {
     payload.mTag = modelNamespaceTag;
@@ -461,8 +498,25 @@ function pickCartesiaVoiceId(
   voices: CartesiaVoiceEntry[],
   gender: 'male' | 'female',
   langIso: string,
-  speakerSeed: string
+  speakerSeed: string,
+  lockedVoiceId?: string
 ): string {
+  const cleanLocked = typeof lockedVoiceId === 'string' ? lockedVoiceId.trim() : '';
+  if (cleanLocked) {
+    const targetGender = gender === 'female' ? 'feminine' : 'masculine';
+    const matchInCatalog = voices.find((v) => v.id === cleanLocked);
+    if (!matchInCatalog) {
+      // Catalog unavailable or custom voice ID: honor the explicitly locked ID
+      if (voices.length === 0) return cleanLocked;
+    } else {
+      const entryGender = (matchInCatalog.gender || '').toLowerCase();
+      if (!entryGender || entryGender === targetGender) {
+        return cleanLocked;
+      }
+      // Locked ID conflicts with character gender — fall through to same-gender selection
+    }
+  }
+
   const envOverride =
     gender === 'female'
       ? process.env.CARTESIA_FEMALE_VOICE_ID?.trim()
@@ -534,7 +588,13 @@ async function synthesizeWithCartesiaTts(
 
     const gender = resolvePartGender(part);
     const seed = `${part.speakerTag || 'Narrator'}::${part.voiceName || 'Puck'}::${gender}`;
-    const voiceId = pickCartesiaVoiceId(voices, gender, cartesiaLang, seed);
+    const voiceId = pickCartesiaVoiceId(
+      voices,
+      gender,
+      cartesiaLang,
+      seed,
+      part.engineVoices?.cartesia
+    );
     if (!voiceId) {
       throw Object.assign(
         new Error(
@@ -685,6 +745,52 @@ interface TtsPartInput {
   gender?: 'male' | 'female';
   style: string;
   text: string;
+  engineVoices?: Partial<
+    Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro' | 'edge', string>
+  >;
+}
+
+function getGeminiVoiceGender(voiceName: string): 'male' | 'female' | null {
+  if (voiceName === 'Kore' || voiceName === 'Zephyr') return 'female';
+  if (voiceName === 'Puck' || voiceName === 'Charon' || voiceName === 'Fenrir') {
+    return 'male';
+  }
+  return null;
+}
+
+function resolveLockedGeminiVoiceForModel(
+  part: TtsPartInput,
+  model: GeminiTtsModelId
+): string {
+  const gender = resolvePartGender(part);
+  const lockKey =
+    model === GEMINI_25_FLASH_MODEL
+      ? 'gemini_25_flash'
+      : model === GEMINI_25_PRO_MODEL
+        ? 'gemini_25_pro'
+        : 'gemini';
+  const locked = part.engineVoices?.[lockKey]?.trim();
+  if (locked && GEMINI_25_VERIFIED_VOICES.includes(locked as (typeof GEMINI_25_VERIFIED_VOICES)[number])) {
+    if (getGeminiVoiceGender(locked) === gender) {
+      return locked;
+    }
+  }
+  const baseGemini = part.engineVoices?.gemini?.trim();
+  if (
+    baseGemini &&
+    GEMINI_25_VERIFIED_VOICES.includes(baseGemini as (typeof GEMINI_25_VERIFIED_VOICES)[number]) &&
+    getGeminiVoiceGender(baseGemini) === gender
+  ) {
+    return baseGemini;
+  }
+  const rawVoice = (part.voiceName || '').trim();
+  if (
+    GEMINI_25_VERIFIED_VOICES.includes(rawVoice as (typeof GEMINI_25_VERIFIED_VOICES)[number]) &&
+    getGeminiVoiceGender(rawVoice) === gender
+  ) {
+    return rawVoice;
+  }
+  return gender === 'female' ? 'Kore' : 'Puck';
 }
 
 function resolvePartGender(part: TtsPartInput): 'male' | 'female' {
@@ -1590,7 +1696,19 @@ async function synthesizeWithGemini25Preview(params: {
     const transcript = sanitizedParts
       .map((p) => `${p.speakerTag}: ${p.text}`)
       .join('\n');
-    const promptText = `${langPrefix}Read the following Bengali audio drama dialogue naturally with expressive emotion and pauses. Only speak the dialogue lines.\n\n${transcript}`;
+    const styleHints = Array.from(
+      new Map(
+        sanitizedParts
+          .filter((p) => (p.style || '').trim())
+          .map((p) => [p.speakerTag, (p.style || '').trim()])
+      ).entries()
+    )
+      .map(([sp, st]) => `${sp}: ${st}`)
+      .join('; ');
+    const styleGuide = styleHints
+      ? `Character performance notes (do NOT read aloud): ${styleHints}. `
+      : '';
+    const promptText = `${langPrefix}${styleGuide}Read the following Bengali audio drama dialogue naturally with expressive emotion and pauses. Only speak the dialogue lines.\n\n${transcript}`;
     const response = await ttsAi.models.generateContent({
       model,
       contents: [{ role: 'user', parts: [{ text: promptText }] }],
@@ -1613,11 +1731,16 @@ async function synthesizeWithGemini25Preview(params: {
     return extractWavFromResponse(response);
   }
 
-  // Single-speaker or long-text chunking mode: group consecutive turns by same voice
+  // Single-speaker or long-text chunking mode: preserve speaker and emotional style shifts
   const groups: TtsPartInput[] = [];
   for (const p of sanitizedParts) {
     const prev = groups[groups.length - 1];
-    if (prev && prev.voiceName === p.voiceName) {
+    if (
+      prev &&
+      prev.speakerTag === p.speakerTag &&
+      prev.voiceName === p.voiceName &&
+      (prev.style || '').trim() === (p.style || '').trim()
+    ) {
       prev.text = `${prev.text} ${p.text}`;
     } else {
       groups.push({ ...p });
@@ -1663,19 +1786,20 @@ async function synthesizeWithGeminiModel(params: {
   targetLanguageCode?: string;
 }): Promise<string> {
   const { ttsAi, model, parts, uniqueSpeakers, langPrefix, targetLanguageCode } = params;
-  const canMulti =
-    model === 'gemini-3.8-flash-tts' && uniqueSpeakers.length === 2;
 
   const formatStyle = (p: TtsPartInput) => {
     const g = resolvePartGender(p);
     const genderCue =
       g === 'female' ? 'Female character voice. ' : 'Male character voice. ';
-    return `${langPrefix}${genderCue}Read ONLY the exact spoken dialogue text naturally. Never read any speaker name, tag, label, or stage direction aloud. ${p.style}`;
+    const actingCue = (p.style || '').trim();
+    const actingSegment = actingCue ? `Acting & emotion: ${actingCue}. ` : '';
+    return `${langPrefix}${genderCue}${actingSegment}Read ONLY the exact spoken dialogue text naturally with rich emotional expression and realistic pauses. Never read any speaker name, tag, label, or stage direction aloud.`;
   };
 
   const sanitizedParts = parts
     .map((p) => ({
       ...p,
+      voiceName: resolveLockedGeminiVoiceForModel(p, model),
       text: sanitizeTextForTts(p.text),
     }))
     .filter((p) => Boolean(p.text));
@@ -1687,13 +1811,31 @@ async function synthesizeWithGeminiModel(params: {
     );
   }
 
+  const effectiveSpeakerMap = new Map<string, string>();
+  for (const spPart of sanitizedParts) {
+    const tag = String(spPart.speakerTag || 'Narrator').trim();
+    if (!effectiveSpeakerMap.has(tag)) {
+      effectiveSpeakerMap.set(tag, spPart.voiceName);
+    }
+  }
+  const effectiveSpeakers =
+    effectiveSpeakerMap.size > 0
+      ? Array.from(effectiveSpeakerMap.entries()).map(([speakerTag, voiceName]) => ({
+          speakerTag,
+          voiceName,
+        }))
+      : uniqueSpeakers;
+
+  const canMulti =
+    model === 'gemini-3.8-flash-tts' && effectiveSpeakers.length === 2;
+
   // Gemini 2.5 Preview TTS uses models.generateContent (v1beta) returning raw PCM -> wrap to WAV
   if (isGemini25PreviewModel(model)) {
     return synthesizeWithGemini25Preview({
       ttsAi,
       model: model as 'gemini-2.5-flash-preview-tts' | 'gemini-2.5-pro-preview-tts',
       sanitizedParts,
-      uniqueSpeakers,
+      uniqueSpeakers: effectiveSpeakers,
       langPrefix,
     });
   }
@@ -1705,7 +1847,7 @@ async function synthesizeWithGeminiModel(params: {
         ? 'bn-BD'
         : 'en-US';
 
-  const geminiCallTimeoutMs = model === 'gemini-3.8-flash-lite-tts' ? 10_000 : 8_000;
+  const geminiCallTimeoutMs = model === 'gemini-3.8-flash-lite-tts' ? 18_000 : 25_000;
   const runInteractionWithTimeout = async <T>(p: Promise<T>): Promise<T> => {
     let tid: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -1745,7 +1887,7 @@ async function synthesizeWithGeminiModel(params: {
         response_format: { type: 'audio' },
         generation_config: {
           speech_config: {
-            speakers: uniqueSpeakers.map((sp) => ({
+            speakers: effectiveSpeakers.map((sp) => ({
               speaker: sp.speakerTag,
               voice: sp.voiceName,
             })),
@@ -1772,11 +1914,16 @@ async function synthesizeWithGeminiModel(params: {
     return audioBase64;
   }
 
-  // Single-speaker TTS (or lite model fallback): group consecutive turns by same voiceName so Male & Female never collapse
+  // Single-speaker TTS (or lite model fallback): preserve speaker and emotional style shifts
   const groups: TtsPartInput[] = [];
   for (const p of sanitizedParts) {
     const prev = groups[groups.length - 1];
-    if (prev && prev.voiceName === p.voiceName) {
+    if (
+      prev &&
+      prev.speakerTag === p.speakerTag &&
+      prev.voiceName === p.voiceName &&
+      (prev.style || '').trim() === (p.style || '').trim()
+    ) {
       prev.text = `${prev.text} ${p.text}`;
     } else {
       groups.push({ ...p });
@@ -1865,7 +2012,11 @@ interface SynthesizeCoreResult {
 
 function resolveEdgeVoiceId(part: TtsPartInput): string {
   const gender = resolvePartGender(part);
-  return gender === 'female' ? EDGE_TTS_FEMALE_VOICE : EDGE_TTS_MALE_VOICE;
+  const locked = part.engineVoices?.edge?.trim();
+  if (gender === 'female') {
+    return locked === EDGE_TTS_FEMALE_VOICE ? locked : EDGE_TTS_FEMALE_VOICE;
+  }
+  return locked === EDGE_TTS_MALE_VOICE ? locked : EDGE_TTS_MALE_VOICE;
 }
 
 async function synthesizeEdgeChunkWithTimeout(
@@ -2093,10 +2244,18 @@ async function synthesizeSceneCore(
           ? 'edge'
           : undefined;
   const contentHash = buildSceneContentHash(parts, targetLangCode, modelNamespaceTag);
+  const legacyHash = buildSceneContentHash(parts, targetLangCode, modelNamespaceTag, false);
+  const hasCustomGeminiOverride = parts.some((p) => {
+    const ov = normalizeCustomEngineOverrides(p);
+    return Boolean(ov && (ov.gemini || ov.gemini_25_flash || ov.gemini_25_pro));
+  });
   const forceRegenerate = Boolean(params.forceRegenerate);
 
   if (forceRegenerate) {
     deleteServerAudioCache(contentHash);
+    if (legacyHash !== contentHash) {
+      deleteServerAudioCache(legacyHash);
+    }
   }
 
   // Direct Edge TTS mode (no API key required, persistent MP3 cache)
@@ -2158,8 +2317,13 @@ async function synthesizeSceneCore(
   }
 
   // 0. Check permanent server-side disk cache first (ZERO repeat credits!) unless regenerating
+  let cachedEdgeFallback: CachedAudioDiskEntry | null = null;
   if (!forceRegenerate && preferredProvider !== 'google_free') {
-    const cachedGemini = readServerAudioCache('gemini', contentHash);
+    const cachedGemini =
+      readServerAudioCache('gemini', contentHash) ??
+      (!hasCustomGeminiOverride && legacyHash !== contentHash
+        ? readServerAudioCache('gemini', legacyHash)
+        : null);
     if (cachedGemini) {
       return {
         audioBase64: cachedGemini.audioBase64,
@@ -2181,7 +2345,12 @@ async function synthesizeSceneCore(
         };
       }
       const g25fHash = buildSceneContentHash(parts, targetLangCode, 'g25f');
-      const cachedG25f = readServerAudioCache('gemini', g25fHash);
+      const g25fLegacyHash = buildSceneContentHash(parts, targetLangCode, 'g25f', false);
+      const cachedG25f =
+        readServerAudioCache('gemini', g25fHash) ??
+        (!hasCustomGeminiOverride && g25fLegacyHash !== g25fHash
+          ? readServerAudioCache('gemini', g25fLegacyHash)
+          : null);
       if (cachedG25f) {
         return {
           audioBase64: cachedG25f.audioBase64,
@@ -2191,16 +2360,11 @@ async function synthesizeSceneCore(
           fromServerCache: true,
         };
       }
-      const cachedEdge = readServerAudioCache('edge', contentHash);
-      if (cachedEdge) {
-        return {
-          audioBase64: cachedEdge.audioBase64,
-          modelUsed: cachedEdge.modelUsed,
-          mimeType: cachedEdge.mimeType,
-          providerUsed: cachedEdge.providerUsed,
-          fromServerCache: true,
-        };
-      }
+      // Keep cached Edge only as last-resort fallback in step 4 so previously timed-out
+      // flat Edge caches automatically upgrade back to expressive Gemini/Cartesia!
+      cachedEdgeFallback =
+        readServerAudioCache('edge', contentHash) ??
+        (legacyHash !== contentHash ? readServerAudioCache('edge', legacyHash) : null);
     }
   }
 
@@ -2254,7 +2418,7 @@ async function synthesizeSceneCore(
         : '';
 
   const bnPronunciationCue =
-    params.bengaliPronunciationBoost && isBengaliText
+    params.bengaliPronunciationBoost !== false && isBengaliText
       ? 'Use authentic Bengali pronunciation, proper consonant aspiration, and natural dramatic pauses at dari (।). '
       : '';
 
@@ -2278,7 +2442,10 @@ async function synthesizeSceneCore(
         ? GEMINI_25_PRO_MODEL
         : null;
 
-  const defaultPrimary: GeminiTtsModelId = 'gemini-3.8-flash-lite-tts';
+  const defaultPrimary: GeminiTtsModelId =
+    uniqueSpeakers.length === 2 || params.useLiteForSingle === false
+      ? 'gemini-3.8-flash-tts'
+      : 'gemini-3.8-flash-lite-tts';
 
   const primaryGeminiModel: GeminiTtsModelId = explicitGemini25Model
     ? explicitGemini25Model
@@ -2359,9 +2526,9 @@ async function synthesizeSceneCore(
             break;
           }
         }
-        // Cool down models that time out or return 5xx briefly so fallback stays fast
+        // Cool down models briefly on transient timeouts/5xx so fallback stays fast without starving expressive Gemini
         if (parsed.errorCode === 'network_error' || parsed.status >= 500) {
-          geminiModelCooldownUntil.set(model, Date.now() + 2 * 60_000);
+          geminiModelCooldownUntil.set(model, Date.now() + 30_000);
         }
         // Do not blindly retry another Gemini model on permanent API key / permission / billing errors
         if (parsed.errorCode === 'insufficient_credits') {
@@ -2483,8 +2650,17 @@ async function synthesizeSceneCore(
     }
   }
 
-  // 4. In 'auto' mode, final fallback to Edge TTS (no API key needed, persistent MP3 cache)
+  // 4. In 'auto' mode, final fallback to Edge TTS (reuse cached Edge first if present)
   if (preferredProvider === 'auto') {
+    if (cachedEdgeFallback) {
+      return {
+        audioBase64: cachedEdgeFallback.audioBase64,
+        modelUsed: cachedEdgeFallback.modelUsed,
+        mimeType: cachedEdgeFallback.mimeType,
+        providerUsed: cachedEdgeFallback.providerUsed,
+        fromServerCache: true,
+      };
+    }
     try {
       const edgeRes = await synthesizeWithEdgeTts(parts, targetLangCode);
       writeServerAudioCache('edge', contentHash, {
@@ -2559,6 +2735,46 @@ async function createApp() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, timestamp: Date.now() });
+  });
+
+  app.get('/api/tts-voices', async (_req: Request, res: Response) => {
+    const cartesiaKey = getServerCartesiaKey();
+    let cartesiaVoices: CartesiaVoiceEntry[] = [];
+    if (cartesiaKey) {
+      try {
+        cartesiaVoices = await fetchCartesiaVoices(cartesiaKey);
+      } catch {
+        cartesiaVoices = [];
+      }
+    }
+    res.json({
+      gemini: GEMINI_25_VERIFIED_VOICES.map((id) => ({
+        id,
+        name: id,
+        gender: getGeminiVoiceGender(id) ?? 'male',
+      })),
+      edge: [
+        {
+          id: EDGE_TTS_MALE_VOICE,
+          name: 'Pradeep',
+          language: 'bn-BD',
+          gender: 'male',
+        },
+        {
+          id: EDGE_TTS_FEMALE_VOICE,
+          name: 'Nabanita',
+          language: 'bn-BD',
+          gender: 'female',
+        },
+      ],
+      cartesia: cartesiaVoices.map((v) => ({
+        id: v.id,
+        name: v.name ?? v.id,
+        language: v.language ?? '',
+        gender: v.gender ?? '',
+      })),
+      cartesiaConfigured: Boolean(cartesiaKey),
+    });
   });
 
   app.get('/api/tts-status', (_req: Request, res: Response) => {
@@ -2931,6 +3147,7 @@ async function createApp() {
         deliveryMode?: string;
         timestampType?: string;
         audioFormat?: 'wav' | 'mp3';
+        engineVoices?: TtsPartInput['engineVoices'];
       };
       const preferred: PreferredTtsProvider = body?.preferredTtsProvider ?? 'auto';
       const cleanText = sanitizeTextForTts(String(body?.text || '').slice(0, 220));
@@ -2943,7 +3160,14 @@ async function createApp() {
       const style = String(body?.style || 'Natural expressive voice').slice(0, 200);
       const targetLang = String(body?.targetLanguageCode || 'bn-BD').trim();
       const previewParts: TtsPartInput[] = [
-        { speakerTag: 'Preview', voiceName, gender, style, text: cleanText },
+        {
+          speakerTag: 'Preview',
+          voiceName,
+          gender,
+          style,
+          text: cleanText,
+          ...(body?.engineVoices ? { engineVoices: body.engineVoices } : {}),
+        },
       ];
 
       if (preferred === 'edge') {

@@ -98,6 +98,7 @@ interface AudioPlayerShellProps {
   onDeleteTrackAudio: (trackId: string) => void;
   onDismissFallbackNotice: () => void;
   onClearError: () => void;
+  onRestartStory?: () => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
@@ -192,6 +193,7 @@ export function AudioPlayerShell({
   onGenerateTrackAudio,
   onDeleteTrackAudio,
   onClearError,
+  onRestartStory,
 }: AudioPlayerShellProps) {
   const [openSheet, setOpenSheet] = useState<ActiveSheet>('none');
 
@@ -228,11 +230,11 @@ export function AudioPlayerShell({
     <>
       <section
         aria-label="অডিও প্লেয়ার"
-        className="mx-auto flex min-h-[calc(100dvh-11rem)] w-full max-w-sm flex-col items-center justify-center py-4 sm:py-8 lg:min-h-[calc(100dvh-9rem)]"
+        className="mx-auto flex h-full min-h-0 w-full max-w-sm flex-1 flex-col items-center justify-between gap-2 overflow-hidden py-1 sm:gap-3 sm:py-3"
       >
-        {/* 1. Large Cover Artwork */}
-        <div className="w-[68vw] max-w-[264px] sm:max-w-[288px]">
-          <div className="aspect-[3/4] w-full overflow-hidden rounded-2xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] shadow-[var(--gb-shadow)]">
+        {/* 1. Large Cover Artwork (shrinks flexibly to fit any screen height) */}
+        <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden py-1">
+          <div className="aspect-[3/4] h-full max-h-[288px] max-w-[min(70vw,288px)] min-h-0 overflow-hidden rounded-2xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] shadow-[var(--gb-shadow)]">
             {theme.coverUrl ? (
               <img
                 src={theme.coverUrl}
@@ -241,11 +243,11 @@ export function AudioPlayerShell({
               />
             ) : (
               <div
-                className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center"
+                className="flex h-full w-full flex-col items-center justify-center gap-3 p-4 text-center"
                 style={{ backgroundColor: theme.tintBg }}
               >
                 <BookOpen
-                  className="h-10 w-10"
+                  className="h-10 w-10 shrink-0"
                   style={{ color: theme.accentHex }}
                 />
                 <span className="gb-text-title line-clamp-3 font-serif font-bold text-[var(--gb-text)]">
@@ -257,11 +259,11 @@ export function AudioPlayerShell({
         </div>
 
         {/* 2. Story Title & Episode Title */}
-        <div className="mt-7 w-full px-2 text-center">
+        <div className="w-full shrink-0 px-2 pt-1 text-center">
           <h1 className="gb-text-title truncate font-serif font-bold text-[var(--gb-text)]">
             {activeStory?.title ?? 'কোনো গল্প নির্বাচিত নয়'}
           </h1>
-          <p className="gb-text-body mt-1.5 truncate text-[var(--gb-text-muted)]">
+          <p className="gb-text-body mt-0.5 truncate text-[var(--gb-text-muted)]">
             {activeTrack?.title ?? 'পর্ব নির্বাচিত নয়'}
           </p>
         </div>
@@ -270,7 +272,7 @@ export function AudioPlayerShell({
         {shortErrorLine && (
           <div
             role="alert"
-            className="mt-4 flex w-full items-center gap-2 rounded-xl border border-[var(--gb-danger)]/40 bg-[var(--gb-danger-soft)] px-3 py-2"
+            className="flex w-full shrink-0 items-center gap-2 rounded-xl border border-[var(--gb-danger)]/40 bg-[var(--gb-danger-soft)] px-3 py-1.5"
           >
             <AlertCircle className="h-4 w-4 shrink-0 text-[var(--gb-danger)]" />
             <span className="gb-text-meta min-w-0 flex-1 truncate font-medium text-[var(--gb-danger)]">
@@ -279,7 +281,7 @@ export function AudioPlayerShell({
             <button
               type="button"
               onClick={onRetry ?? onTogglePlayPause}
-              className="gb-text-meta gb-btn-press shrink-0 cursor-pointer whitespace-nowrap rounded-lg bg-[var(--gb-accent)] px-2.5 py-1.5 font-bold text-[var(--gb-accent-fg)]"
+              className="gb-text-meta gb-btn-press shrink-0 cursor-pointer whitespace-nowrap rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 font-bold text-[var(--gb-accent-fg)]"
             >
               আবার চেষ্টা
             </button>
@@ -295,7 +297,7 @@ export function AudioPlayerShell({
         )}
 
         {/* 4. Progress Bar & Time */}
-        <div className="mt-7 w-full">
+        <div className="w-full shrink-0 pt-1">
           <input
             type="range"
             min={0}
@@ -310,7 +312,7 @@ export function AudioPlayerShell({
             }}
             className="gb-slider w-full cursor-pointer disabled:cursor-default disabled:opacity-45"
           />
-          <div className="gb-text-meta mt-2 flex items-center justify-between text-[var(--gb-text-muted)] tabular-nums">
+          <div className="gb-text-meta mt-1.5 flex items-center justify-between text-[var(--gb-text-muted)] tabular-nums">
             <span>{hasRealAudio ? formatClock(currentTime) : '0:00'}</span>
             <span>
               {hasRealAudio
@@ -323,29 +325,29 @@ export function AudioPlayerShell({
         </div>
 
         {/* 5. Transport Row: Previous, Play/Pause, Next */}
-        <div className="mt-6 flex w-full items-center justify-center gap-8">
+        <div className="flex w-full shrink-0 items-center justify-center gap-7 sm:gap-8">
           <button
             type="button"
             onClick={() => onStepTrack(-1)}
             disabled={trackIndex <= 0}
             aria-label="আগের পর্ব"
-            className="gb-btn-press inline-flex h-14 w-14 cursor-pointer items-center justify-center rounded-full text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)] disabled:cursor-not-allowed disabled:opacity-30"
+            className="gb-btn-press inline-flex h-12 w-12 cursor-pointer items-center justify-center rounded-full text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)] disabled:cursor-not-allowed disabled:opacity-30 sm:h-14 sm:w-14"
           >
-            <SkipBack className="h-7 w-7 fill-current" />
+            <SkipBack className="h-6 w-6 fill-current sm:h-7 sm:w-7" />
           </button>
 
           <button
             type="button"
             onClick={onTogglePlayPause}
             aria-label={isPlaying ? 'বিরতি' : 'প্লে'}
-            className="gb-btn-press inline-flex h-[74px] w-[74px] cursor-pointer items-center justify-center rounded-full bg-[var(--gb-accent)] text-[var(--gb-accent-fg)] shadow-[var(--gb-shadow)] hover:bg-[var(--gb-accent-hover)]"
+            className="gb-btn-press inline-flex h-16 w-16 cursor-pointer items-center justify-center rounded-full bg-[var(--gb-accent)] text-[var(--gb-accent-fg)] shadow-[var(--gb-shadow)] hover:bg-[var(--gb-accent-hover)] sm:h-[74px] sm:w-[74px]"
           >
             {isLoading || playbackState === 'buffering' ? (
-              <Loader2 className="h-8 w-8 animate-spin" />
+              <Loader2 className="h-7 w-7 animate-spin sm:h-8 sm:w-8" />
             ) : isPlaying ? (
-              <Pause className="h-8 w-8 fill-current" />
+              <Pause className="h-7 w-7 fill-current sm:h-8 sm:w-8" />
             ) : (
-              <Play className="ml-1 h-8 w-8 fill-current" />
+              <Play className="ml-1 h-7 w-7 fill-current sm:h-8 sm:w-8" />
             )}
           </button>
 
@@ -356,19 +358,19 @@ export function AudioPlayerShell({
               !activeStory || trackIndex >= activeStory.tracks.length - 1
             }
             aria-label="পরের পর্ব"
-            className="gb-btn-press inline-flex h-14 w-14 cursor-pointer items-center justify-center rounded-full text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)] disabled:cursor-not-allowed disabled:opacity-30"
+            className="gb-btn-press inline-flex h-12 w-12 cursor-pointer items-center justify-center rounded-full text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)] disabled:cursor-not-allowed disabled:opacity-30 sm:h-14 sm:w-14"
           >
-            <SkipForward className="h-7 w-7 fill-current" />
+            <SkipForward className="h-6 w-6 fill-current sm:h-7 sm:w-7" />
           </button>
         </div>
 
         {/* 6. Three Minimal Bottom Icon Controls: Speed, Sleep Timer, More */}
-        <div className="mt-8 flex w-full items-center justify-around">
+        <div className="flex w-full shrink-0 items-center justify-around pt-0.5">
           <button
             type="button"
             onClick={() => setOpenSheet('speed')}
             aria-label="গতি"
-            className={`gb-btn-press flex min-h-[48px] min-w-[68px] cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl px-3 py-1.5 ${
+            className={`gb-btn-press flex min-h-[44px] min-w-[68px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1 ${
               speedModified
                 ? 'text-[var(--gb-accent)]'
                 : 'text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]'
@@ -384,7 +386,7 @@ export function AudioPlayerShell({
             type="button"
             onClick={() => setOpenSheet('sleep')}
             aria-label="স্লিপ টাইমার"
-            className={`gb-btn-press flex min-h-[48px] min-w-[68px] cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl px-3 py-1.5 ${
+            className={`gb-btn-press flex min-h-[44px] min-w-[68px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1 ${
               sleepActive
                 ? 'text-[var(--gb-accent)]'
                 : 'text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]'
@@ -404,7 +406,7 @@ export function AudioPlayerShell({
             type="button"
             onClick={() => setOpenSheet('more')}
             aria-label="আরও"
-            className="gb-btn-press flex min-h-[48px] min-w-[68px] cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl px-3 py-1.5 text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
+            className="gb-btn-press flex min-h-[44px] min-w-[68px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1 text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
           >
             <MoreVertical className="h-5 w-5" />
             <span className="gb-text-meta font-semibold">আরও</span>
@@ -514,7 +516,7 @@ export function AudioPlayerShell({
         open={openSheet === 'more'}
         title={activeStory?.title ?? 'আরও'}
         onClose={() => setOpenSheet('none')}
-        maxHeightClass="max-h-[86vh]"
+        maxHeightClass="max-h-[85dvh]"
       >
         <div className="space-y-6">
           {/* Author & Characters */}
@@ -605,6 +607,20 @@ export function AudioPlayerShell({
               <Settings className="h-4 w-4 text-[var(--gb-accent)]" />
               <span>সেটিংস</span>
             </button>
+
+            {activeStory && onRestartStory && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenSheet('none');
+                  onRestartStory();
+                }}
+                className="gb-text-body gb-btn-press col-span-2 inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)] hover:border-[var(--gb-accent)]"
+              >
+                <RotateCcw className="h-4 w-4 text-[var(--gb-accent)]" />
+                <span>শুরু থেকে শোনো</span>
+              </button>
+            )}
           </div>
 
           {/* Scene Block Stepper (only when track has multiple parts) */}
@@ -758,7 +774,7 @@ export function AudioPlayerShell({
                   {activeStory.tracks.length} {strings.episodesUnit}
                 </span>
               </div>
-              <div className="max-h-64 divide-y divide-[var(--gb-border)] overflow-y-auto rounded-2xl border border-[var(--gb-border)]">
+              <div className="divide-y divide-[var(--gb-border)] overflow-hidden rounded-2xl border border-[var(--gb-border)]">
                 {activeStory.tracks.map((track, idx) => {
                   const isCurrent = idx === trackIndex;
                   const cachedCount = cachedTrackCounts.get(track.id) ?? 0;

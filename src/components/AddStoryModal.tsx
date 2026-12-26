@@ -2,7 +2,9 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  ImagePlus,
   Loader2,
+  Lock,
   Play,
   RefreshCw,
   RotateCcw,
@@ -39,6 +41,24 @@ import {
   previewVoiceSample,
   type ServerTtsProviderMode,
 } from '../services/geminiTtsClient';
+import {
+  type CharacterVoiceLock,
+  EDGE_ENGINE_VOICES,
+  type EngineVoiceOption,
+  ensureStoryVoiceLocks,
+  fetchAvailableCartesiaVoices,
+  GEMINI_ENGINE_VOICES,
+  getVoicesForEngineByGender,
+  isEdgeVoiceMatchingGender,
+  isGeminiVoiceMatchingGender,
+  loadVoiceLocksAsync,
+  normalizeSpeakerLockKey,
+  pickDeterministicVoiceForEngine,
+  saveStoryVoiceLocks,
+  type StoryVoiceLocks,
+  VOICE_LOCK_ENGINE_LABELS,
+  type VoiceLockEngine,
+} from '../services/voiceLockService';
 import {
   getStoryTheme,
   STORY_CATEGORIES,
@@ -171,6 +191,42 @@ function extractSpeakersFromTracks(tracks: StoryTrack[]): string[] {
   return ordered;
 }
 
+const LOCK_ENGINES_ORDER: VoiceLockEngine[] = [
+  'gemini',
+  'cartesia',
+  'gemini_25_flash',
+  'gemini_25_pro',
+  'edge',
+];
+
+async function compressCoverImageFile(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('অনুগ্রহ করে একটি বৈধ ছবি ফাইল বাছুন।');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('ছবিটি পড়া যায়নি।'));
+      el.src = objectUrl;
+    });
+    const maxDim = 640;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+    const targetW = Math.max(1, Math.round(img.width * scale));
+    const targetH = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('ছবি প্রক্রিয়াকরণ সম্ভব হয়নি।');
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    return canvas.toDataURL('image/jpeg', 0.82);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export function AddStoryModal({
   isOpen,
   editingStory = null,
@@ -201,6 +257,8 @@ export function AddStoryModal({
   const [voice, setVoice] = useState<PrebuiltVoiceName>('Puck');
   const [voiceManuallySet, setVoiceManuallySet] = useState(false);
   const [ambience, setAmbience] = useState<AmbienceKind>('hotel_night');
+  const [coverImage, setCoverImage] = useState<string | null>(null);
+  const [coverError, setCoverError] = useState<string | null>(null);
   const [rawText, setRawText] = useState('');
 
   // Edit / Studio mode state
@@ -216,6 +274,20 @@ export function AddStoryModal({
     ScriptCharacterDirection[]
   >([]);
   const [charactersChanged, setCharactersChanged] = useState(false);
+
+  // Per-story, per-character, per-engine Voice Lock state
+  const [voiceLocksDraft, setVoiceLocksDraft] = useState<StoryVoiceLocks>({});
+  const [originalVoiceLocks, setOriginalVoiceLocks] = useState<StoryVoiceLocks>(
+    {}
+  );
+  const [cartesiaVoices, setCartesiaVoices] = useState<EngineVoiceOption[]>([]);
+  const [previewEngine, setPreviewEngine] = useState<VoiceLockEngine>('gemini');
+  const [pendingSavePayload, setPendingSavePayload] = useState<{
+    updatedStory: AudioStory;
+    changedTrackIds: string[];
+    nextLocks: StoryVoiceLocks;
+    changedSpeakerCount: number;
+  } | null>(null);
 
   // Ephemeral Voice Preview state
   const [previewingSpeaker, setPreviewingSpeaker] = useState<string | null>(
@@ -256,9 +328,23 @@ export function AddStoryModal({
       return;
     }
     setFormError(null);
+    setCoverError(null);
     setPreviewError(null);
     setPreviewStatus(null);
     setCharactersChanged(false);
+    setPendingSavePayload(null);
+
+    const mappedPreviewEngine: VoiceLockEngine =
+      preferredTtsProvider === 'cartesia'
+        ? 'cartesia'
+        : preferredTtsProvider === 'gemini_25_flash'
+          ? 'gemini_25_flash'
+          : preferredTtsProvider === 'gemini_25_pro'
+            ? 'gemini_25_pro'
+            : preferredTtsProvider === 'edge'
+              ? 'edge'
+              : 'gemini';
+    setPreviewEngine(mappedPreviewEngine);
 
     if (editingStory) {
       const theme = getStoryTheme(editingStory);
@@ -269,6 +355,7 @@ export function AddStoryModal({
       setVoice(inferStoryDefaultVoice(editingStory));
       setVoiceManuallySet(true);
       setAmbience(editingStory.tracks[0]?.ambience ?? 'hotel_night');
+      setCoverImage(editingStory.coverImage ?? null);
       setEditableTracks(editingStory.tracks);
       setSelectedTrackIdx(0);
       setStudioTab('script');
@@ -285,8 +372,16 @@ export function AddStoryModal({
       const dirMap = new Map<string, ScriptCharacterDirection>(
         (editingStory.characterDirections ?? []).map((d) => [d.speaker, d])
       );
+
+      // Hydrate persistent voice locks and live Cartesia voices (if configured/online)
+      const initialLocks = ensureStoryVoiceLocks(editingStory);
+      setVoiceLocksDraft(initialLocks);
+      setOriginalVoiceLocks(JSON.parse(JSON.stringify(initialLocks)) as StoryVoiceLocks);
+
       setCharacterDrafts(
         speakers.map((sp) => {
+          const lockKey = normalizeSpeakerLockKey(sp);
+          const locked = initialLocks[lockKey];
           const existing = dirMap.get(sp);
           const resolved = resolveVoiceForSpeaker(
             sp,
@@ -294,17 +389,42 @@ export function AddStoryModal({
             undefined,
             editingStory.characterDirections
           );
+          const g =
+            locked?.gender ??
+            existing?.gender ??
+            resolved.gender ??
+            (isFemaleVoiceName(resolved.prebuiltVoice) ? 'female' : 'male');
+          const v =
+            (locked?.lockedByEngine.gemini as PrebuiltVoiceName | undefined) ??
+            existing?.prebuiltVoice ??
+            resolved.prebuiltVoice;
           return {
             speaker: sp,
-            gender:
-              existing?.gender ??
-              resolved.gender ??
-              (isFemaleVoiceName(resolved.prebuiltVoice) ? 'female' : 'male'),
-            prebuiltVoice: existing?.prebuiltVoice ?? resolved.prebuiltVoice,
+            gender: g,
+            prebuiltVoice: v,
             direction: existing?.direction ?? resolved.styleDirective,
           };
         })
       );
+
+      let cancelled = false;
+      void (async () => {
+        await loadVoiceLocksAsync();
+        const remoteCartesia = await fetchAvailableCartesiaVoices();
+        if (cancelled) return;
+        if (remoteCartesia.length > 0) {
+          setCartesiaVoices(remoteCartesia);
+          const ensured = ensureStoryVoiceLocks(editingStory, remoteCartesia);
+          setVoiceLocksDraft(ensured);
+          setOriginalVoiceLocks(
+            JSON.parse(JSON.stringify(ensured)) as StoryVoiceLocks
+          );
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+      };
     } else {
       setMode('new');
       setTargetStoryId(existingCustomStories[0]?.id ?? '');
@@ -316,10 +436,13 @@ export function AddStoryModal({
       setVoice('Puck');
       setVoiceManuallySet(false);
       setAmbience('hotel_night');
+      setCoverImage(null);
       setRawText('');
       setCharacterDrafts([]);
+      setVoiceLocksDraft({});
+      setOriginalVoiceLocks({});
     }
-  }, [editingStory, existingCustomStories, isOpen]);
+  }, [editingStory, existingCustomStories, isOpen, preferredTtsProvider]);
 
   const selectedTrack = useMemo(
     () => editableTracks[selectedTrackIdx] ?? editableTracks[0] ?? null,
@@ -328,28 +451,50 @@ export function AddStoryModal({
 
   if (!isOpen) return null;
 
-  const handleVoicePreview = async (profile: ScriptCharacterDirection) => {
-    if (previewingSpeaker === profile.speaker) {
+  const handleVoicePreview = async (
+    profile: ScriptCharacterDirection,
+    engineOverride?: VoiceLockEngine
+  ) => {
+    const activeEngine = engineOverride ?? previewEngine;
+    const previewKey = `${profile.speaker}::${activeEngine}`;
+    if (previewingSpeaker === previewKey) {
       stopPreviewAudio();
       setPreviewStatus(null);
       return;
     }
     stopPreviewAudio();
     setPreviewError(null);
-    const previewHint =
-      preferredTtsProvider === 'edge' ? ' (Edge TTS)' : '';
-    setPreviewStatus(`${profile.speaker} এর কণ্ঠ প্রিভিউ তৈরি হচ্ছে${previewHint}...`);
-    setPreviewingSpeaker(profile.speaker);
+    const engineLabel = VOICE_LOCK_ENGINE_LABELS[activeEngine];
+    setPreviewStatus(`${profile.speaker} এর কণ্ঠ প্রিভিউ তৈরি হচ্ছে (${engineLabel})...`);
+    setPreviewingSpeaker(previewKey);
 
     try {
+      const lockKey = normalizeSpeakerLockKey(profile.speaker);
+      const lock = voiceLocksDraft[lockKey];
+      const gender = lock?.gender ?? profile.gender ?? 'male';
+      const lockedVoices = lock?.lockedByEngine ?? {};
+      const geminiVoice =
+        (isGeminiVoiceMatchingGender(lockedVoices.gemini, gender)
+          ? (lockedVoices.gemini as PrebuiltVoiceName)
+          : undefined) ??
+        profile.prebuiltVoice ??
+        voice;
+
       const sampleText = `নমস্কার, আমি ${profile.speaker}। এটি গল্পের বই স্টুডিও থেকে একটি অস্থায়ী কণ্ঠ প্রিভিউ।`;
       const result = await previewVoiceSample({
         text: sampleText,
-        voiceName: profile.prebuiltVoice ?? voice,
-        gender: profile.gender ?? 'male',
+        voiceName:
+          activeEngine === 'gemini_25_flash' &&
+          lockedVoices.gemini_25_flash
+            ? lockedVoices.gemini_25_flash
+            : activeEngine === 'gemini_25_pro' && lockedVoices.gemini_25_pro
+              ? lockedVoices.gemini_25_pro
+              : geminiVoice,
+        gender,
         style: profile.direction || 'Natural expressive Bengali voice',
-        preferredTtsProvider,
+        preferredTtsProvider: activeEngine,
         targetLanguageCode: 'bn-BD',
+        engineVoices: lockedVoices,
       });
       const url = createEphemeralAudioObjectUrl(
         result.audioBase64,
@@ -370,7 +515,7 @@ export function AddStoryModal({
         setPreviewError('প্রিভিউ অডিও চালানো যায়নি।');
       };
       setPreviewStatus(
-        `${profile.speaker} প্রিভিউ চলছে (${result.providerUsed} · অস্থায়ী, সেভ হয়নি)`
+        `${profile.speaker} প্রিভিউ চলছে (${engineLabel} · অস্থায়ী, সেভ হয়নি)`
       );
       await audio.play();
     } catch (err) {
@@ -389,9 +534,189 @@ export function AddStoryModal({
     patch: Partial<ScriptCharacterDirection>
   ) => {
     setCharactersChanged(true);
+    const targetRow = characterDrafts[idx];
     setCharacterDrafts((prev) =>
       prev.map((row, i) => (i === idx ? { ...row, ...patch } : row))
     );
+    if (!targetRow) return;
+    const lockKey = normalizeSpeakerLockKey(targetRow.speaker);
+    if (patch.gender || patch.prebuiltVoice) {
+      setVoiceLocksDraft((prev) => {
+        const existing: CharacterVoiceLock = prev[lockKey] ?? {
+          speaker: targetRow.speaker,
+          gender: targetRow.gender ?? 'male',
+          lockedByEngine: {},
+          updatedAt: new Date().toISOString(),
+        };
+        const nextGender = patch.gender ?? existing.gender;
+        const nextEngines = { ...existing.lockedByEngine };
+        if (patch.gender && patch.gender !== existing.gender) {
+          // Ensure every locked engine switches to a valid voice of the new gender
+          const seed = `${editingStory?.id ?? 'story'}::${lockKey}`;
+          if (!isGeminiVoiceMatchingGender(nextEngines.gemini, nextGender)) {
+            nextEngines.gemini = pickDeterministicVoiceForEngine(
+              'gemini',
+              nextGender,
+              seed
+            );
+          }
+          if (
+            !isGeminiVoiceMatchingGender(
+              nextEngines.gemini_25_flash,
+              nextGender
+            )
+          ) {
+            nextEngines.gemini_25_flash = nextEngines.gemini;
+          }
+          if (
+            !isGeminiVoiceMatchingGender(nextEngines.gemini_25_pro, nextGender)
+          ) {
+            nextEngines.gemini_25_pro = nextEngines.gemini;
+          }
+          if (!isEdgeVoiceMatchingGender(nextEngines.edge, nextGender)) {
+            nextEngines.edge = pickDeterministicVoiceForEngine(
+              'edge',
+              nextGender,
+              seed
+            );
+          }
+          if (cartesiaVoices.length > 0) {
+            nextEngines.cartesia = pickDeterministicVoiceForEngine(
+              'cartesia',
+              nextGender,
+              seed,
+              cartesiaVoices
+            );
+          } else {
+            delete nextEngines.cartesia;
+          }
+        }
+        if (
+          patch.prebuiltVoice &&
+          isGeminiVoiceMatchingGender(patch.prebuiltVoice, nextGender)
+        ) {
+          nextEngines.gemini = patch.prebuiltVoice;
+        }
+        return {
+          ...prev,
+          [lockKey]: {
+            ...existing,
+            speaker: targetRow.speaker,
+            gender: nextGender,
+            lockedByEngine: nextEngines,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
+    }
+  };
+
+  const handleUpdateEngineVoiceLock = (
+    idx: number,
+    engine: VoiceLockEngine,
+    voiceId: string
+  ) => {
+    const targetRow = characterDrafts[idx];
+    if (!targetRow) return;
+    const lockKey = normalizeSpeakerLockKey(targetRow.speaker);
+    setCharactersChanged(true);
+    setVoiceLocksDraft((prev) => {
+      const existing: CharacterVoiceLock = prev[lockKey] ?? {
+        speaker: targetRow.speaker,
+        gender: targetRow.gender ?? 'male',
+        lockedByEngine: {},
+        updatedAt: new Date().toISOString(),
+      };
+      return {
+        ...prev,
+        [lockKey]: {
+          ...existing,
+          speaker: targetRow.speaker,
+          lockedByEngine: {
+            ...existing.lockedByEngine,
+            [engine]: voiceId,
+          },
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    });
+    if (engine === 'gemini') {
+      setCharacterDrafts((prev) =>
+        prev.map((row, i) =>
+          i === idx
+            ? { ...row, prebuiltVoice: voiceId as PrebuiltVoiceName }
+            : row
+        )
+      );
+    }
+  };
+
+  const handleCoverFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressCoverImageFile(file);
+      setCoverImage(dataUrl);
+      setCoverError(null);
+    } catch (err) {
+      setCoverError(
+        err instanceof Error ? err.message : 'কভার ছবি যোগ করা যায়নি।'
+      );
+    }
+  };
+
+  const countChangedLockedSpeakers = (
+    before: StoryVoiceLocks,
+    after: StoryVoiceLocks
+  ): number => {
+    let changed = 0;
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    for (const k of keys) {
+      const a = before[k];
+      const b = after[k];
+      if (!a || !b) continue;
+      if (a.gender !== b.gender) {
+        changed++;
+        continue;
+      }
+      const engineDiff = LOCK_ENGINES_ORDER.some(
+        (eng) => (a.lockedByEngine[eng] ?? '') !== (b.lockedByEngine[eng] ?? '')
+      );
+      if (engineDiff) changed++;
+    }
+    return changed;
+  };
+
+  const finalizeStoryUpdate = async (
+    updatedStory: AudioStory,
+    changedTrackIds: string[],
+    nextLocks: StoryVoiceLocks,
+    regenerateExistingAudio: boolean
+  ) => {
+    setSaving(true);
+    try {
+      saveStoryVoiceLocks(updatedStory.id, nextLocks);
+      if (regenerateExistingAudio) {
+        // Regenerate all tracks so old audio matches the newly locked voice(s)
+        await onUpdateStory(
+          updatedStory,
+          updatedStory.tracks.map((t) => t.id)
+        );
+      } else {
+        await onUpdateStory(updatedStory, changedTrackIds);
+      }
+      setPendingSavePayload(null);
+      onClose();
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'গল্প হালনাগাদ করা যায়নি।'
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -480,6 +805,7 @@ export function AddStoryModal({
           author: author.trim() || 'অজানা লেখক',
           description: description.trim() || editingStory.description,
           category,
+          coverImage: coverImage ?? undefined,
           subtitle: `${finalTracks.length} পর্বের অডিওবুক`,
           defaultVoice: voice,
           characterDirections:
@@ -488,20 +814,38 @@ export function AddStoryModal({
               : editingStory.characterDirections,
           tracks: finalTracks,
         };
-        await onUpdateStory(
-          updated,
-          changedTrackIds.length > 0
-            ? changedTrackIds
-            : charactersChanged
-              ? undefined
-              : []
+
+        const changedSpeakerCount = countChangedLockedSpeakers(
+          originalVoiceLocks,
+          voiceLocksDraft
         );
-        onClose();
+        const totalCachedAudio = finalTracks.reduce(
+          (sum, tr) => sum + (byTrackId?.get(tr.id) ?? 0),
+          0
+        );
+
+        // Prompt user in-app if any locked voice changed for a story with existing audio
+        if (changedSpeakerCount > 0 && totalCachedAudio > 0) {
+          setSaving(false);
+          setPendingSavePayload({
+            updatedStory: updated,
+            changedTrackIds,
+            nextLocks: voiceLocksDraft,
+            changedSpeakerCount,
+          });
+          return;
+        }
+
+        await finalizeStoryUpdate(
+          updated,
+          changedTrackIds,
+          voiceLocksDraft,
+          false
+        );
       } catch (err) {
         setFormError(
           err instanceof Error ? err.message : 'গল্প হালনাগাদ করা যায়নি।'
         );
-      } finally {
         setSaving(false);
       }
       return;
@@ -559,6 +903,7 @@ export function AddStoryModal({
           author: author.trim() || 'অজানা লেখক',
           description: description.trim() || undefined,
           category,
+          coverImage: coverImage ?? undefined,
           subtitle: `${tracks.length} পর্বের অডিওবুক`,
           defaultVoice: resolvedDefaultVoice,
           characterDirections:
@@ -687,19 +1032,30 @@ export function AddStoryModal({
               </div>
             )}
 
-            {/* EDIT MODE TAB 1: CHARACTER PROFILES & VOICE PREVIEW */}
+            {/* EDIT MODE TAB 1: CHARACTER PROFILES & PER-ENGINE VOICE LOCK */}
             {isEditMode && studioTab === 'characters' && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 text-[var(--gb-text-secondary)]">
                     <Users className="h-4 w-4 text-[var(--gb-accent)]" />
                     <span>
-                      মোট {characterDrafts.length}টি চরিত্র/কণ্ঠ শনাক্ত হয়েছে
+                      {characterDrafts.length}টি চরিত্র · সব পর্বে গলা লক থাকবে
                     </span>
                   </div>
-                  <span className="text-[11px] font-semibold text-[var(--gb-success)]">
-                    প্রিভিউ অস্থায়ী — কখনো অফলাইনে সেভ হয় না
-                  </span>
+                  <select
+                    aria-label="প্রিভিউ ইঞ্জিন"
+                    value={previewEngine}
+                    onChange={(e) =>
+                      setPreviewEngine(e.target.value as VoiceLockEngine)
+                    }
+                    className="rounded-lg border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-2 py-1 text-[11px] font-semibold text-[var(--gb-text)]"
+                  >
+                    {LOCK_ENGINES_ORDER.map((eng) => (
+                      <option key={eng} value={eng}>
+                        শুনুন: {VOICE_LOCK_ENGINE_LABELS[eng]}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 {previewStatus && (
@@ -715,25 +1071,52 @@ export function AddStoryModal({
 
                 <div className="space-y-3">
                   {characterDrafts.map((profile, idx) => {
-                    const isPreviewing = previewingSpeaker === profile.speaker;
+                    const lockKey = normalizeSpeakerLockKey(profile.speaker);
+                    const lock = voiceLocksDraft[lockKey];
+                    const charGender: SpeakerGender =
+                      lock?.gender ?? profile.gender ?? 'male';
+                    const lockedEngines = lock?.lockedByEngine ?? {};
+                    const isPreviewing =
+                      previewingSpeaker ===
+                      `${profile.speaker}::${previewEngine}`;
+                    const geminiOpts = getVoicesForEngineByGender(
+                      'gemini',
+                      charGender
+                    );
+                    const edgeOpts = getVoicesForEngineByGender(
+                      'edge',
+                      charGender
+                    );
+                    const cartesiaOpts = getVoicesForEngineByGender(
+                      'cartesia',
+                      charGender,
+                      cartesiaVoices
+                    );
+                    const hasUnknownLockedCartesia =
+                      Boolean(lockedEngines.cartesia) &&
+                      !cartesiaOpts.some((v) => v.id === lockedEngines.cartesia);
+
                     return (
                       <div
                         key={profile.speaker}
                         className="rounded-2xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-4"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
+                          <div className="flex items-center gap-2">
                             <p className="font-serif text-base font-bold text-[var(--gb-text)]">
                               {profile.speaker}
                             </p>
-                            <p className="text-[11px] text-[var(--gb-text-muted)]">
-                              Gemini / Cartesia ভয়েস ম্যাপিং
-                            </p>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--gb-accent)]">
+                              <Lock className="h-3 w-3" />
+                              <span>গলা লকড</span>
+                            </span>
                           </div>
 
                           <button
                             type="button"
-                            onClick={() => void handleVoicePreview(profile)}
+                            onClick={() =>
+                              void handleVoicePreview(profile, previewEngine)
+                            }
                             className={`gb-btn-press inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-bold ${
                               isPreviewing
                                 ? 'border-[var(--gb-danger)] bg-[var(--gb-danger-soft)] text-[var(--gb-danger)]'
@@ -754,40 +1137,13 @@ export function AddStoryModal({
                           </button>
                         </div>
 
-                        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                        <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
                           <div>
                             <label className="block text-[11px] font-semibold text-[var(--gb-text-muted)]">
-                              ভয়েস নির্বাচন
+                              লিঙ্গ (সব ইঞ্জিনে একই থাকবে)
                             </label>
                             <select
-                              value={profile.prebuiltVoice ?? voice}
-                              onChange={(e) => {
-                                const nextVoice = e.target
-                                  .value as PrebuiltVoiceName;
-                                const match = VOICE_OPTIONS.find(
-                                  (v) => v.value === nextVoice
-                                );
-                                handleUpdateCharacterField(idx, {
-                                  prebuiltVoice: nextVoice,
-                                  gender: match?.gender ?? profile.gender,
-                                });
-                              }}
-                              className="mt-1 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-2.5 py-2 text-xs text-[var(--gb-text)]"
-                            >
-                              {VOICE_OPTIONS.map((v) => (
-                                <option key={v.value} value={v.value}>
-                                  {v.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[var(--gb-text-muted)]">
-                              লিঙ্গ
-                            </label>
-                            <select
-                              value={profile.gender ?? 'male'}
+                              value={charGender}
                               onChange={(e) =>
                                 handleUpdateCharacterField(idx, {
                                   gender: e.target.value as SpeakerGender,
@@ -815,6 +1171,122 @@ export function AddStoryModal({
                               placeholder="যেমন: শান্ত, গম্ভীর ও স্পষ্ট"
                               className="mt-1 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-2.5 py-2 text-xs text-[var(--gb-text)]"
                             />
+                          </div>
+                        </div>
+
+                        <div className="mt-3 grid gap-2.5 border-t border-[var(--gb-border)] pt-3 sm:grid-cols-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--gb-text-muted)]">
+                              Gemini 3.8
+                            </label>
+                            <select
+                              value={lockedEngines.gemini ?? geminiOpts[0]?.id ?? ''}
+                              onChange={(e) =>
+                                handleUpdateEngineVoiceLock(
+                                  idx,
+                                  'gemini',
+                                  e.target.value
+                                )
+                              }
+                              className="mt-1 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-2.5 py-2 text-xs text-[var(--gb-text)]"
+                            >
+                              {geminiOpts.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--gb-text-muted)]">
+                              Cartesia Sonic
+                            </label>
+                            {cartesiaOpts.length > 0 || hasUnknownLockedCartesia ? (
+                              <select
+                                value={lockedEngines.cartesia ?? ''}
+                                onChange={(e) =>
+                                  handleUpdateEngineVoiceLock(
+                                    idx,
+                                    'cartesia',
+                                    e.target.value
+                                  )
+                                }
+                                className="mt-1 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-2.5 py-2 text-xs text-[var(--gb-text)]"
+                              >
+                                <option value="">স্বয়ংক্রিয় (একই লিঙ্গ)</option>
+                                {hasUnknownLockedCartesia &&
+                                  lockedEngines.cartesia && (
+                                    <option value={lockedEngines.cartesia}>
+                                      লকড ID: {lockedEngines.cartesia.slice(0, 10)}…
+                                    </option>
+                                  )}
+                                {cartesiaOpts.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <p className="mt-1 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] px-2.5 py-2 text-[11px] text-[var(--gb-text-muted)]">
+                                অনলাইন হলে Cartesia কণ্ঠ লোড হবে
+                              </p>
+                            )}
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--gb-text-muted)]">
+                              Gemini 2.5 Flash
+                            </label>
+                            <select
+                              value={
+                                lockedEngines.gemini_25_flash ??
+                                lockedEngines.gemini ??
+                                geminiOpts[0]?.id ??
+                                ''
+                              }
+                              onChange={(e) =>
+                                handleUpdateEngineVoiceLock(
+                                  idx,
+                                  'gemini_25_flash',
+                                  e.target.value
+                                )
+                              }
+                              className="mt-1 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-2.5 py-2 text-xs text-[var(--gb-text)]"
+                            >
+                              {GEMINI_ENGINE_VOICES.filter(
+                                (v) => v.gender === charGender
+                              ).map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--gb-text-muted)]">
+                              Edge TTS (বাংলা)
+                            </label>
+                            <select
+                              value={lockedEngines.edge ?? edgeOpts[0]?.id ?? ''}
+                              onChange={(e) =>
+                                handleUpdateEngineVoiceLock(
+                                  idx,
+                                  'edge',
+                                  e.target.value
+                                )
+                              }
+                              className="mt-1 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-2.5 py-2 text-xs text-[var(--gb-text)]"
+                            >
+                              {EDGE_ENGINE_VOICES.filter(
+                                (v) => v.gender === charGender
+                              ).map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.label}
+                                </option>
+                              ))}
+                            </select>
                           </div>
                         </div>
                       </div>
@@ -1067,6 +1539,54 @@ export function AddStoryModal({
                     placeholder="গল্পের মূল আবহ বা ১ লাইনের সারসংক্ষেপ"
                     className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)]"
                   />
+                </div>
+
+                {/* Story Cover Image Upload / Change / Remove */}
+                <div className="flex items-center gap-3.5 rounded-2xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-3">
+                  <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)]">
+                    {coverImage ? (
+                      <img
+                        src={coverImage}
+                        alt="গল্পের কভার"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-[var(--gb-text-muted)]">
+                        <ImagePlus className="h-5 w-5" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <p className="text-xs font-semibold text-[var(--gb-text)]">
+                      গল্পের কভার ছবি
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="gb-btn-press inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--gb-accent-soft)] px-3 py-1 text-xs font-bold text-[var(--gb-accent)]">
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>{coverImage ? 'কভার বদলান' : 'কভার যোগ করুন'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => void handleCoverFileChange(e)}
+                          className="hidden"
+                        />
+                      </label>
+                      {coverImage && (
+                        <button
+                          type="button"
+                          onClick={() => setCoverImage(null)}
+                          className="min-h-[34px] cursor-pointer rounded-lg border border-[var(--gb-border-strong)] px-2.5 py-1 text-xs font-semibold text-[var(--gb-text-secondary)] hover:text-[var(--gb-danger)]"
+                        >
+                          সরান
+                        </button>
+                      )}
+                    </div>
+                    {coverError && (
+                      <p className="text-[11px] text-[var(--gb-danger)]">
+                        {coverError}
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 {!isEditMode && (
@@ -1323,6 +1843,64 @@ export function AddStoryModal({
           </div>
         </form>
       </div>
+
+      {/* In-app Confirmation Modal when locked voices change on a story with existing audio */}
+      {pendingSavePayload && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4"
+        >
+          <div className="gb-card-elevated w-full max-w-sm space-y-4 rounded-2xl p-5 text-[var(--gb-text)]">
+            <h3 className="font-serif text-lg font-bold">
+              পুরোনো অডিও আবার তৈরি করবেন?
+            </h3>
+            <p className="text-xs leading-relaxed text-[var(--gb-text-secondary)]">
+              {pendingSavePayload.changedSpeakerCount}টি চরিত্রের লক করা গলা বদলানো হয়েছে। আগের অডিওগুলো কি নতুন গলায় আবার তৈরি করবেন?
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  void finalizeStoryUpdate(
+                    pendingSavePayload.updatedStory,
+                    pendingSavePayload.changedTrackIds,
+                    pendingSavePayload.nextLocks,
+                    true
+                  )
+                }
+                className="gb-btn-press min-h-[42px] cursor-pointer rounded-xl bg-[var(--gb-accent)] px-4 py-2 text-xs font-bold text-[var(--gb-accent-fg)] disabled:opacity-50"
+              >
+                হ্যাঁ, আবার বানাও
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  void finalizeStoryUpdate(
+                    pendingSavePayload.updatedStory,
+                    pendingSavePayload.changedTrackIds,
+                    pendingSavePayload.nextLocks,
+                    false
+                  )
+                }
+                className="gb-btn-press min-h-[42px] cursor-pointer rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-4 py-2 text-xs font-semibold text-[var(--gb-text)] disabled:opacity-50"
+              >
+                না, শুধু পরেরগুলোতে ব্যবহার করো
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setPendingSavePayload(null)}
+                className="min-h-[38px] cursor-pointer rounded-xl text-xs font-semibold text-[var(--gb-text-muted)] hover:text-[var(--gb-text)]"
+              >
+                বাতিল
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

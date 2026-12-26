@@ -747,6 +747,13 @@ class AmbienceEngine {
         speakerChanged,
       });
 
+      if (
+        (params.cue.speaker === 'মেসেজ' || params.cue.speaker === 'স্ট্যাটাস') &&
+        !sfxList.includes('message_ding')
+      ) {
+        sfxList.unshift('message_ding');
+      }
+
       if (sfxList.length > 0) {
         this.triggerSfx(sfxList[0]);
         if (sfxList[1]) {
