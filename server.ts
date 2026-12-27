@@ -6,7 +6,6 @@ import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 type GeminiTtsModelId =
   | 'gemini-3.8-flash-tts'
   | 'gemini-3.8-flash-lite-tts'
@@ -31,21 +30,8 @@ const GEMINI_25_VERIFIED_VOICES = [
   'Enceladus',
 ] as const;
 
-const EDGE_TTS_FEMALE_VOICE = 'bn-BD-NabanitaNeural';
-const EDGE_TTS_MALE_VOICE = 'bn-BD-PradeepNeural';
-const EDGE_TTS_MODEL_ID = 'edge-tts';
-const EDGE_TTS_OUTPUT_FORMAT = OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3;
-const EDGE_TTS_TIMEOUT_MS = 30_000;
-
 function isGemini25PreviewModel(model: GeminiTtsModelId): boolean {
   return model === GEMINI_25_FLASH_MODEL || model === GEMINI_25_PRO_MODEL;
-}
-
-function escapeXmlForSsml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -98,21 +84,15 @@ function normalizeCustomEngineOverrides(
 ): Record<string, string> | undefined {
   if (!p.engineVoices) return undefined;
   const baseVoice = String(p.voiceName || 'Puck').trim();
-  const gender = resolvePartGender(p);
-  const defaultEdge =
-    gender === 'female' ? EDGE_TTS_FEMALE_VOICE : EDGE_TTS_MALE_VOICE;
   const overrides: Record<string, string> = {};
   for (const [k, rawVal] of Object.entries(p.engineVoices)) {
     const val = typeof rawVal === 'string' ? rawVal.trim() : '';
     if (!val) continue;
-    // Skip redundant defaults matching base voice / gender default Edge so old caches remain valid
+    // Skip redundant defaults matching base voice so old caches remain valid
     if (
       (k === 'gemini' || k === 'gemini_25_flash' || k === 'gemini_25_pro') &&
       val === baseVoice
     ) {
-      continue;
-    }
-    if (k === 'edge' && val === defaultEdge) {
       continue;
     }
     overrides[k] = val;
@@ -163,7 +143,7 @@ function buildSceneContentHash(
 }
 
 function readServerAudioCache(
-  namespace: 'gemini' | 'cartesia' | 'edge' | 'free',
+  namespace: 'gemini' | 'cartesia' | 'free',
   hash: string
 ): CachedAudioDiskEntry | null {
   try {
@@ -199,11 +179,11 @@ function isValidAudioBuffer(buf: Buffer, mimeType = 'audio/wav'): boolean {
 }
 
 function writeServerAudioCache(
-  namespace: 'gemini' | 'cartesia' | 'edge',
+  namespace: 'gemini' | 'cartesia',
   hash: string,
   entry: CachedAudioDiskEntry
 ): void {
-  // Strict provider isolation: only Gemini, Edge TTS, and Cartesia audio may be cached on disk
+  // Strict provider isolation: only Gemini 3.8, Cartesia Sonic, and Gemini 2.5 audio may be cached on disk
   if (
     !isGeminiOrCartesiaId(entry.modelUsed) &&
     !isGeminiOrCartesiaId(entry.providerUsed)
@@ -301,9 +281,7 @@ function isGeminiOrCartesiaId(value?: string): boolean {
   return (
     normalized.startsWith('gemini') ||
     normalized.includes('cartesia') ||
-    normalized.startsWith('sonic') ||
-    normalized.includes('edge') ||
-    normalized.startsWith('bn-bd-')
+    normalized.startsWith('sonic')
   );
 }
 
@@ -321,7 +299,7 @@ function purgeNonGeminiCartesiaServerCache(): {
     for (const file of files) {
       if (!file.endsWith('.json') || file.startsWith('tr_')) continue;
       const fullPath = path.join(AUDIO_CACHE_DIR, file);
-      let shouldDelete = file.startsWith('free_');
+      let shouldDelete = file.startsWith('free_') || file.startsWith('edge_');
       if (!shouldDelete) {
         try {
           const parsed = JSON.parse(
@@ -746,7 +724,7 @@ interface TtsPartInput {
   style: string;
   text: string;
   engineVoices?: Partial<
-    Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro' | 'edge', string>
+    Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro', string>
   >;
 }
 
@@ -1987,7 +1965,6 @@ type PreferredTtsProvider =
   | 'gemini_25_flash'
   | 'gemini_25_pro'
   | 'cartesia'
-  | 'edge'
   | 'google_free';
 
 interface SynthesizeCoreParams {
@@ -2010,220 +1987,6 @@ interface SynthesizeCoreResult {
   fromServerCache: boolean;
 }
 
-function resolveEdgeVoiceId(part: TtsPartInput): string {
-  const gender = resolvePartGender(part);
-  const locked = part.engineVoices?.edge?.trim();
-  if (gender === 'female') {
-    return locked === EDGE_TTS_FEMALE_VOICE ? locked : EDGE_TTS_FEMALE_VOICE;
-  }
-  return locked === EDGE_TTS_MALE_VOICE ? locked : EDGE_TTS_MALE_VOICE;
-}
-
-async function synthesizeEdgeChunkWithTimeout(
-  voiceName: string,
-  text: string
-): Promise<Buffer> {
-  const escaped = escapeXmlForSsml(text);
-  const tts = new MsEdgeTTS({
-    connectionTimeoutMs: 10_000,
-    synthesisTimeoutMs: EDGE_TTS_TIMEOUT_MS,
-  });
-
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
-  const streamRef: { current: NodeJS.ReadableStream | null } = { current: null };
-  try {
-    const synthesisPromise = (async () => {
-      await tts.setMetadata(voiceName, EDGE_TTS_OUTPUT_FORMAT);
-      const { audioStream } = tts.toStream(escaped);
-      streamRef.current = audioStream;
-      const chunks: Buffer[] = [];
-      return await new Promise<Buffer>((resolve, reject) => {
-        let settled = false;
-        const doneResolve = (val: Buffer) => {
-          if (settled) return;
-          settled = true;
-          resolve(val);
-        };
-        const doneReject = (err: unknown) => {
-          if (settled) return;
-          settled = true;
-          reject(err);
-        };
-        audioStream.on('data', (chunk: Buffer | Uint8Array) => {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-        });
-        audioStream.once('end', () => {
-          doneResolve(Buffer.concat(chunks));
-        });
-        // Keep persistent error listener so closing the socket in finally never throws uncaughtException
-        audioStream.on('error', (err: unknown) => {
-          doneReject(err);
-        });
-      });
-    })();
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => {
-        reject(
-          Object.assign(
-            new Error('Edge TTS অনুরোধ ৩০ সেকেন্ডের মধ্যে শেষ হয়নি।'),
-            { status: 504, errorCode: 'network_error' as TtsErrorCode }
-          )
-        );
-      }, EDGE_TTS_TIMEOUT_MS);
-    });
-
-    const buf = await Promise.race([synthesisPromise, timeoutPromise]);
-    if (!isValidAudioBuffer(buf, 'audio/mpeg')) {
-      throw Object.assign(
-        new Error('Edge TTS থেকে বৈধ MP3 অডিও তৈরি হয়নি।'),
-        { status: 502, errorCode: 'invalid_audio_response' as TtsErrorCode }
-      );
-    }
-    return buf;
-  } catch (err) {
-    const hasBn = err instanceof Error && /[\u0980-\u09FF]/.test(err.message);
-    if (hasBn) throw err;
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    throw Object.assign(
-      new Error(`Edge TTS ত্রুটি: ${rawMsg}`),
-      { status: 502, errorCode: 'network_error' as TtsErrorCode }
-    );
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
-    // Keep error listener attached during close
-    if (streamRef.current && typeof streamRef.current.on === 'function') {
-      streamRef.current.on('error', () => undefined);
-    }
-    try {
-      tts.close();
-    } catch {
-      // Ignore close errors
-    }
-  }
-}
-
-function isTransientEdgeTtsError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err || '');
-  if (/৩০ সেকেন্ডের মধ্যে শেষ হয়নি/i.test(msg)) {
-    return false;
-  }
-  return /turn\.end|Stream closed|connection closed|WebSocket error|not open|ECONNRESET|ETIMEDOUT|socket hang up|বৈধ MP3 অডিও তৈরি হয়নি/i.test(
-    msg
-  );
-}
-
-async function synthesizeWithEdgeTts(
-  parts: TtsPartInput[],
-  _targetLangCode: string
-): Promise<{
-  audioBase64: string;
-  modelUsed: string;
-  mimeType: string;
-}> {
-  // Group consecutive turns with the same voice, keeping chunks compact (<= 600 chars)
-  // so Edge TTS WebSocket requests stay fast and rarely truncate.
-  const MAX_EDGE_CHUNK_CHARS = 600;
-  const MAX_EDGE_RETRIES = 2;
-  const RETRY_DELAYS_MS = [250, 600];
-  const EDGE_CONCURRENCY = 1;
-
-  const groupedTurns: Array<{ voiceName: string; text: string }> = [];
-  for (const rawPart of parts) {
-    const cleanText = sanitizeTextForTts(rawPart.text || '');
-    // Skip punctuation-only fragments (e.g. "—") that cause Edge TTS to return 0 bytes
-    if (!cleanText || !/[\p{L}\p{N}]/u.test(cleanText)) continue;
-    const voiceName = resolveEdgeVoiceId(rawPart);
-    const prev = groupedTurns[groupedTurns.length - 1];
-    if (
-      prev &&
-      prev.voiceName === voiceName &&
-      prev.text.length + cleanText.length + 1 <= MAX_EDGE_CHUNK_CHARS
-    ) {
-      prev.text = `${prev.text} ${cleanText}`;
-    } else {
-      groupedTurns.push({ voiceName, text: cleanText });
-    }
-  }
-
-  const jobs: Array<{ voiceName: string; chunkText: string }> = [];
-  for (const turn of groupedTurns) {
-    const chunks = splitTextIntoSafeChunks(turn.text, MAX_EDGE_CHUNK_CHARS);
-    for (const chunkText of chunks) {
-      if (!chunkText || !/[\p{L}\p{N}]/u.test(chunkText)) continue;
-      jobs.push({ voiceName: turn.voiceName, chunkText });
-    }
-  }
-
-  if (jobs.length === 0) {
-    throw Object.assign(new Error('পড়ার মতো কোনো টেক্সট পাওয়া যায়নি।'), {
-      status: 400,
-    });
-  }
-
-  const mp3Buffers: Buffer[] = new Array(jobs.length);
-  let nextIdx = 0;
-  let firstError: unknown = null;
-
-  const workerCount = Math.min(EDGE_CONCURRENCY, jobs.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (!firstError) {
-        const idx = nextIdx++;
-        if (idx >= jobs.length) return;
-        const job = jobs[idx];
-        let buf: Buffer | null = null;
-        let lastErr: unknown = null;
-        for (let attempt = 0; attempt <= MAX_EDGE_RETRIES; attempt++) {
-          if (firstError) return;
-          try {
-            buf = await synthesizeEdgeChunkWithTimeout(
-              job.voiceName,
-              job.chunkText
-            );
-            break;
-          } catch (err) {
-            lastErr = err;
-            if (attempt < MAX_EDGE_RETRIES && isTransientEdgeTtsError(err)) {
-              const delayMs =
-                RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
-              await new Promise((resolve) => setTimeout(resolve, delayMs));
-              continue;
-            }
-            firstError = err;
-            return;
-          }
-        }
-        if (!buf) {
-          firstError =
-            lastErr ?? new Error('Edge TTS থেকে বৈধ MP3 অডিও তৈরি হয়নি।');
-          return;
-        }
-        mp3Buffers[idx] = buf;
-      }
-    })
-  );
-
-  if (firstError) {
-    throw firstError;
-  }
-
-  const validBuffers = mp3Buffers.filter(Boolean);
-  if (validBuffers.length === 0) {
-    throw Object.assign(new Error('পড়ার মতো কোনো টেক্সট পাওয়া যায়নি।'), {
-      status: 400,
-    });
-  }
-
-  const merged =
-    validBuffers.length === 1 ? validBuffers[0] : Buffer.concat(validBuffers);
-  return {
-    audioBase64: merged.toString('base64'),
-    modelUsed: EDGE_TTS_MODEL_ID,
-    mimeType: 'audio/mpeg',
-  };
-}
-
 async function synthesizeSceneCore(
   params: SynthesizeCoreParams
 ): Promise<SynthesizeCoreResult> {
@@ -2240,9 +2003,7 @@ async function synthesizeSceneCore(
       ? 'g25f'
       : preferredProvider === 'gemini_25_pro'
         ? 'g25p'
-        : preferredProvider === 'edge'
-          ? 'edge'
-          : undefined;
+        : undefined;
   const contentHash = buildSceneContentHash(parts, targetLangCode, modelNamespaceTag);
   const legacyHash = buildSceneContentHash(parts, targetLangCode, modelNamespaceTag, false);
   const hasCustomGeminiOverride = parts.some((p) => {
@@ -2256,35 +2017,6 @@ async function synthesizeSceneCore(
     if (legacyHash !== contentHash) {
       deleteServerAudioCache(legacyHash);
     }
-  }
-
-  // Direct Edge TTS mode (no API key required, persistent MP3 cache)
-  if (preferredProvider === 'edge') {
-    if (!forceRegenerate) {
-      const cachedEdge = readServerAudioCache('edge', contentHash);
-      if (cachedEdge) {
-        return {
-          audioBase64: cachedEdge.audioBase64,
-          modelUsed: cachedEdge.modelUsed,
-          mimeType: cachedEdge.mimeType,
-          providerUsed: cachedEdge.providerUsed,
-          fromServerCache: true,
-        };
-      }
-    }
-    const edgeRes = await synthesizeWithEdgeTts(parts, targetLangCode);
-    writeServerAudioCache('edge', contentHash, {
-      audioBase64: edgeRes.audioBase64,
-      modelUsed: edgeRes.modelUsed,
-      mimeType: edgeRes.mimeType,
-      providerUsed: EDGE_TTS_MODEL_ID,
-      createdAt: new Date().toISOString(),
-    });
-    return {
-      ...edgeRes,
-      providerUsed: EDGE_TTS_MODEL_ID,
-      fromServerCache: false,
-    };
   }
 
   // Direct Cartesia Sonic TTS mode when selected
@@ -2317,7 +2049,6 @@ async function synthesizeSceneCore(
   }
 
   // 0. Check permanent server-side disk cache first (ZERO repeat credits!) unless regenerating
-  let cachedEdgeFallback: CachedAudioDiskEntry | null = null;
   if (!forceRegenerate && preferredProvider !== 'google_free') {
     const cachedGemini =
       readServerAudioCache('gemini', contentHash) ??
@@ -2360,11 +2091,6 @@ async function synthesizeSceneCore(
           fromServerCache: true,
         };
       }
-      // Keep cached Edge only as last-resort fallback in step 4 so previously timed-out
-      // flat Edge caches automatically upgrade back to expressive Gemini/Cartesia!
-      cachedEdgeFallback =
-        readServerAudioCache('edge', contentHash) ??
-        (legacyHash !== contentHash ? readServerAudioCache('edge', legacyHash) : null);
     }
   }
 
@@ -2378,11 +2104,10 @@ async function synthesizeSceneCore(
     };
   }
 
-  // In 'auto' mode, prioritize: 1. Gemini (3.8) -> 2. Cartesia Sonic -> 3. Gemini 2.5 -> 4. Edge TTS
-  // (Never auto-fallback to Google Free or Device TTS)
+  // In 'auto' mode, strictly prioritize: 1. Gemini 3.8 -> 2. Cartesia Sonic -> 3. Gemini 2.5
+  // (No Edge TTS, Google Free, or Device TTS fallback in auto or offline-save mode)
   let lastCartesiaErr: unknown = null;
   let lastGemini25Err: unknown = null;
-  let lastEdgeErr: unknown = null;
 
   const speakerVoiceMap = new Map<string, string>();
   for (const part of parts) {
@@ -2650,36 +2375,6 @@ async function synthesizeSceneCore(
     }
   }
 
-  // 4. In 'auto' mode, final fallback to Edge TTS (reuse cached Edge first if present)
-  if (preferredProvider === 'auto') {
-    if (cachedEdgeFallback) {
-      return {
-        audioBase64: cachedEdgeFallback.audioBase64,
-        modelUsed: cachedEdgeFallback.modelUsed,
-        mimeType: cachedEdgeFallback.mimeType,
-        providerUsed: cachedEdgeFallback.providerUsed,
-        fromServerCache: true,
-      };
-    }
-    try {
-      const edgeRes = await synthesizeWithEdgeTts(parts, targetLangCode);
-      writeServerAudioCache('edge', contentHash, {
-        audioBase64: edgeRes.audioBase64,
-        modelUsed: edgeRes.modelUsed,
-        mimeType: edgeRes.mimeType,
-        providerUsed: EDGE_TTS_MODEL_ID,
-        createdAt: new Date().toISOString(),
-      });
-      return {
-        ...edgeRes,
-        providerUsed: EDGE_TTS_MODEL_ID,
-        fromServerCache: false,
-      };
-    } catch (err) {
-      lastEdgeErr = err;
-    }
-  }
-
   const parsedGemini = lastGeminiErr
     ? parseGeminiError(lastGeminiErr, getServerGeminiKey())
     : null;
@@ -2694,7 +2389,6 @@ async function synthesizeSceneCore(
   if (parsedGemini) reasons.push(parsedGemini.messageBn);
   if (parsedCartesia) reasons.push(parsedCartesia.messageBn);
   if (parsedGemini25 && !parsedGemini) reasons.push(parsedGemini25.messageBn);
-  if (lastEdgeErr instanceof Error) reasons.push(`Edge TTS: ${lastEdgeErr.message}`);
   const finalStatus = parsedGemini?.status ?? parsedCartesia?.status ?? parsedGemini25?.status ?? 502;
   const finalCode =
     parsedGemini?.errorCode ?? parsedCartesia?.errorCode ?? parsedGemini25?.errorCode ?? 'server_error';
@@ -2703,7 +2397,7 @@ async function synthesizeSceneCore(
     new Error(
       reasons.length > 0
         ? reasons.join(' ')
-        : 'Gemini, Cartesia, Gemini 2.5 ও Edge কোনো ইঞ্জিন থেকেই অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন।'
+        : 'Gemini 3.8, Cartesia Sonic বা Gemini 2.5 কোনো ইঞ্জিন থেকেই অডিও তৈরি করা যায়নি। আবার চেষ্টা করুন।'
     ),
     {
       status: finalStatus,
@@ -2733,6 +2427,51 @@ async function createApp() {
   });
   app.use(express.json({ limit: '25mb' }));
 
+  // Simple in-memory IP rate limiter (60 requests per IP per minute, no extra packages)
+  const RATE_LIMIT_WINDOW_MS = 60_000;
+  const RATE_LIMIT_MAX_REQUESTS = 60;
+  const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  const apiRateLimit = (req: Request, res: Response, next: () => void) => {
+    const now = Date.now();
+    if (rateLimitBuckets.size > 500) {
+      for (const [key, entry] of rateLimitBuckets.entries()) {
+        if (entry.resetAt <= now) {
+          rateLimitBuckets.delete(key);
+        }
+      }
+    }
+
+    const forwarded = req.headers['x-forwarded-for'];
+    const rawIp =
+      typeof forwarded === 'string' && forwarded.trim()
+        ? forwarded.split(',')[0].trim()
+        : Array.isArray(forwarded) && forwarded[0]
+          ? forwarded[0].trim()
+          : req.ip || req.socket.remoteAddress || 'unknown';
+    const ip = rawIp || 'unknown';
+
+    let bucket = rateLimitBuckets.get(ip);
+    if (!bucket || bucket.resetAt <= now) {
+      bucket = { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
+      rateLimitBuckets.set(ip, bucket);
+    }
+
+    bucket.count += 1;
+    if (bucket.count > RATE_LIMIT_MAX_REQUESTS) {
+      const retryAfterSec = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: `প্রতি মিনিটে সর্বোচ্চ ৬০টি অনুরোধ পাঠানো যাবে। অনুগ্রহ করে ${retryAfterSec} সেকেন্ড পর আবার চেষ্টা করুন।`,
+        errorCode: 'rate_limit_exceeded',
+        retryAfterSeconds: retryAfterSec,
+      });
+      return;
+    }
+
+    next();
+  };
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, timestamp: Date.now() });
   });
@@ -2753,20 +2492,6 @@ async function createApp() {
         name: id,
         gender: getGeminiVoiceGender(id) ?? 'male',
       })),
-      edge: [
-        {
-          id: EDGE_TTS_MALE_VOICE,
-          name: 'Pradeep',
-          language: 'bn-BD',
-          gender: 'male',
-        },
-        {
-          id: EDGE_TTS_FEMALE_VOICE,
-          name: 'Nabanita',
-          language: 'bn-BD',
-          gender: 'female',
-        },
-      ],
       cartesia: cartesiaVoices.map((v) => ({
         id: v.id,
         name: v.name ?? v.id,
@@ -2784,7 +2509,6 @@ async function createApp() {
 
     res.json({
       serverGeminiAvailable: geminiAvailable,
-      serverEdgeAvailable: true,
       serverCartesiaAvailable: cartesiaAvailable,
       multiLanguageSupported: true,
       providers: [
@@ -2846,21 +2570,6 @@ async function createApp() {
           experimental: false,
           voicesCount: 4,
         },
-        {
-          id: 'edge',
-          name: 'Microsoft Edge TTS (বাংলা)',
-          requestedModel: EDGE_TTS_MODEL_ID,
-          model: `${EDGE_TTS_FEMALE_VOICE} / ${EDGE_TTS_MALE_VOICE}`,
-          language: 'bn-BD',
-          bengaliStatus: 'supported',
-          onlineGeneration: 'available',
-          offlineStorage: true,
-          offlinePlayback: true,
-          voicePreview: true,
-          experimental: false,
-          voicesCount: 2,
-          note: 'No API key required. Output: audio-24khz-48kbitrate-mono-mp3.',
-        },
       ],
       freeApis: {
         tts: [
@@ -2898,11 +2607,6 @@ async function createApp() {
               ]
             : []),
           {
-            id: EDGE_TTS_MODEL_ID,
-            name: 'Microsoft Edge TTS (Nabanita / Pradeep)',
-            tier: 'offline-supported',
-          },
-          {
             id: 'google-free-tts',
             name: 'Google Multi-Language Free TTS (MP3)',
             tier: 'online-only',
@@ -2936,7 +2640,7 @@ async function createApp() {
     });
   });
 
-  app.post('/api/translate-scene', async (req: Request, res: Response) => {
+  app.post('/api/translate-scene', apiRateLimit, async (req: Request, res: Response) => {
     let secretForRedaction = '';
     try {
       const body = req.body as {
@@ -3074,7 +2778,7 @@ async function createApp() {
     }
   });
 
-  app.post('/api/tts-scene', async (req: Request, res: Response) => {
+  app.post('/api/tts-scene', apiRateLimit, async (req: Request, res: Response) => {
     const secretForRedaction = getServerGeminiKey();
     try {
       const body = req.body as SynthesizeCoreParams;
@@ -3086,21 +2790,17 @@ async function createApp() {
       const label =
         preferredProvider === 'cartesia'
           ? 'Cartesia TTS'
-          : preferredProvider === 'edge'
-            ? 'Edge TTS'
-            : preferredProvider === 'google_free'
-              ? 'Google Free TTS'
-              : preferredProvider === 'gemini_25_flash'
-                ? 'Gemini 2.5 Flash TTS'
-                : preferredProvider === 'gemini_25_pro'
-                  ? 'Gemini 2.5 Pro TTS'
-                  : 'Gemini TTS';
+          : preferredProvider === 'google_free'
+            ? 'Google Free TTS'
+            : preferredProvider === 'gemini_25_flash'
+              ? 'Gemini 2.5 Flash TTS'
+              : preferredProvider === 'gemini_25_pro'
+                ? 'Gemini 2.5 Pro TTS'
+                : 'Gemini TTS';
       const activeSecret =
         preferredProvider === 'cartesia'
           ? getServerCartesiaKey()
-          : preferredProvider === 'edge'
-            ? undefined
-            : secretForRedaction;
+          : secretForRedaction;
       const parsedErr = parseProviderError(err, label, activeSecret);
       const hasBengaliMessage =
         err instanceof Error && /[\u0980-\u09FF]/.test(err.message);
@@ -3134,7 +2834,7 @@ async function createApp() {
   });
 
   // Short non-persisted voice preview endpoint for Studio character auditions
-  app.post('/api/tts-preview', async (req: Request, res: Response) => {
+  app.post('/api/tts-preview', apiRateLimit, async (req: Request, res: Response) => {
     try {
       const body = req.body as {
         text?: string;
@@ -3169,16 +2869,6 @@ async function createApp() {
           ...(body?.engineVoices ? { engineVoices: body.engineVoices } : {}),
         },
       ];
-
-      if (preferred === 'edge') {
-        const edgeRes = await synthesizeWithEdgeTts(previewParts, targetLang);
-        res.json({
-          ...edgeRes,
-          providerUsed: EDGE_TTS_MODEL_ID,
-          ephemeral: true,
-        });
-        return;
-      }
 
       const parts: TtsPartInput[] = previewParts;
 
@@ -3225,7 +2915,7 @@ async function createApp() {
         return;
       }
 
-      // 'auto' or 'gemini' preview: Gemini -> Cartesia -> Gemini 2.5 -> Edge TTS
+      // 'auto' or 'gemini' preview: Gemini 3.8 -> Cartesia Sonic -> Gemini 2.5
       if (getServerGeminiKey()) {
         try {
           const { ttsAi } = getGeminiClients();
@@ -3287,20 +2977,6 @@ async function createApp() {
           });
           return;
         } catch {
-          // Fall through to Edge TTS preview
-        }
-      }
-
-      if (preferred === 'auto') {
-        try {
-          const edgeRes = await synthesizeWithEdgeTts(previewParts, targetLang);
-          res.json({
-            ...edgeRes,
-            providerUsed: EDGE_TTS_MODEL_ID,
-            ephemeral: true,
-          });
-          return;
-        } catch {
           // Fall through to 503
         }
       }
@@ -3314,11 +2990,9 @@ async function createApp() {
         (req.body as { preferredTtsProvider?: PreferredTtsProvider } | undefined)
           ?.preferredTtsProvider ?? 'auto';
       const activeSecret =
-        preferred === 'edge'
-          ? undefined
-          : preferred === 'cartesia'
-            ? getServerCartesiaKey()
-            : getServerGeminiKey();
+        preferred === 'cartesia'
+          ? getServerCartesiaKey()
+          : getServerGeminiKey();
       const hasBengaliMsg =
         err instanceof Error && /[\u0980-\u09FF]/.test(err.message);
       const customStatus =

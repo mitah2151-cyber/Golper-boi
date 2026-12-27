@@ -12,7 +12,7 @@ export interface SceneSynthesisPart {
   style: string;
   text: string;
   engineVoices?: Partial<
-    Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro' | 'edge', string>
+    Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro', string>
   >;
 }
 
@@ -40,7 +40,6 @@ export interface ProviderCatalogItem {
 
 export interface ServerFreeApiStatus {
   serverGeminiAvailable: boolean;
-  serverEdgeAvailable?: boolean;
   serverCartesiaAvailable: boolean;
   multiLanguageSupported: boolean;
   providers?: ProviderCatalogItem[];
@@ -55,7 +54,6 @@ export type ServerTtsProviderMode =
   | 'gemini'
   | 'gemini_25_flash'
   | 'gemini_25_pro'
-  | 'edge'
   | 'cartesia'
   | 'google_free';
 
@@ -217,7 +215,6 @@ export async function fetchServerFreeApiStatus(
     const json = (await res.json()) as Partial<ServerFreeApiStatus>;
     const normalized: ServerFreeApiStatus = {
       serverGeminiAvailable: Boolean(json.serverGeminiAvailable),
-      serverEdgeAvailable: json.serverEdgeAvailable !== false,
       serverCartesiaAvailable: Boolean(json.serverCartesiaAvailable),
       multiLanguageSupported: Boolean(json.multiLanguageSupported ?? true),
       providers: Array.isArray(json.providers) ? json.providers : undefined,
@@ -261,7 +258,6 @@ export async function checkServerReachable(
   const status = await fetchServerFreeApiStatus(forceRefresh);
   return (
     status.serverGeminiAvailable ||
-    Boolean(status.serverEdgeAvailable) ||
     status.serverCartesiaAvailable ||
     status.freeApis.tts.some((t) => t.id === 'google-free-tts')
   );
@@ -274,9 +270,7 @@ export async function checkAutoEnginesAvailable(
   if (Capacitor.isNativePlatform() && !apiBase) return false;
   const status = await fetchServerFreeApiStatus(forceRefresh);
   return Boolean(
-    status.serverGeminiAvailable ||
-      status.serverCartesiaAvailable ||
-      status.serverEdgeAvailable !== false
+    status.serverGeminiAvailable || status.serverCartesiaAvailable
   );
 }
 
@@ -778,7 +772,7 @@ export async function previewVoiceSample(params: {
   timestampType?: 'WORD' | 'CHARACTER';
   audioFormat?: 'wav' | 'mp3';
   engineVoices?: Partial<
-    Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro' | 'edge', string>
+    Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro', string>
   >;
 }): Promise<{
   audioBase64: string;

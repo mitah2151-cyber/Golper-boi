@@ -11,11 +11,18 @@ import android.os.Build;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
 
 @CapacitorPlugin(name = "MediaControl")
 public class MediaControlPlugin extends Plugin {
@@ -229,6 +236,21 @@ public class MediaControlPlugin extends Plugin {
     @PluginMethod
     public void setNextTrack(PluginCall call) {
         String uri = call.getString("uri", "");
+        MediaPlaybackService.QueuedTrack item = (uri != null && !uri.isEmpty())
+                ? new MediaPlaybackService.QueuedTrack(
+                        uri,
+                        call.getString("title", ""),
+                        call.getString("subtitle", ""),
+                        call.getString("storyId", ""),
+                        call.getString("trackId", ""),
+                        call.getInt("trackIndex", 0),
+                        call.getInt("blockIndex", 0)
+                )
+                : null;
+        if (MediaPlaybackService.setSingleNextDirect(item)) {
+            call.resolve();
+            return;
+        }
         Intent intent = new Intent(getContext(), MediaPlaybackService.class);
         intent.setAction(MediaPlaybackService.ACTION_SET_NEXT_NATIVE);
         intent.putExtra(MediaPlaybackService.EXTRA_NEXT_URI, uri != null ? uri : "");
@@ -238,6 +260,47 @@ public class MediaControlPlugin extends Plugin {
         intent.putExtra(MediaPlaybackService.EXTRA_NEXT_TRACK_ID, call.getString("trackId", ""));
         intent.putExtra(MediaPlaybackService.EXTRA_NEXT_TRACK_INDEX, call.getInt("trackIndex", 0));
         intent.putExtra(MediaPlaybackService.EXTRA_NEXT_BLOCK_INDEX, call.getInt("blockIndex", 0));
+        try {
+            startServiceCompat(intent, false);
+        } catch (Exception ignored) {
+            // Ignore
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setNextQueue(PluginCall call) {
+        JSArray rawTracks = call.getArray("tracks");
+        List<MediaPlaybackService.QueuedTrack> items = new ArrayList<>();
+        JSONArray fallbackJson = new JSONArray();
+        if (rawTracks != null) {
+            for (int i = 0; i < rawTracks.length(); i++) {
+                try {
+                    JSONObject obj = rawTracks.getJSONObject(i);
+                    String uri = obj.optString("uri", "");
+                    if (uri.isEmpty()) continue;
+                    items.add(new MediaPlaybackService.QueuedTrack(
+                            uri,
+                            obj.optString("title", ""),
+                            obj.optString("subtitle", ""),
+                            obj.optString("storyId", ""),
+                            obj.optString("trackId", ""),
+                            obj.optInt("trackIndex", 0),
+                            obj.optInt("blockIndex", 0)
+                    ));
+                    fallbackJson.put(obj);
+                } catch (Exception ignored) {
+                    // Skip invalid entry
+                }
+            }
+        }
+        if (MediaPlaybackService.updateNextQueueDirect(items)) {
+            call.resolve();
+            return;
+        }
+        Intent intent = new Intent(getContext(), MediaPlaybackService.class);
+        intent.setAction(MediaPlaybackService.ACTION_SET_NEXT_QUEUE);
+        intent.putExtra(MediaPlaybackService.EXTRA_NEXT_QUEUE_JSON, fallbackJson.toString());
         try {
             startServiceCompat(intent, false);
         } catch (Exception ignored) {

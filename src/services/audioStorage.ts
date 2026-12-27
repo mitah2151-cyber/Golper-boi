@@ -444,7 +444,7 @@ export async function saveSceneAudioToStorage(params: {
   mimeType?: string;
 }): Promise<AudioCacheRecord> {
   if (!isGeminiOrCartesiaModel(params.modelUsed)) {
-    throw new Error('শুধু Gemini, Edge TTS এবং Cartesia ভয়েস অফলাইনে সংরক্ষণ করা হয়।');
+    throw new Error('শুধু Gemini 3.8, Cartesia এবং Gemini 2.5 ভয়েস অফলাইনে সংরক্ষণ করা হয়।');
   }
   const mime = params.mimeType ?? 'audio/wav';
   const rawBytes = base64ToUint8Array(params.base64Wav);
@@ -687,9 +687,7 @@ export function isGeminiOrCartesiaModel(modelUsed?: string): boolean {
   return (
     m.startsWith('gemini') ||
     m.includes('cartesia') ||
-    m.startsWith('sonic') ||
-    m.includes('edge') ||
-    m.startsWith('bn-bd-')
+    m.startsWith('sonic')
   );
 }
 

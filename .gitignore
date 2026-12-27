@@ -13,3 +13,5 @@ AudiobookLibrary/
 *.jks
 *.keystore
 android/keystore.properties
+public/assets/aistudio/
+android/app/src/main/assets/public/

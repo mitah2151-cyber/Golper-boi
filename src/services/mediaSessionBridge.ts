@@ -70,6 +70,7 @@ interface MediaControlPlugin {
   setPlaybackRate(options: { rate: number }): Promise<void>;
   setVolume(options: { volume: number }): Promise<void>;
   setNextTrack(options: NativeNextTrackOptions): Promise<void>;
+  setNextQueue(options: { tracks: NativeNextTrackOptions[] }): Promise<void>;
   getPosition(): Promise<NativePositionSnapshot>;
   addListener(
     eventName: 'mediaAction',
@@ -250,6 +251,18 @@ export async function nativeSetNextTrack(
     );
   } catch {
     // Ignore
+  }
+}
+
+export async function nativeSetNextQueue(
+  tracks: NativeNextTrackOptions[]
+): Promise<void> {
+  if (!isNativeMediaAvailable()) return;
+  try {
+    await MediaControl.setNextQueue({ tracks });
+  } catch {
+    // Fallback to single-track API if older native binary is running
+    await nativeSetNextTrack(tracks[0] ?? null);
   }
 }
 

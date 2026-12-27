@@ -23,7 +23,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { AppStrings } from '../data/i18n';
 import {
   AUDIO_LANGUAGE_OPTIONS,
@@ -64,7 +64,6 @@ interface AudioPlayerShellProps {
   activeProviderUsed: string | null;
   audioLanguage: AudioLanguageCode;
   serverGeminiAvailable: boolean;
-  serverEdgeAvailable?: boolean;
   serverCartesiaAvailable?: boolean;
   strings: AppStrings;
   playbackRate: number;
@@ -81,6 +80,7 @@ interface AudioPlayerShellProps {
   onRetry?: () => void;
   onStepTrack: (delta: -1 | 1) => void;
   onStepBlock: (delta: -1 | 1) => void;
+  onSeekToBlock?: (blockIndex: number, startTimeSec?: number) => void;
   onSeekTo: (seconds: number) => void;
   onSkipSeconds: (delta: number) => void;
   onUpdatePlaybackRate: (rate: number) => void;
@@ -122,6 +122,57 @@ function formatClock(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+function getTtsEngineHint(
+  providerUsed: string | null,
+  activeEngine: ActivePlaybackEngine
+): { label: string; dotClass: string } | null {
+  const raw = (providerUsed ?? '').toLowerCase();
+  const isOffline =
+    activeEngine === 'cache' ||
+    raw.includes('অফলাইন ক্যাশ') ||
+    raw.includes('সার্ভার ক্যাশ');
+
+  if (!providerUsed && !activeEngine) return null;
+
+  let name: string | null = null;
+  let dotClass = 'bg-[var(--gb-accent)]';
+
+  if (raw.includes('cartesia') || raw.includes('sonic') || activeEngine === 'cartesia') {
+    name = 'Cartesia Sonic';
+    dotClass = 'bg-emerald-500';
+  } else if (raw.includes('gemini-2.5-pro') || activeEngine === 'gemini_25_pro') {
+    name = 'Gemini 2.5 Pro';
+    dotClass = 'bg-sky-500';
+  } else if (raw.includes('gemini-2.5-flash') || activeEngine === 'gemini_25_flash') {
+    name = 'Gemini 2.5 Flash';
+    dotClass = 'bg-sky-500';
+  } else if (raw.includes('gemini-3.8-flash-lite')) {
+    name = 'Gemini 3.8 Lite';
+    dotClass = 'bg-[var(--gb-accent)]';
+  } else if (raw.includes('gemini') || activeEngine === 'gemini') {
+    name = 'Gemini 3.8';
+    dotClass = 'bg-[var(--gb-accent)]';
+  } else if (raw.includes('google') || activeEngine === 'google_free') {
+    name = 'Google Free';
+    dotClass = 'bg-[var(--gb-text-muted)]';
+  } else if (activeEngine === 'device' || raw.includes('ডিভাইস')) {
+    name = 'ডিভাইস TTS';
+    dotClass = 'bg-[var(--gb-text-muted)]';
+  } else if (providerUsed) {
+    name = providerUsed.split('·')[0].trim();
+    dotClass = 'bg-[var(--gb-accent)]';
+  }
+
+  if (!name) return null;
+  const suffix =
+    isOffline && activeEngine !== 'device' && activeEngine !== 'google_free'
+      ? ' · অফলাইন'
+      : activeEngine === 'google_free'
+        ? ' · অনলাইন'
+        : '';
+  return { label: `${name}${suffix}`, dotClass };
+}
+
 function getShortErrorLine(
   error: string | null,
   quotaError: QuotaErrorInfo | null,
@@ -161,6 +212,7 @@ export function AudioPlayerShell({
   error,
   quotaError,
   activePlaybackEngine,
+  activeProviderUsed,
   audioLanguage,
   strings,
   playbackRate,
@@ -177,6 +229,7 @@ export function AudioPlayerShell({
   onRetry,
   onStepTrack,
   onStepBlock,
+  onSeekToBlock,
   onSeekTo,
   onSkipSeconds,
   onUpdatePlaybackRate,
@@ -196,13 +249,144 @@ export function AudioPlayerShell({
   onRestartStory,
 }: AudioPlayerShellProps) {
   const [openSheet, setOpenSheet] = useState<ActiveSheet>('none');
+  const [measuredBlockDurations, setMeasuredBlockDurations] = useState<
+    Record<string, number>
+  >({});
 
   const safeDuration =
     duration > 0 && Number.isFinite(duration) ? duration : 0;
   const hasRealAudio = safeDuration > 0;
-  const progressPercent = hasRealAudio
-    ? Math.min(100, (currentTime / safeDuration) * 100)
-    : 0;
+  const activeBlockId = trackBlocks[activeBlockIndex]?.id ?? null;
+
+  useEffect(() => {
+    if (!activeBlockId || safeDuration <= 0) return;
+    setMeasuredBlockDurations((prev) => {
+      if (
+        prev[activeBlockId] !== undefined &&
+        Math.abs(prev[activeBlockId] - safeDuration) < 0.25
+      ) {
+        return prev;
+      }
+      return { ...prev, [activeBlockId]: safeDuration };
+    });
+  }, [activeBlockId, safeDuration]);
+
+  // Compute full-episode timeline (exact measured lengths for played parts + char-proportional estimates for remaining parts)
+  const episodeTimeline = useMemo(() => {
+    const count = trackBlocks.length;
+    if (count === 0) {
+      const est = activeTrack?.estimatedSeconds ?? 0;
+      return {
+        durations: [] as number[],
+        offsets: [] as number[],
+        totalSec: hasRealAudio ? safeDuration : est,
+        elapsedSec: hasRealAudio ? Math.min(safeDuration, currentTime) : 0,
+      };
+    }
+
+    let measuredChars = 0;
+    let measuredSecs = 0;
+    let totalChars = 0;
+    for (let i = 0; i < count; i++) {
+      const block = trackBlocks[i];
+      const chars = Math.max(1, block.totalChars || 1);
+      totalChars += chars;
+      const known =
+        i === activeBlockIndex && safeDuration > 0
+          ? safeDuration
+          : measuredBlockDurations[block.id];
+      if (known && known > 0) {
+        measuredChars += chars;
+        measuredSecs += known;
+      }
+    }
+
+    const fallbackTotal =
+      activeTrack?.estimatedSeconds && activeTrack.estimatedSeconds > 0
+        ? activeTrack.estimatedSeconds
+        : totalChars * 0.075;
+    const secPerChar =
+      measuredChars > 0 && measuredSecs > 0
+        ? measuredSecs / measuredChars
+        : fallbackTotal / Math.max(1, totalChars);
+
+    const durations: number[] = [];
+    const offsets: number[] = [];
+    let acc = 0;
+    for (let i = 0; i < count; i++) {
+      offsets.push(acc);
+      const block = trackBlocks[i];
+      const known =
+        i === activeBlockIndex && safeDuration > 0
+          ? safeDuration
+          : measuredBlockDurations[block.id];
+      const blockDur =
+        known && known > 0
+          ? known
+          : Math.max(1, Math.max(1, block.totalChars || 1) * secPerChar);
+      durations.push(blockDur);
+      acc += blockDur;
+    }
+
+    const clampedActiveIdx = Math.max(
+      0,
+      Math.min(count - 1, activeBlockIndex)
+    );
+    const localPos = hasRealAudio
+      ? Math.max(0, Math.min(durations[clampedActiveIdx] ?? safeDuration, currentTime))
+      : 0;
+    const elapsedSec = Math.min(
+      acc,
+      (offsets[clampedActiveIdx] ?? 0) + localPos
+    );
+
+    return { durations, offsets, totalSec: acc, elapsedSec };
+  }, [
+    activeBlockIndex,
+    activeTrack?.estimatedSeconds,
+    currentTime,
+    hasRealAudio,
+    measuredBlockDurations,
+    safeDuration,
+    trackBlocks,
+  ]);
+
+  const progressPercent =
+    episodeTimeline.totalSec > 0
+      ? Math.min(
+          100,
+          (episodeTimeline.elapsedSec / episodeTimeline.totalSec) * 100
+        )
+      : 0;
+
+  const handleEpisodeSeek = (targetEpisodeSec: number) => {
+    if (trackBlocks.length <= 1) {
+      onSeekTo(targetEpisodeSec);
+      return;
+    }
+    const { durations, offsets, totalSec } = episodeTimeline;
+    const clampedTarget = Math.max(0, Math.min(totalSec, targetEpisodeSec));
+    let targetIdx = Math.max(0, trackBlocks.length - 1);
+    for (let i = 0; i < trackBlocks.length; i++) {
+      if (clampedTarget < (offsets[i] ?? 0) + (durations[i] ?? 0)) {
+        targetIdx = i;
+        break;
+      }
+    }
+    const localSec = Math.max(0, clampedTarget - (offsets[targetIdx] ?? 0));
+    if (targetIdx === activeBlockIndex) {
+      onSeekTo(localSec);
+    } else if (onSeekToBlock) {
+      onSeekToBlock(targetIdx, localSec);
+    } else {
+      onSeekTo(localSec);
+    }
+  };
+
+  const ttsHint = useMemo(
+    () => getTtsEngineHint(activeProviderUsed, activePlaybackEngine),
+    [activePlaybackEngine, activeProviderUsed]
+  );
 
   const activeTrackCachedCount = activeTrack
     ? cachedTrackCounts.get(activeTrack.id) ?? 0
@@ -266,6 +450,17 @@ export function AudioPlayerShell({
           <p className="gb-text-body mt-0.5 truncate text-[var(--gb-text-muted)]">
             {activeTrack?.title ?? 'পর্ব নির্বাচিত নয়'}
           </p>
+          {ttsHint && (
+            <p
+              aria-label={`ভয়েস ইঞ্জিন: ${ttsHint.label}`}
+              className="mt-1 flex items-center justify-center gap-1.5 text-[11px] font-medium text-[var(--gb-text-muted)]"
+            >
+              <span
+                className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${ttsHint.dotClass}`}
+              />
+              <span className="truncate">{ttsHint.label}</span>
+            </p>
+          )}
         </div>
 
         {/* 3. One-line concise Error Bar (only when an error occurs) */}
@@ -296,31 +491,30 @@ export function AudioPlayerShell({
           </div>
         )}
 
-        {/* 4. Progress Bar & Time */}
+        {/* 4. Full-Episode Progress Bar & Time */}
         <div className="w-full shrink-0 pt-1">
           <input
             type="range"
             min={0}
-            max={hasRealAudio ? safeDuration : 100}
+            max={episodeTimeline.totalSec > 0 ? episodeTimeline.totalSec : 100}
             step={0.5}
-            value={hasRealAudio ? currentTime : 0}
-            disabled={!hasRealAudio}
-            onChange={(e) => onSeekTo(Number(e.target.value))}
-            aria-label="অডিও অগ্রগতি"
+            value={hasRealAudio ? episodeTimeline.elapsedSec : 0}
+            disabled={!hasRealAudio && trackBlocks.length <= 1}
+            onChange={(e) => handleEpisodeSeek(Number(e.target.value))}
+            aria-label="পর্বের অডিও অগ্রগতি"
             style={{
               background: `linear-gradient(to right, var(--gb-accent) ${progressPercent}%, var(--gb-border-strong) ${progressPercent}%)`,
             }}
             className="gb-slider w-full cursor-pointer disabled:cursor-default disabled:opacity-45"
           />
           <div className="gb-text-meta mt-1.5 flex items-center justify-between text-[var(--gb-text-muted)] tabular-nums">
-            <span>{hasRealAudio ? formatClock(currentTime) : '0:00'}</span>
-            <span>
-              {hasRealAudio
-                ? formatClock(safeDuration)
-                : activeTrack
-                  ? formatClock(activeTrack.estimatedSeconds)
-                  : '0:00'}
-            </span>
+            <span>{formatClock(episodeTimeline.elapsedSec)}</span>
+            {trackBlocks.length > 1 && (
+              <span className="text-[11px] opacity-80">
+                অংশ {activeBlockIndex + 1}/{trackBlocks.length}
+              </span>
+            )}
+            <span>{formatClock(episodeTimeline.totalSec)}</span>
           </div>
         </div>
 

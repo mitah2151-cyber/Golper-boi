@@ -45,7 +45,6 @@ interface SettingsViewProps {
   uiLanguage: UiLanguageCode;
   theme: ThemeMode;
   serverGeminiAvailable: boolean;
-  serverEdgeAvailable?: boolean;
   serverCartesiaAvailable: boolean;
   freeApisStatus: ServerFreeApiStatus | null;
   strings: AppStrings;
@@ -65,12 +64,11 @@ const VOICE_ENGINE_OPTIONS: Array<{
   value: VoiceSourcePreference;
   title: string;
 }> = [
-  { value: 'auto', title: 'Gemini → Cartesia (ডিফল্ট)' },
+  { value: 'auto', title: 'Gemini 3.8 → Cartesia → Gemini 2.5 (ডিফল্ট)' },
   { value: 'gemini', title: 'Gemini TTS' },
   { value: 'cartesia', title: 'Cartesia Sonic' },
   { value: 'gemini_25_flash', title: 'Gemini 2.5 Flash' },
   { value: 'gemini_25_pro', title: 'Gemini 2.5 Pro' },
-  { value: 'edge', title: 'Edge TTS (বাংলা)' },
   { value: 'google_free', title: 'Google Free' },
   { value: 'device', title: 'ডিভাইস TTS' },
 ];
@@ -147,7 +145,6 @@ export function SettingsView({
   uiLanguage,
   theme,
   serverGeminiAvailable,
-  serverEdgeAvailable = true,
   serverCartesiaAvailable,
   freeApisStatus,
   strings,
@@ -678,19 +675,14 @@ export function SettingsView({
               <p className="gb-text-meta text-[var(--gb-text-secondary)]">
                 ডিফল্ট ক্রম:{' '}
                 {[
-                  serverGeminiAvailable ? 'Gemini TTS' : null,
+                  serverGeminiAvailable ? 'Gemini 3.8' : null,
                   serverCartesiaAvailable ? 'Cartesia Sonic' : null,
                   serverGeminiAvailable ? 'Gemini 2.5' : null,
-                  serverEdgeAvailable ? 'Edge TTS' : null,
                 ]
                   .filter(Boolean)
                   .join(' → ') || 'কোনো সার্ভার ইঞ্জিন পাওয়া যায়নি'}
-                । Gemini, Cartesia, Gemini 2.5 ও Edge TTS অডিও ক্যাশ হয় এবং
+                । শুধু Gemini 3.8, Cartesia Sonic এবং Gemini 2.5 অডিও সংরক্ষিত হয় এবং
                 অফলাইনে চলে।
-              </p>
-              <p className="gb-text-meta text-[var(--gb-text-muted)]">
-                Edge TTS ({serverEdgeAvailable ? 'সচল' : 'বন্ধ'}):
-                bn-BD-NabanitaNeural, bn-BD-PradeepNeural (MP3)।
               </p>
             </div>
 

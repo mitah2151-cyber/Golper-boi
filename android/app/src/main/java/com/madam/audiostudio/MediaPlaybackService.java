@@ -25,9 +25,14 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MediaPlaybackService extends Service {
     public static final String CHANNEL_ID = "madam_audio_playback";
@@ -45,6 +50,8 @@ public class MediaPlaybackService extends Service {
     public static final String ACTION_SET_RATE = "com.madam.audiostudio.SET_RATE";
     public static final String ACTION_SET_VOLUME = "com.madam.audiostudio.SET_VOLUME";
     public static final String ACTION_SET_NEXT_NATIVE = "com.madam.audiostudio.SET_NEXT_NATIVE";
+    public static final String ACTION_SET_NEXT_QUEUE = "com.madam.audiostudio.SET_NEXT_QUEUE";
+    public static final String EXTRA_NEXT_QUEUE_JSON = "nextQueueJson";
 
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_SUBTITLE = "subtitle";
@@ -106,14 +113,89 @@ public class MediaPlaybackService extends Service {
     private int currentBlockIndex = 0;
     private String currentUri = null;
 
-    // Pre-queued next cached block for gapless background progression even when WebView JS is frozen
-    private String nextUri = null;
-    private String nextTitle = null;
-    private String nextSubtitle = null;
-    private String nextStoryId = "";
-    private String nextTrackId = "";
-    private int nextTrackIndex = 0;
-    private int nextBlockIndex = 0;
+    // In-process service instance so queue updates bypass Android 8+ background startService limits
+    public static volatile MediaPlaybackService sInstance = null;
+
+    public static final class QueuedTrack {
+        public final String uri;
+        public final String title;
+        public final String subtitle;
+        public final String storyId;
+        public final String trackId;
+        public final int trackIndex;
+        public final int blockIndex;
+
+        public QueuedTrack(
+                String uri,
+                String title,
+                String subtitle,
+                String storyId,
+                String trackId,
+                int trackIndex,
+                int blockIndex
+        ) {
+            this.uri = uri != null ? uri : "";
+            this.title = title != null ? title : "";
+            this.subtitle = subtitle != null ? subtitle : "";
+            this.storyId = storyId != null ? storyId : "";
+            this.trackId = trackId != null ? trackId : "";
+            this.trackIndex = trackIndex;
+            this.blockIndex = blockIndex;
+        }
+    }
+
+    // Pre-queued upcoming cached blocks (across current + following episodes) so screen-off
+    // progression continues natively even when WebView JS is completely frozen by Doze.
+    private final List<QueuedTrack> queuedTracks = new ArrayList<>();
+
+    public static boolean updateNextQueueDirect(List<QueuedTrack> items) {
+        MediaPlaybackService instance = sInstance;
+        if (instance == null) return false;
+        instance.replaceQueuedTracks(items);
+        return true;
+    }
+
+    public static boolean setSingleNextDirect(QueuedTrack item) {
+        MediaPlaybackService instance = sInstance;
+        if (instance == null) return false;
+        List<QueuedTrack> list = new ArrayList<>();
+        if (item != null && !item.uri.isEmpty()) {
+            list.add(item);
+        }
+        instance.replaceQueuedTracks(list);
+        return true;
+    }
+
+    private void replaceQueuedTracks(List<QueuedTrack> items) {
+        synchronized (queuedTracks) {
+            queuedTracks.clear();
+            if (items != null) {
+                for (QueuedTrack item : items) {
+                    if (item != null && !item.uri.isEmpty()) {
+                        queuedTracks.add(item);
+                    }
+                }
+            }
+        }
+    }
+
+    private void clearQueuedTracks() {
+        synchronized (queuedTracks) {
+            queuedTracks.clear();
+        }
+    }
+
+    private boolean hasQueuedTrack() {
+        synchronized (queuedTracks) {
+            return !queuedTracks.isEmpty();
+        }
+    }
+
+    private QueuedTrack pollQueuedTrack() {
+        synchronized (queuedTracks) {
+            return queuedTracks.isEmpty() ? null : queuedTracks.remove(0);
+        }
+    }
 
     private String currentTitle = "Golper Boi";
     private String currentSubtitle = "অডিও ড্রামা";
@@ -198,6 +280,7 @@ public class MediaPlaybackService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        sInstance = this;
         createNotificationChannel();
         initMediaSession();
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
@@ -279,7 +362,7 @@ public class MediaPlaybackService extends Service {
 
             @Override
             public void onSkipToNext() {
-                if (hasNativeTrack && nextUri != null && !nextUri.isEmpty()) {
+                if (hasNativeTrack && hasQueuedTrack()) {
                     advanceToQueuedNativeTrack();
                 } else {
                     dispatchMediaAction("next");
@@ -554,10 +637,13 @@ public class MediaPlaybackService extends Service {
             long dur = sDurationMs;
             sPositionMs = dur;
 
-            if (nextUri != null && !nextUri.isEmpty()) {
+            if (hasQueuedTrack()) {
+                // Keep WakeLock and foreground alive continuously while transitioning tracks
+                syncWakeLock(true);
                 advanceToQueuedNativeTrack();
             } else {
                 // Keep foreground + wakelock active so JS can fetch/play the next block seamlessly
+                syncWakeLock(true);
                 currentIsPlaying = false;
                 syncStaticSnapshot();
                 broadcastEvent("nativeAudioEnded", dur, dur, null);
@@ -567,8 +653,13 @@ public class MediaPlaybackService extends Service {
         mp.setOnErrorListener((errorPlayer, what, extra) -> {
             if (mediaPlayer != errorPlayer) return true;
             tickerHandler.removeCallbacks(tickerRunnable);
-            currentIsPlaying = false;
             isPrepared = false;
+            if (hasQueuedTrack()) {
+                syncWakeLock(true);
+                advanceToQueuedNativeTrack();
+                return true;
+            }
+            currentIsPlaying = false;
             syncStaticSnapshot();
             releaseWakeLock();
             broadcastEvent("nativeAudioError", sPositionMs, sDurationMs, "MediaPlayer error " + what + "/" + extra);
@@ -580,6 +671,11 @@ public class MediaPlaybackService extends Service {
             mp.prepareAsync();
         } catch (Exception e) {
             releaseMediaPlayer();
+            if (hasQueuedTrack()) {
+                syncWakeLock(true);
+                advanceToQueuedNativeTrack();
+                return;
+            }
             currentIsPlaying = false;
             hasNativeTrack = false;
             syncStaticSnapshot();
@@ -589,28 +685,23 @@ public class MediaPlaybackService extends Service {
     }
 
     private void advanceToQueuedNativeTrack() {
-        String uriToPlay = nextUri;
-        if (uriToPlay == null || uriToPlay.isEmpty()) return;
+        QueuedTrack next = pollQueuedTrack();
+        if (next == null || next.uri.isEmpty()) return;
 
-        currentUri = uriToPlay;
-        if (nextTitle != null && !nextTitle.isEmpty()) currentTitle = nextTitle;
-        if (nextSubtitle != null && !nextSubtitle.isEmpty()) currentSubtitle = nextSubtitle;
-        currentStoryId = nextStoryId != null ? nextStoryId : currentStoryId;
-        currentTrackId = nextTrackId != null ? nextTrackId : currentTrackId;
-        currentTrackIndex = nextTrackIndex;
-        currentBlockIndex = nextBlockIndex;
+        currentUri = next.uri;
+        if (!next.title.isEmpty()) currentTitle = next.title;
+        if (!next.subtitle.isEmpty()) currentSubtitle = next.subtitle;
+        currentStoryId = !next.storyId.isEmpty() ? next.storyId : currentStoryId;
+        currentTrackId = !next.trackId.isEmpty() ? next.trackId : currentTrackId;
+        currentTrackIndex = next.trackIndex;
+        currentBlockIndex = next.blockIndex;
+        currentIsPlaying = true;
+        hasNativeTrack = true;
 
-        nextUri = null;
-        nextTitle = null;
-        nextSubtitle = null;
-        nextStoryId = "";
-        nextTrackId = "";
-        nextTrackIndex = 0;
-        nextBlockIndex = 0;
-
+        syncWakeLock(true);
         syncStaticSnapshot();
         broadcastEvent("nativeTrackAdvanced", 0L, 0L, null);
-        startNativeSource(uriToPlay, 0);
+        startNativeSource(next.uri, 0);
     }
 
     private void pauseNativeInternal(boolean keepForeground) {
@@ -710,7 +801,7 @@ public class MediaPlaybackService extends Service {
         currentIsPlaying = false;
         hasNativeTrack = false;
         resumeOnFocusGain = false;
-        nextUri = null;
+        clearQueuedTracks();
         currentUri = null;
         releaseMediaPlayer();
         abandonAudioFocus();
@@ -760,7 +851,7 @@ public class MediaPlaybackService extends Service {
             currentRate = intent.getFloatExtra(EXTRA_RATE, currentRate);
             currentVolume = Math.max(0f, Math.min(1f, intent.getFloatExtra(EXTRA_VOLUME, currentVolume)));
             int seekMs = intent.getIntExtra(EXTRA_SEEK_MS, 0);
-            nextUri = null;
+            clearQueuedTracks();
             startNativeSource(uri, seekMs);
             return START_STICKY;
         }
@@ -804,13 +895,49 @@ public class MediaPlaybackService extends Service {
         }
 
         if (ACTION_SET_NEXT_NATIVE.equals(action)) {
-            nextUri = intent.getStringExtra(EXTRA_NEXT_URI);
-            nextTitle = intent.getStringExtra(EXTRA_NEXT_TITLE);
-            nextSubtitle = intent.getStringExtra(EXTRA_NEXT_SUBTITLE);
-            nextStoryId = intent.getStringExtra(EXTRA_NEXT_STORY_ID);
-            nextTrackId = intent.getStringExtra(EXTRA_NEXT_TRACK_ID);
-            nextTrackIndex = intent.getIntExtra(EXTRA_NEXT_TRACK_INDEX, 0);
-            nextBlockIndex = intent.getIntExtra(EXTRA_NEXT_BLOCK_INDEX, 0);
+            String uri = intent.getStringExtra(EXTRA_NEXT_URI);
+            List<QueuedTrack> list = new ArrayList<>();
+            if (uri != null && !uri.isEmpty()) {
+                list.add(new QueuedTrack(
+                        uri,
+                        intent.getStringExtra(EXTRA_NEXT_TITLE),
+                        intent.getStringExtra(EXTRA_NEXT_SUBTITLE),
+                        intent.getStringExtra(EXTRA_NEXT_STORY_ID),
+                        intent.getStringExtra(EXTRA_NEXT_TRACK_ID),
+                        intent.getIntExtra(EXTRA_NEXT_TRACK_INDEX, 0),
+                        intent.getIntExtra(EXTRA_NEXT_BLOCK_INDEX, 0)
+                ));
+            }
+            replaceQueuedTracks(list);
+            return currentIsPlaying ? START_STICKY : START_NOT_STICKY;
+        }
+
+        if (ACTION_SET_NEXT_QUEUE.equals(action)) {
+            String rawJson = intent.getStringExtra(EXTRA_NEXT_QUEUE_JSON);
+            List<QueuedTrack> list = new ArrayList<>();
+            if (rawJson != null && !rawJson.isEmpty()) {
+                try {
+                    JSONArray arr = new JSONArray(rawJson);
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject obj = arr.optJSONObject(i);
+                        if (obj == null) continue;
+                        String uri = obj.optString("uri", "");
+                        if (uri.isEmpty()) continue;
+                        list.add(new QueuedTrack(
+                                uri,
+                                obj.optString("title", ""),
+                                obj.optString("subtitle", ""),
+                                obj.optString("storyId", ""),
+                                obj.optString("trackId", ""),
+                                obj.optInt("trackIndex", 0),
+                                obj.optInt("blockIndex", 0)
+                        ));
+                    }
+                } catch (Exception ignored) {
+                    // Ignore malformed queue payload
+                }
+            }
+            replaceQueuedTracks(list);
             return currentIsPlaying ? START_STICKY : START_NOT_STICKY;
         }
 
@@ -822,7 +949,7 @@ public class MediaPlaybackService extends Service {
                 pauseNativeInternal(false);
             } else if ("play".equals(cmd) && hasNativeTrack) {
                 resumeNativeInternal();
-            } else if ("next".equals(cmd) && hasNativeTrack && nextUri != null && !nextUri.isEmpty()) {
+            } else if ("next".equals(cmd) && hasNativeTrack && hasQueuedTrack()) {
                 advanceToQueuedNativeTrack();
             } else if (cmd != null) {
                 dispatchMediaAction(cmd);
@@ -971,9 +1098,12 @@ public class MediaPlaybackService extends Service {
 
     private void syncWakeLock(boolean playing) {
         if (wakeLock == null) return;
-        if (playing && !wakeLock.isHeld()) {
+        if (playing) {
+            if (wakeLock.isHeld()) {
+                wakeLock.release();
+            }
             wakeLock.acquire(4 * 60 * 60 * 1000L);
-        } else if (!playing && wakeLock.isHeld()) {
+        } else if (wakeLock.isHeld()) {
             wakeLock.release();
         }
     }
@@ -1009,6 +1139,9 @@ public class MediaPlaybackService extends Service {
             mediaSession.setActive(false);
             mediaSession.release();
             mediaSession = null;
+        }
+        if (sInstance == this) {
+            sInstance = null;
         }
         super.onDestroy();
     }

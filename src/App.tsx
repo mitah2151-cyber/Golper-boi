@@ -643,7 +643,6 @@ export default function App() {
                 }
                 audioLanguage={player.audioLanguage}
                 serverGeminiAvailable={player.serverGeminiAvailable}
-                serverEdgeAvailable={player.serverEdgeAvailable}
                 serverCartesiaAvailable={player.serverCartesiaAvailable}
                 strings={strings}
                 playbackRate={player.playbackRate}
@@ -660,6 +659,7 @@ export default function App() {
                 onRetry={player.retryActiveBlock}
                 onStepTrack={player.stepTrack}
                 onStepBlock={player.stepBlock}
+                onSeekToBlock={player.seekToBlockAndTime}
                 onSeekTo={player.seekTo}
                 onSkipSeconds={player.skipSeconds}
                 onUpdatePlaybackRate={player.updatePlaybackRate}
@@ -766,7 +766,6 @@ export default function App() {
                 uiLanguage={uiLanguage}
                 theme={theme}
                 serverGeminiAvailable={player.serverGeminiAvailable}
-                serverEdgeAvailable={player.serverEdgeAvailable}
                 serverCartesiaAvailable={player.serverCartesiaAvailable}
                 freeApisStatus={player.freeApisStatus}
                 strings={strings}

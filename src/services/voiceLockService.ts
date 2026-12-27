@@ -16,8 +16,7 @@ export type VoiceLockEngine =
   | 'gemini'
   | 'cartesia'
   | 'gemini_25_flash'
-  | 'gemini_25_pro'
-  | 'edge';
+  | 'gemini_25_pro';
 
 export interface EngineVoiceOption {
   id: string;
@@ -46,34 +45,15 @@ export const GEMINI_ENGINE_VOICES: EngineVoiceOption[] = [
   { id: 'Zephyr', label: 'Zephyr — কোমল নারী কণ্ঠ', gender: 'female' },
 ];
 
-export const EDGE_ENGINE_VOICES: EngineVoiceOption[] = [
-  {
-    id: 'bn-BD-PradeepNeural',
-    label: 'প্রদীপ — পুরুষ (বাংলাদেশ)',
-    gender: 'male',
-    language: 'bn-BD',
-  },
-  {
-    id: 'bn-BD-NabanitaNeural',
-    label: 'নবনীতা — নারী (বাংলাদেশ)',
-    gender: 'female',
-    language: 'bn-BD',
-  },
-];
-
 export const VOICE_LOCK_ENGINE_LABELS: Record<VoiceLockEngine, string> = {
   gemini: 'Gemini 3.8',
   cartesia: 'Cartesia Sonic',
   gemini_25_flash: 'Gemini 2.5 Flash',
   gemini_25_pro: 'Gemini 2.5 Pro',
-  edge: 'Edge TTS (বাংলা)',
 };
 
 const VALID_GEMINI_VOICE_SET = new Set<string>(
   GEMINI_ENGINE_VOICES.map((v) => v.id)
-);
-const VALID_EDGE_VOICE_SET = new Set<string>(
-  EDGE_ENGINE_VOICES.map((v) => v.id)
 );
 
 const DEFAULT_NATIVE_API_BASE_URL = 'https://golper-boi.onrender.com';
@@ -123,23 +103,11 @@ export function isGeminiVoiceMatchingGender(
   return entry?.gender === gender;
 }
 
-export function isEdgeVoiceMatchingGender(
-  voiceId: string | undefined,
-  gender: SpeakerGender
-): boolean {
-  if (!voiceId || !VALID_EDGE_VOICE_SET.has(voiceId)) return false;
-  const entry = EDGE_ENGINE_VOICES.find((v) => v.id === voiceId);
-  return entry?.gender === gender;
-}
-
 export function getVoicesForEngineByGender(
   engine: VoiceLockEngine,
   gender: SpeakerGender,
   cartesiaVoices: EngineVoiceOption[] = []
 ): EngineVoiceOption[] {
-  if (engine === 'edge') {
-    return EDGE_ENGINE_VOICES.filter((v) => v.gender === gender);
-  }
   if (engine === 'cartesia') {
     const exactGender = cartesiaVoices.filter((v) => v.gender === gender);
     const bnFirst = exactGender.sort((a, b) => {
@@ -158,9 +126,6 @@ export function pickDeterministicVoiceForEngine(
   speakerKey: string,
   cartesiaVoices: EngineVoiceOption[] = []
 ): string | undefined {
-  if (engine === 'edge') {
-    return gender === 'female' ? 'bn-BD-NabanitaNeural' : 'bn-BD-PradeepNeural';
-  }
   if (engine === 'cartesia') {
     const pool = getVoicesForEngineByGender('cartesia', gender, cartesiaVoices);
     if (pool.length === 0) return undefined;
@@ -203,7 +168,6 @@ function safeParseLocks(raw: string | null | undefined): AllVoiceLocks {
             'cartesia',
             'gemini_25_flash',
             'gemini_25_pro',
-            'edge',
           ];
           for (const eng of engines) {
             const val = e.lockedByEngine[eng];
@@ -367,14 +331,6 @@ export function ensureStoryVoiceLocks(
       nextEngines.gemini_25_pro = nextEngines.gemini;
       entryChanged = true;
     }
-    if (!isEdgeVoiceMatchingGender(nextEngines.edge, inferredGender)) {
-      nextEngines.edge = pickDeterministicVoiceForEngine(
-        'edge',
-        inferredGender,
-        `${story.id}::${key}`
-      );
-      entryChanged = true;
-    }
     if (!nextEngines.cartesia && cartesiaVoices.length > 0) {
       const picked = pickDeterministicVoiceForEngine(
         'cartesia',
@@ -459,22 +415,10 @@ export function getEngineVoiceMapForSpeaker(
     ? lock!.lockedByEngine.gemini_25_pro!
     : geminiVoice;
 
-  const edgeVoice = isEdgeVoiceMatchingGender(
-    lock?.lockedByEngine.edge,
-    effectiveGender
-  )
-    ? lock!.lockedByEngine.edge!
-    : (pickDeterministicVoiceForEngine(
-        'edge',
-        effectiveGender,
-        `${storyId}::${key}`
-      ) as string);
-
   const engineVoices: Partial<Record<VoiceLockEngine, string>> = {
     gemini: geminiVoice,
     gemini_25_flash: gemini25Flash,
     gemini_25_pro: gemini25Pro,
-    edge: edgeVoice,
   };
   if (lock?.lockedByEngine.cartesia) {
     engineVoices.cartesia = lock.lockedByEngine.cartesia;

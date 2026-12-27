@@ -43,13 +43,11 @@ import {
 } from '../services/geminiTtsClient';
 import {
   type CharacterVoiceLock,
-  EDGE_ENGINE_VOICES,
   type EngineVoiceOption,
   ensureStoryVoiceLocks,
   fetchAvailableCartesiaVoices,
   GEMINI_ENGINE_VOICES,
   getVoicesForEngineByGender,
-  isEdgeVoiceMatchingGender,
   isGeminiVoiceMatchingGender,
   loadVoiceLocksAsync,
   normalizeSpeakerLockKey,
@@ -196,7 +194,6 @@ const LOCK_ENGINES_ORDER: VoiceLockEngine[] = [
   'cartesia',
   'gemini_25_flash',
   'gemini_25_pro',
-  'edge',
 ];
 
 async function compressCoverImageFile(file: File): Promise<string> {
@@ -341,9 +338,7 @@ export function AddStoryModal({
           ? 'gemini_25_flash'
           : preferredTtsProvider === 'gemini_25_pro'
             ? 'gemini_25_pro'
-            : preferredTtsProvider === 'edge'
-              ? 'edge'
-              : 'gemini';
+            : 'gemini';
     setPreviewEngine(mappedPreviewEngine);
 
     if (editingStory) {
@@ -572,13 +567,6 @@ export function AddStoryModal({
             !isGeminiVoiceMatchingGender(nextEngines.gemini_25_pro, nextGender)
           ) {
             nextEngines.gemini_25_pro = nextEngines.gemini;
-          }
-          if (!isEdgeVoiceMatchingGender(nextEngines.edge, nextGender)) {
-            nextEngines.edge = pickDeterministicVoiceForEngine(
-              'edge',
-              nextGender,
-              seed
-            );
           }
           if (cartesiaVoices.length > 0) {
             nextEngines.cartesia = pickDeterministicVoiceForEngine(
@@ -1083,10 +1071,6 @@ export function AddStoryModal({
                       'gemini',
                       charGender
                     );
-                    const edgeOpts = getVoicesForEngineByGender(
-                      'edge',
-                      charGender
-                    );
                     const cartesiaOpts = getVoicesForEngineByGender(
                       'cartesia',
                       charGender,
@@ -1263,31 +1247,6 @@ export function AddStoryModal({
                               ))}
                             </select>
                           </div>
-
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[var(--gb-text-muted)]">
-                              Edge TTS (বাংলা)
-                            </label>
-                            <select
-                              value={lockedEngines.edge ?? edgeOpts[0]?.id ?? ''}
-                              onChange={(e) =>
-                                handleUpdateEngineVoiceLock(
-                                  idx,
-                                  'edge',
-                                  e.target.value
-                                )
-                              }
-                              className="mt-1 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-2.5 py-2 text-xs text-[var(--gb-text)]"
-                            >
-                              {EDGE_ENGINE_VOICES.filter(
-                                (v) => v.gender === charGender
-                              ).map((v) => (
-                                <option key={v.id} value={v.id}>
-                                  {v.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
                         </div>
                       </div>
                     );
@@ -1302,7 +1261,7 @@ export function AddStoryModal({
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-3.5 text-xs">
                   <div>
                     <p className="font-bold text-[var(--gb-text)]">
-                      অফলাইন স্টোরেজ নীতি: শুধু Gemini ও Cartesia
+                      অফলাইন স্টোরেজ নীতি: শুধু Gemini 3.8, Cartesia ও Gemini 2.5
                     </p>
                     <p className="text-[11px] text-[var(--gb-text-muted)]">
                       ইতিমধ্যে তৈরি হওয়া সফল অংশগুলো রক্ষা করে শুধু বাকি বা ব্যর্থ অংশ তৈরি হবে।
