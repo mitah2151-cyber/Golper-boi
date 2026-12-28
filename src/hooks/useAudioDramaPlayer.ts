@@ -81,6 +81,10 @@ import {
 } from '../utils/playbackHistory';
 import { scheduleIncrementalAutoBackup } from '../services/autoBackupService';
 import {
+  buildBlockIdFromTrackAndIndex,
+  setBlockDuration,
+} from '../services/durationCache';
+import {
   ensureStoryVoiceLocks,
   getEngineVoiceMapForSpeaker,
 } from '../services/voiceLockService';
@@ -769,11 +773,63 @@ export function useAudioDramaPlayer(
       return;
     }
     let active = true;
-    void loadPlaybackHistoryAsync().then(({ history, lastStoryId }) => {
+    void Promise.all([
+      loadPlaybackHistoryAsync(),
+      isNativeMediaAvailable() ? nativeGetPosition() : Promise.resolve(null),
+    ]).then(([{ history, lastStoryId }, liveSnap]) => {
       if (!active || historyHydratedRef.current) return;
       historyHydratedRef.current = true;
       playbackHistoryRef.current = history;
       setPlaybackHistory(history);
+
+      // If Android MediaPlaybackService is still holding a live track after WebView reload,
+      // adopt it immediately so playback & timer stay intact without resetting to episode 1.
+      if (liveSnap && liveSnap.hasNativeTrack && liveSnap.storyId) {
+        const liveStory = stories.find((s) => s.id === liveSnap.storyId);
+        if (liveStory) {
+          const tIdx = Math.max(
+            0,
+            Math.min(liveStory.tracks.length - 1, liveSnap.trackIndex)
+          );
+          const liveTrack = liveStory.tracks[tIdx];
+          const liveBlocks = buildTrackSceneBlocks(
+            liveTrack,
+            inferStoryDefaultVoice(liveStory),
+            liveStory.characterDirections
+          );
+          const bIdx = Math.max(
+            0,
+            Math.min(Math.max(0, liveBlocks.length - 1), liveSnap.blockIndex)
+          );
+          const posSec = Math.max(0, (liveSnap.positionMs || 0) / 1000);
+          const durSec = Math.max(0, (liveSnap.durationMs || 0) / 1000);
+
+          sessionTokenRef.current = liveSnap.token || sessionTokenRef.current + 1;
+          usingNativePlayerRef.current = true;
+          setStoryId(liveStory.id);
+          setTrackIndex(tIdx);
+          setActiveBlockIndex(bIdx);
+          setPlayingStoryId(liveStory.id);
+          setPlayingTrackIndex(tIdx);
+          setPlayingBlockIndex(bIdx);
+          playingTrackIndexRef.current = tIdx;
+          playingBlockIndexRef.current = bIdx;
+          setCurrentTime(posSec);
+          currentTimeRef.current = posSec;
+          if (durSec > 0) {
+            setDuration(durSec);
+            durationRef.current = durSec;
+            setBlockDuration(
+              buildBlockIdFromTrackAndIndex(liveTrack.id, bIdx),
+              durSec
+            );
+          }
+          setIsPlaying(liveSnap.isPlaying);
+          setPlaybackState(liveSnap.isPlaying ? 'playing' : 'paused');
+          saveLastStoryId(liveStory.id);
+          return;
+        }
+      }
 
       let chosenStory = lastStoryId
         ? stories.find((s) => s.id === lastStoryId)
@@ -2064,6 +2120,12 @@ export function useAudioDramaPlayer(
           if (sessionTokenRef.current === token && Number.isFinite(audio.duration)) {
             setDuration(audio.duration);
             durationRef.current = audio.duration;
+            if (audio.duration > 0.1) {
+              setBlockDuration(
+                buildBlockIdFromTrackAndIndex(track.id, targetBlockIdx),
+                audio.duration
+              );
+            }
             applyPendingSeek();
           }
         };
@@ -2077,6 +2139,7 @@ export function useAudioDramaPlayer(
         audio.onplaying = () => {
           if (sessionTokenRef.current === token) {
             applyPendingSeek();
+            setIsPlaying(true);
             setPlaybackState('playing');
             if (ambienceEngine.isEnabled()) {
               ambienceEngine.setPlaybackActive(true);
@@ -2119,6 +2182,10 @@ export function useAudioDramaPlayer(
             if (dur > 0) {
               setDuration(dur);
               durationRef.current = dur;
+              setBlockDuration(
+                buildBlockIdFromTrackAndIndex(track.id, targetBlockIdx),
+                dur
+              );
             }
             persistPosition({
               storyId: targetStory.id,
@@ -3142,6 +3209,13 @@ export function useAudioDramaPlayer(
         if (durSec > 0) {
           setDuration(durSec);
           durationRef.current = durSec;
+          const pTrack = playingTrackRef.current;
+          if (pTrack) {
+            setBlockDuration(
+              buildBlockIdFromTrackAndIndex(pTrack.id, ev.blockIndex),
+              durSec
+            );
+          }
         }
         const pStory = playingStoryRef.current;
         const pTrack = playingTrackRef.current;
@@ -3165,6 +3239,13 @@ export function useAudioDramaPlayer(
         if (durSec > 0) {
           setDuration(durSec);
           durationRef.current = durSec;
+          const pTrack = playingTrackRef.current;
+          if (pTrack) {
+            setBlockDuration(
+              buildBlockIdFromTrackAndIndex(pTrack.id, ev.blockIndex),
+              durSec
+            );
+          }
         }
         setIsPlaying(ev.isPlaying);
         setIsLoading(false);
@@ -3341,96 +3422,184 @@ export function useAudioDramaPlayer(
     );
   }, [autoAdvance, queueNextCachedBlockNatively, sleepTimerMode]);
 
-  // Sync UI state immediately when unlocking screen / returning to app after native background advance
+  // Sync UI state immediately from native MediaPlaybackService or HTML <audio>
+  // whenever returning from background (both appStateChange and visibilitychange).
   useEffect(() => {
-    if (!isNativeMediaAvailable()) return;
-    const handleVisibility = () => {
-      if (document.visibilityState !== 'visible') return;
-      void nativeGetPosition().then((snap) => {
-        if (!snap || !snap.hasNativeTrack) return;
-        if (snap.token !== sessionTokenRef.current) return;
-        const targetStory =
-          storiesRef.current.find((s) => s.id === snap.storyId) ??
-          playingStoryRef.current;
-        if (!targetStory) return;
-        const posSec = Math.max(0, (snap.positionMs || 0) / 1000);
-        const durSec = Math.max(0, (snap.durationMs || 0) / 1000);
-        setPlayingStoryId(targetStory.id);
-        setPlayingTrackIndex(snap.trackIndex);
-        setPlayingBlockIndex(snap.blockIndex);
-        playingTrackIndexRef.current = snap.trackIndex;
-        playingBlockIndexRef.current = snap.blockIndex;
-        if (viewingStoryIdRef.current === targetStory.id) {
-          setTrackIndex(snap.trackIndex);
-          setActiveBlockIndex(snap.blockIndex);
-        }
-        setCurrentTime(posSec);
-        currentTimeRef.current = posSec;
-        if (durSec > 0) {
-          setDuration(durSec);
-          durationRef.current = durSec;
-        }
-        setIsPlaying(snap.isPlaying);
-        setPlaybackState(snap.isPlaying ? 'playing' : 'paused');
-        const tr = targetStory.tracks[snap.trackIndex];
-        if (tr) {
-          persistPosition({
-            storyId: targetStory.id,
-            trackId: tr.id,
-            trackIndex: snap.trackIndex,
-            blockIndex: snap.blockIndex,
-            currentTime: posSec,
-            duration: durSec || tr.estimatedSeconds,
-            completed: false,
-          });
-          const pBlocks = buildTrackSceneBlocks(
-            tr,
-            inferStoryDefaultVoice(targetStory),
-            targetStory.characterDirections
-          );
-          const resumedBlock = pBlocks[snap.blockIndex];
-          if (resumedBlock) {
-            const pref: ServerTtsProviderMode =
-              voiceSourcePreference === 'google_free' ||
-              voiceSourcePreference === 'device'
-                ? 'auto'
-                : voiceSourcePreference;
-            const k1 = getSceneCacheKey(
-              resumedBlock,
-              expressiveRef.current,
-              audioLanguage,
-              targetStory,
-              pref
-            );
-            const k2 = getSceneCacheKey(
-              resumedBlock,
-              !expressiveRef.current,
-              audioLanguage,
-              targetStory,
-              pref
-            );
-            void resolveAnyModeCachedSceneAudio(k1, k2).then((found) => {
-              if (!found || snap.token !== sessionTokenRef.current) return;
-              if (found.isObjectUrl) URL.revokeObjectURL(found.url);
-              const model = found.record.modelUsed || 'offline-cache';
-              setActivePlaybackEngine('cache');
-              setActiveProviderUsed(`${model} · অফলাইন ক্যাশ`);
-            });
-          }
-          void queueNextCachedBlockNatively(
-            targetStory,
-            snap.trackIndex,
-            snap.blockIndex,
-            pBlocks.length,
-            expressiveRef.current,
-            autoAdvanceRef.current,
-            snap.token
+    const syncFromHtmlAudioElement = () => {
+      const el = audioRef.current;
+      if (!el || (!el.src && !el.currentSrc)) return;
+      const curTime = Number.isFinite(el.currentTime)
+        ? Math.max(0, el.currentTime)
+        : currentTimeRef.current;
+      const dur =
+        Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+      const actuallyPlaying = !el.paused && !el.ended;
+
+      setCurrentTime(curTime);
+      currentTimeRef.current = curTime;
+      if (dur > 0) {
+        setDuration(dur);
+        durationRef.current = dur;
+        const pTrack = playingTrackRef.current;
+        if (pTrack) {
+          setBlockDuration(
+            buildBlockIdFromTrackAndIndex(
+              pTrack.id,
+              playingBlockIndexRef.current
+            ),
+            dur
           );
         }
+      }
+      setIsPlaying(actuallyPlaying);
+      setPlaybackState((prev) => {
+        if (actuallyPlaying) return 'playing';
+        if (prev === 'loading' || prev === 'generating' || prev === 'failed') {
+          return prev;
+        }
+        return el.ended ? 'idle' : 'paused';
       });
+      const pStory = playingStoryRef.current;
+      const pTrack = playingTrackRef.current;
+      if (pStory && pTrack) {
+        persistPosition({
+          storyId: pStory.id,
+          trackId: pTrack.id,
+          trackIndex: playingTrackIndexRef.current,
+          blockIndex: playingBlockIndexRef.current,
+          currentTime: curTime,
+          duration: dur || durationRef.current || pTrack.estimatedSeconds,
+          completed: false,
+        });
+      }
     };
+
+    const syncFromActualPlaybackSource = () => {
+      if (isNativeMediaAvailable()) {
+        void nativeGetPosition().then((snap) => {
+          if (snap && snap.hasNativeTrack) {
+            const targetStory =
+              storiesRef.current.find((s) => s.id === snap.storyId) ??
+              playingStoryRef.current;
+            if (!targetStory) return;
+
+            // Adopt the native session token if JS/WebView was recreated while service kept playing
+            if (snap.token && snap.token !== sessionTokenRef.current) {
+              sessionTokenRef.current = snap.token;
+            }
+            usingNativePlayerRef.current = true;
+            const posSec = Math.max(0, (snap.positionMs || 0) / 1000);
+            const durSec = Math.max(0, (snap.durationMs || 0) / 1000);
+            setPlayingStoryId(targetStory.id);
+            setPlayingTrackIndex(snap.trackIndex);
+            setPlayingBlockIndex(snap.blockIndex);
+            playingTrackIndexRef.current = snap.trackIndex;
+            playingBlockIndexRef.current = snap.blockIndex;
+            if (viewingStoryIdRef.current === targetStory.id) {
+              setTrackIndex(snap.trackIndex);
+              setActiveBlockIndex(snap.blockIndex);
+            }
+            setCurrentTime(posSec);
+            currentTimeRef.current = posSec;
+            if (durSec > 0) {
+              setDuration(durSec);
+              durationRef.current = durSec;
+            }
+            setIsPlaying(snap.isPlaying);
+            setIsLoading(false);
+            setPlaybackState(snap.isPlaying ? 'playing' : 'paused');
+            ambienceEngine.setPlaybackActive(snap.isPlaying);
+
+            const tr = targetStory.tracks[snap.trackIndex];
+            if (tr) {
+              if (durSec > 0) {
+                setBlockDuration(
+                  buildBlockIdFromTrackAndIndex(tr.id, snap.blockIndex),
+                  durSec
+                );
+              }
+              persistPosition({
+                storyId: targetStory.id,
+                trackId: tr.id,
+                trackIndex: snap.trackIndex,
+                blockIndex: snap.blockIndex,
+                currentTime: posSec,
+                duration: durSec || tr.estimatedSeconds,
+                completed: false,
+              });
+              const pBlocks = buildTrackSceneBlocks(
+                tr,
+                inferStoryDefaultVoice(targetStory),
+                targetStory.characterDirections
+              );
+              const resumedBlock = pBlocks[snap.blockIndex];
+              if (resumedBlock) {
+                const pref: ServerTtsProviderMode =
+                  voiceSourcePreference === 'google_free' ||
+                  voiceSourcePreference === 'device'
+                    ? 'auto'
+                    : voiceSourcePreference;
+                const k1 = getSceneCacheKey(
+                  resumedBlock,
+                  expressiveRef.current,
+                  audioLanguage,
+                  targetStory,
+                  pref
+                );
+                const k2 = getSceneCacheKey(
+                  resumedBlock,
+                  !expressiveRef.current,
+                  audioLanguage,
+                  targetStory,
+                  pref
+                );
+                void resolveAnyModeCachedSceneAudio(k1, k2).then((found) => {
+                  if (!found || sessionTokenRef.current !== (snap.token || sessionTokenRef.current)) return;
+                  if (found.isObjectUrl) URL.revokeObjectURL(found.url);
+                  const model = found.record.modelUsed || 'offline-cache';
+                  setActivePlaybackEngine('cache');
+                  setActiveProviderUsed(`${model} · অফলাইন ক্যাশ`);
+                });
+              }
+              void queueNextCachedBlockNatively(
+                targetStory,
+                snap.trackIndex,
+                snap.blockIndex,
+                pBlocks.length,
+                expressiveRef.current,
+                autoAdvanceRef.current,
+                snap.token || sessionTokenRef.current
+              );
+            }
+            return;
+          }
+          syncFromHtmlAudioElement();
+        });
+        return;
+      }
+      syncFromHtmlAudioElement();
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncFromActualPlaybackSource();
+      }
+    };
+
+    let removeAppState: (() => Promise<void>) | null = null;
+    CapApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        syncFromActualPlaybackSource();
+      }
+    })
+      .then((handle) => {
+        removeAppState = () => handle.remove();
+      })
+      .catch(() => undefined);
+
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      void removeAppState?.();
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [
@@ -3440,6 +3609,28 @@ export function useAudioDramaPlayer(
     queueNextCachedBlockNatively,
     voiceSourcePreference,
   ]);
+
+  // Keep HTML <audio> clock advancing smoothly even if WebView throttles timeupdate right after resume
+  useEffect(() => {
+    if (!isPlaying || usingNativePlayerRef.current) return;
+    const id = window.setInterval(() => {
+      const el = audioRef.current;
+      if (!el || (!el.src && !el.currentSrc)) return;
+      if (Number.isFinite(el.currentTime)) {
+        setCurrentTime(el.currentTime);
+        currentTimeRef.current = el.currentTime;
+      }
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        setDuration(el.duration);
+        durationRef.current = el.duration;
+      }
+      if (el.paused && !el.ended) {
+        setIsPlaying(false);
+        setPlaybackState('paused');
+      }
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [isPlaying]);
 
   useEffect(() => {
     let cleanup: (() => void) | null = null;

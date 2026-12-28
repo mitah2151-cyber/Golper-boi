@@ -32,6 +32,7 @@ import {
   useAudioDramaPlayer,
 } from './hooks/useAudioDramaPlayer';
 import {
+  backfillCachedAudioDurations,
   deleteNonGeminiCartesiaAudio,
   deleteStoryAudio,
   deleteTrackAudio,
@@ -41,6 +42,16 @@ import {
   type StoryStorageBreakdown,
 } from './services/audioStorage';
 import {
+  type BlockDurationMap,
+  hydrateBlockDurationsAsync,
+  loadBlockDurations,
+  subscribeBlockDurations,
+} from './services/durationCache';
+import {
+  isNativeMediaAvailable,
+  nativeGetPosition,
+} from './services/mediaSessionBridge';
+import {
   deleteStoryFromDb,
   getAllStories,
   getDeletedBuiltinIds,
@@ -48,7 +59,10 @@ import {
   restoreDeletedBuiltinStories,
   saveStoryToDb,
 } from './services/localDatabase';
-import { scheduleIncrementalAutoBackup } from './services/autoBackupService';
+import {
+  flushAutoBackupOnBackground,
+  scheduleIncrementalAutoBackup,
+} from './services/autoBackupService';
 import {
   ensureStoryVoiceLocks,
   removeStoryVoiceLocks,
@@ -87,7 +101,16 @@ export default function App() {
   const [theme, setThemeState] = useState<ThemeMode>(() => loadTheme());
   const [stories, setStories] = useState<AudioStory[]>(BUILTIN_STORIES);
   const [dbInitialized, setDbInitialized] = useState(false);
-  const [showSplash, setShowSplash] = useState(true);
+  const [showSplash, setShowSplash] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('golper_boi_splash_shown_v1') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const [blockDurations, setBlockDurations] = useState<BlockDurationMap>(() =>
+    loadBlockDurations()
+  );
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingStory, setEditingStory] = useState<AudioStory | null>(null);
@@ -159,14 +182,35 @@ export default function App() {
   useEffect(() => {
     let active = true;
     void SplashScreen.hide().catch(() => undefined);
+    const unsubDurations = subscribeBlockDurations((next) => {
+      if (active) setBlockDurations(next);
+    });
+    // Skip web splash immediately if native foreground playback is already alive (resume/recreation)
+    if (isNativeMediaAvailable()) {
+      void nativeGetPosition().then((snap) => {
+        if (active && snap?.hasNativeTrack) {
+          try {
+            sessionStorage.setItem('golper_boi_splash_shown_v1', '1');
+          } catch {
+            // Ignore
+          }
+          setShowSplash(false);
+        }
+      });
+    }
     (async () => {
       try {
-        const initialStories = await initDatabaseAndLoadStories();
+        const [initialStories, hydratedDurations] = await Promise.all([
+          initDatabaseAndLoadStories(),
+          hydrateBlockDurationsAsync(),
+        ]);
         void requestPersistentBrowserStorage();
         if (active) {
           setStories(initialStories);
+          setBlockDurations(hydratedDurations);
           setDeletedBuiltinsCount(getDeletedBuiltinIds().length);
         }
+        void backfillCachedAudioDurations();
         // One-time automatic purge of previously saved non-Gemini/Cartesia voice clips
         const purgeFlagKey = 'golper_boi_purged_other_voices_v1';
         let alreadyPurged = false;
@@ -207,6 +251,7 @@ export default function App() {
 
     return () => {
       active = false;
+      unsubDurations();
     };
   }, [refreshStorageSummary]);
 
@@ -242,6 +287,32 @@ export default function App() {
       void removeListener?.();
     };
   }, [activeTab, editingStory, isAddModalOpen]);
+
+  // Trigger incremental SAF auto-backup immediately whenever app goes to background
+  useEffect(() => {
+    let removeAppState: (() => Promise<void>) | null = null;
+    CapApp.addListener('appStateChange', ({ isActive }) => {
+      if (!isActive) {
+        flushAutoBackupOnBackground();
+      }
+    })
+      .then((handle) => {
+        removeAppState = () => handle.remove();
+      })
+      .catch(() => undefined);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushAutoBackupOnBackground();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      void removeAppState?.();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   const customStories = useMemo(
     () => stories.filter((s) => !s.isBuiltIn),
@@ -427,7 +498,14 @@ export default function App() {
       {showSplash && (
         <BookSplashScreen
           ready={dbInitialized}
-          onFinish={() => setShowSplash(false)}
+          onFinish={() => {
+            try {
+              sessionStorage.setItem('golper_boi_splash_shown_v1', '1');
+            } catch {
+              // Ignore
+            }
+            setShowSplash(false);
+          }}
         />
       )}
       {/* Unified Minimal Header */}
@@ -652,6 +730,7 @@ export default function App() {
                 atmosphereSnapshot={player.atmosphereSnapshot}
                 autoAdvance={player.autoAdvance}
                 cachedTrackCounts={byTrackId}
+                blockDurations={blockDurations}
                 onSelectStory={(id) => player.selectStory(id, false)}
                 onSelectTrack={(idx) => player.selectTrack(idx, true)}
                 onChangeAudioLanguage={player.setAudioLanguage}
@@ -702,6 +781,7 @@ export default function App() {
                 activeStoryId={player.activeStory?.id}
                 storageByStory={storageByStoryMap}
                 byTrackId={byTrackId}
+                blockDurations={blockDurations}
                 autoBuildState={player.autoBuildState}
                 playbackHistory={player.playbackHistory}
                 deletedBuiltinsCount={deletedBuiltinsCount}
@@ -750,6 +830,7 @@ export default function App() {
                 strings={strings}
                 onRefreshData={async () => {
                   await refreshAllData();
+                  await player.reloadPlaybackHistoryFromStorage();
                 }}
                 onResetActiveAudio={(targetStoryId) =>
                   player.resetActiveAudioIfMatching(targetStoryId)

@@ -18,6 +18,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SecureKeyPlugin.class);
         registerPlugin(MediaControlPlugin.class);
         registerPlugin(DeviceTtsPlugin.class);
+        registerPlugin(BackupFolderPlugin.class);
         super.onCreate(savedInstanceState);
         ensureNotificationPermission();
     }

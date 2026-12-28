@@ -2,12 +2,16 @@ import {
   AlertCircle,
   ChevronDown,
   Download,
+  FolderOpen,
+  HardDriveUpload,
+  Loader2,
   RefreshCw,
+  RotateCcw,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ChangeEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { AppStrings } from '../data/i18n';
 import type { AudioLanguageCode } from '../data/languages';
 import type { AudioStory } from '../data/madamTypes';
@@ -22,12 +26,26 @@ import {
   type StoryStorageBreakdown,
 } from '../services/audioStorage';
 import {
+  type AutoBackupMetadata,
+  disableAutoBackup,
+  enableAutoBackupWithPicker,
+  formatBackupTimestampBn,
+  loadAutoBackupMeta,
+  loadAutoBackupMetaAsync,
+  pickAndSetAutoBackupFolder,
+  restoreFromBackupFiles,
+  restoreFromSafFolder,
+  runIncrementalAutoBackup,
+  subscribeAutoBackupMeta,
+} from '../services/autoBackupService';
+import {
   applyBackupImport,
   downloadStoryAudioOfflineBatch,
   exportBackupZip,
   inspectBackupZipFile,
   type BackupInspection,
 } from '../services/backupService';
+import { isAndroidSafAvailable } from '../services/safBackupBridge';
 
 interface BackupStorageViewProps {
   stories: AudioStory[];
@@ -121,14 +139,181 @@ export function BackupStorageView({
     null
   );
   const [isBatchDownloading, setIsBatchDownloading] = useState(false);
+  const [backupMeta, setBackupMeta] = useState<AutoBackupMetadata>(() =>
+    loadAutoBackupMeta()
+  );
+  const [autoBackupBusy, setAutoBackupBusy] = useState(false);
+  const [autoBackupNotice, setAutoBackupNotice] = useState<string | null>(null);
+  const [autoBackupError, setAutoBackupError] = useState<string | null>(null);
   const cancelBatchRef = useRef(false);
+  const restoreFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const safAvailable = isAndroidSafAvailable();
 
   useEffect(() => {
     void requestPersistentBrowserStorage().catch(() => undefined);
+    let active = true;
+    void loadAutoBackupMetaAsync().then((meta) => {
+      if (active) setBackupMeta(meta);
+    });
+    const unsub = subscribeAutoBackupMeta((meta) => {
+      setBackupMeta(meta);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const toggle = (key: StorageSection) => {
     setOpenSection((prev) => (prev === key ? null : key));
+  };
+
+  const handleToggleAutoBackup = async () => {
+    if (autoBackupBusy) return;
+    setAutoBackupError(null);
+    setAutoBackupNotice(null);
+
+    if (backupMeta.enabled) {
+      const next = disableAutoBackup();
+      setBackupMeta(next);
+      setAutoBackupNotice('অটো ব্যাকআপ বন্ধ করা হয়েছে।');
+      return;
+    }
+
+    setAutoBackupBusy(true);
+    try {
+      const res = await enableAutoBackupWithPicker();
+      setBackupMeta(res.meta);
+      if (res.ok) {
+        setAutoBackupNotice(
+          `অটো ব্যাকআপ চালু হয়েছে (${res.meta.folderName ?? 'GolperBoi'})`
+        );
+      } else {
+        setAutoBackupError(
+          res.error || 'ফোল্ডার বাছাই না করায় অটো ব্যাকআপ চালু হয়নি।'
+        );
+      }
+    } finally {
+      setAutoBackupBusy(false);
+    }
+  };
+
+  const handleChangeAutoBackupFolder = async () => {
+    if (autoBackupBusy) return;
+    setAutoBackupError(null);
+    setAutoBackupNotice(null);
+    setAutoBackupBusy(true);
+    try {
+      const res = await pickAndSetAutoBackupFolder(true);
+      setBackupMeta(res.meta);
+      if (res.ok) {
+        setAutoBackupNotice(
+          `ব্যাকআপ ফোল্ডার সেট হয়েছে: ${res.meta.folderName ?? 'GolperBoi'}`
+        );
+      } else if (res.error) {
+        setAutoBackupError(res.error);
+      }
+    } finally {
+      setAutoBackupBusy(false);
+    }
+  };
+
+  const handleRunAutoBackupNow = async () => {
+    if (autoBackupBusy) return;
+    setAutoBackupError(null);
+    setAutoBackupNotice(null);
+    if (!backupMeta.folderUri) {
+      await handleChangeAutoBackupFolder();
+      return;
+    }
+    setAutoBackupBusy(true);
+    setAutoBackupNotice('ব্যাকআপ নেওয়া হচ্ছে…');
+    try {
+      const res = await runIncrementalAutoBackup({
+        reason: 'manual_storage',
+        forceEvenIfDisabled: true,
+      });
+      if (res.ok) {
+        setAutoBackupNotice(
+          res.addedAudioCount > 0
+            ? `সম্পন্ন: নতুন ${res.addedAudioCount}টি অডিও (মোট ${res.savedFileCount}টি ফাইল)`
+            : `হালনাগাদ সম্পন্ন (মোট ${res.savedFileCount}টি ফাইল)`
+        );
+      } else {
+        setAutoBackupNotice(null);
+        setAutoBackupError(res.error || 'ব্যাকআপ সংরক্ষণ করা যায়নি।');
+      }
+    } finally {
+      setAutoBackupBusy(false);
+    }
+  };
+
+  const handleRestoreFromFolder = async () => {
+    if (autoBackupBusy || progressPct !== null) return;
+    setAutoBackupError(null);
+    setAutoBackupNotice(null);
+    setErrorState(null);
+    setStatusMessage(null);
+
+    if (!safAvailable) {
+      restoreFolderInputRef.current?.click();
+      return;
+    }
+
+    setAutoBackupBusy(true);
+    setProgressPct(5);
+    setProgressLabel('ব্যাকআপ ফোল্ডার পড়া হচ্ছে…');
+    try {
+      const res = await restoreFromSafFolder({
+        onProgress: (pct, lbl) => {
+          setProgressPct(pct);
+          setProgressLabel(lbl);
+        },
+      });
+      await onRefreshData();
+      setAutoBackupNotice(
+        `রিস্টোর সম্পন্ন: ${res.restoredStories}টি গল্প ও ${res.restoredAudioCount}টি অডিও`
+      );
+    } catch (err) {
+      setAutoBackupError(
+        err instanceof Error ? err.message : 'ফোল্ডার থেকে রিস্টোর করা যায়নি।'
+      );
+    } finally {
+      setAutoBackupBusy(false);
+      setProgressPct(null);
+      setProgressLabel('');
+    }
+  };
+
+  const handleWebFolderRestoreInput = async (
+    e: ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = e.target.files;
+    e.target.value = '';
+    if (!files || files.length === 0) return;
+    setAutoBackupError(null);
+    setAutoBackupNotice(null);
+    setAutoBackupBusy(true);
+    setProgressPct(5);
+    setProgressLabel('ফোল্ডার পড়া হচ্ছে…');
+    try {
+      const res = await restoreFromBackupFiles(files, (pct, lbl) => {
+        setProgressPct(pct);
+        setProgressLabel(lbl);
+      });
+      await onRefreshData();
+      setAutoBackupNotice(
+        `রিস্টোর সম্পন্ন: ${res.restoredStories}টি গল্প ও ${res.restoredAudioCount}টি অডিও`
+      );
+    } catch (err) {
+      setAutoBackupError(
+        err instanceof Error ? err.message : 'ফোল্ডার থেকে রিস্টোর করা যায়নি।'
+      );
+    } finally {
+      setAutoBackupBusy(false);
+      setProgressPct(null);
+      setProgressLabel('');
+    }
   };
 
   const storyTitleMap = new Map(stories.map((s) => [s.id, s.title]));
@@ -417,6 +602,135 @@ export function BackupStorageView({
           </button>
         </div>
       )}
+
+      {/* Auto Backup (SAF Folder) Card */}
+      <div className="gb-card space-y-3.5 rounded-2xl p-4 sm:p-5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="gb-text-body font-bold text-[var(--gb-text)]">
+              অটো ব্যাকআপ (ফোল্ডার)
+            </h2>
+            <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
+              নতুন অডিও তৈরি ও অ্যাপ ব্যাকগ্রাউন্ডে গেলে স্বয়ংক্রিয়ভাবে সেভ হয় (API Key ছাড়া)
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={autoBackupBusy}
+            onClick={() => void handleToggleAutoBackup()}
+            className={`gb-text-meta gb-btn-press min-h-[40px] min-w-[78px] shrink-0 cursor-pointer rounded-xl border px-3 font-bold disabled:opacity-50 ${
+              backupMeta.enabled
+                ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
+            }`}
+          >
+            {backupMeta.enabled ? 'চালু' : 'বন্ধ'}
+          </button>
+        </div>
+
+        <div className="space-y-1.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]/60 px-3.5 py-3">
+          <p className="gb-text-meta text-[var(--gb-text)]">
+            <span className="text-[var(--gb-text-muted)]">শেষ ব্যাকআপ: </span>
+            <span className="font-semibold tabular-nums">
+              {formatBackupTimestampBn(backupMeta.lastBackupAt)}
+            </span>
+          </p>
+          <p className="gb-text-meta break-words text-[var(--gb-text)]">
+            <span className="text-[var(--gb-text-muted)]">ফোল্ডার: </span>
+            <span className="font-semibold">
+              {backupMeta.folderName ?? 'এখনো বাছাই করা হয়নি'}
+            </span>
+          </p>
+          <p className="gb-text-meta text-[var(--gb-text)]">
+            <span className="text-[var(--gb-text-muted)]">সেভ হওয়া ফাইল: </span>
+            <span className="font-semibold tabular-nums">
+              {backupMeta.lastSavedFileCount}টি
+            </span>
+          </p>
+        </div>
+
+        {(autoBackupError || backupMeta.lastError) && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-[var(--gb-danger)]/40 bg-[var(--gb-danger-soft)] px-3.5 py-2.5"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--gb-danger)]" />
+            <span className="gb-text-meta min-w-0 flex-1 break-words font-medium text-[var(--gb-danger)]">
+              {autoBackupError || backupMeta.lastError}
+            </span>
+            {autoBackupError && (
+              <button
+                type="button"
+                onClick={() => setAutoBackupError(null)}
+                aria-label="বন্ধ করুন"
+                className="shrink-0 cursor-pointer text-[var(--gb-danger)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {autoBackupNotice && !autoBackupError && (
+          <p className="gb-text-meta font-medium text-[var(--gb-success)]">
+            {autoBackupNotice}
+          </p>
+        )}
+
+        <input
+          ref={restoreFolderInputRef}
+          type="file"
+          multiple
+          {...({
+            webkitdirectory: '',
+            directory: '',
+          } as Record<string, string>)}
+          onChange={(e) => void handleWebFolderRestoreInput(e)}
+          className="hidden"
+        />
+
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+          <button
+            type="button"
+            disabled={autoBackupBusy || progressPct !== null}
+            onClick={() => void handleRunAutoBackupNow()}
+            className="gb-text-meta gb-btn-press inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-3 font-bold text-[var(--gb-accent-fg)] disabled:opacity-50"
+          >
+            {autoBackupBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <HardDriveUpload className="h-4 w-4" />
+            )}
+            <span>এখনই ব্যাকআপ</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={autoBackupBusy || progressPct !== null}
+            onClick={() => void handleChangeAutoBackupFolder()}
+            className="gb-text-meta gb-btn-press inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)] disabled:opacity-50"
+          >
+            <FolderOpen className="h-4 w-4 text-[var(--gb-accent)]" />
+            <span>{backupMeta.folderUri ? 'ফোল্ডার বদলান' : 'ফোল্ডার বাছুন'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={autoBackupBusy || progressPct !== null}
+            onClick={() => void handleRestoreFromFolder()}
+            className="gb-text-meta gb-btn-press col-span-2 inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)] disabled:opacity-50 sm:col-span-1"
+          >
+            <RotateCcw className="h-4 w-4 text-[var(--gb-accent)]" />
+            <span>ফোল্ডার থেকে রিস্টোর</span>
+          </button>
+        </div>
+
+        {!safAvailable && (
+          <p className="gb-text-meta text-[var(--gb-text-muted)]">
+            অটো ব্যাকআপ ফোল্ডার পিকার (SAF) শুধু Android অ্যাপে চলে। ওয়েবে নিচের ZIP ব্যাকআপ ব্যবহার করুন।
+          </p>
+        )}
+      </div>
 
       {/* Grouped Collapsed-by-default Sections */}
       <div className="gb-card divide-y divide-[var(--gb-border)] overflow-hidden rounded-2xl">

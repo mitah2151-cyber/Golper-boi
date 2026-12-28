@@ -15,6 +15,15 @@ import {
   upsertAudioCacheRecord,
 } from './localDatabase';
 import { clearServerAudioCache } from './geminiTtsClient';
+import {
+  buildBlockIdFromTrackAndIndex,
+  clearAllBlockDurations,
+  deleteBlockDurationsByTrack,
+  extractWavDurationSeconds,
+  loadBlockDurations,
+  setBlockDuration,
+  setBlockDurationsBatch,
+} from './durationCache';
 
 const FORCE_REGEN_BLOCKS_KEY = 'golper_boi_force_regen_blocks_v1';
 
@@ -485,6 +494,14 @@ export async function saveSceneAudioToStorage(params: {
     };
 
     await upsertAudioCacheRecord(record);
+    const wavDur = extractWavDurationSeconds(rawBytes);
+    if (wavDur && wavDur > 0.1) {
+      setBlockDuration(
+        buildBlockIdFromTrackAndIndex(params.trackId, params.blockIndex),
+        wavDur,
+        { sceneKey: params.sceneKey }
+      );
+    }
     return record;
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
@@ -620,6 +637,19 @@ export async function restoreSceneAudioFromBackup(
     await saveWebAudioBlob(record.filePath, base64Wav);
   }
   await upsertAudioCacheRecord(record);
+  try {
+    const rawBytes = base64ToUint8Array(base64Wav);
+    const wavDur = extractWavDurationSeconds(rawBytes);
+    if (wavDur && wavDur > 0.1) {
+      setBlockDuration(
+        buildBlockIdFromTrackAndIndex(record.trackId, record.blockIndex),
+        wavDur,
+        { sceneKey: record.sceneKey }
+      );
+    }
+  } catch {
+    // Non-fatal
+  }
   return true;
 }
 
@@ -641,14 +671,20 @@ export async function deleteTrackAudio(trackId: string): Promise<void> {
     await removePhysicalFile(rec.filePath);
   }
   await deleteAudioCacheRecordsByTrack(trackId);
+  deleteBlockDurationsByTrack(trackId);
 }
 
 export async function deleteStoryAudio(storyId: string): Promise<void> {
   const records = await listAudioCacheRecords(storyId);
+  const trackIds = new Set<string>();
   for (const rec of records) {
+    trackIds.add(rec.trackId);
     await removePhysicalFile(rec.filePath);
   }
   await deleteAudioCacheRecordsByStory(storyId);
+  for (const tid of trackIds) {
+    deleteBlockDurationsByTrack(tid);
+  }
 }
 
 export async function clearAllAudioStorage(): Promise<void> {
@@ -662,8 +698,54 @@ export async function clearAllAudioStorage(): Promise<void> {
     await clearWebAudioBlobs();
   }
   await clearAudioCacheRecords();
+  clearAllBlockDurations();
   clearAllFreshRegenerateMarks();
   await clearServerAudioCache();
+}
+
+/**
+ * Quietly computes and persists exact WAV durations for any already-cached
+ * audio files that do not yet have a stored duration entry.
+ */
+export async function backfillCachedAudioDurations(): Promise<number> {
+  try {
+    const records = await listAudioCacheRecords();
+    const existing = loadBlockDurations();
+    const batch: Array<{ blockId: string; sceneKey: string; durationSec: number }> = [];
+
+    for (const rec of records) {
+      const blockId = buildBlockIdFromTrackAndIndex(rec.trackId, rec.blockIndex);
+      if (existing[blockId] !== undefined && existing[blockId] > 0.1) {
+        continue;
+      }
+      if (!rec.filePath.toLowerCase().endsWith('.wav')) {
+        continue;
+      }
+      let wavDur: number | null = null;
+      try {
+        const b64 = await readSceneAudioBase64ForBackup(rec.filePath);
+        if (b64) {
+          wavDur = extractWavDurationSeconds(base64ToUint8Array(b64));
+        }
+      } catch {
+        wavDur = null;
+      }
+      if ((!wavDur || wavDur <= 0.1) && rec.sizeBytes > 44) {
+        // Canonical Gemini 24kHz 16-bit mono PCM fallback (48,000 bytes/sec)
+        wavDur = (rec.sizeBytes - 44) / 48000;
+      }
+      if (wavDur && wavDur > 0.1 && Number.isFinite(wavDur)) {
+        batch.push({ blockId, sceneKey: rec.sceneKey, durationSec: wavDur });
+      }
+    }
+
+    if (batch.length > 0) {
+      setBlockDurationsBatch(batch);
+    }
+    return batch.length;
+  } catch {
+    return 0;
+  }
 }
 
 const ONLINE_ONLY_DENY_PATTERNS = [

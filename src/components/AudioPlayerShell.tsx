@@ -37,6 +37,12 @@ import type {
   SceneBlock,
   SleepTimerMode,
 } from '../hooks/useAudioDramaPlayer';
+import {
+  type BlockDurationMap,
+  computeBlocksTimeline,
+  formatPlaybackClock,
+  setBlockDuration,
+} from '../services/durationCache';
 import type { AtmosphereSnapshot } from '../utils/ambienceEngine';
 import { getStoryTheme } from '../utils/storyThemes';
 import { BottomSheet } from './BottomSheet';
@@ -73,6 +79,7 @@ interface AudioPlayerShellProps {
   atmosphereSnapshot?: AtmosphereSnapshot;
   autoAdvance: boolean;
   cachedTrackCounts: Map<string, number>;
+  blockDurations?: BlockDurationMap;
   onSelectStory: (storyId: string) => void;
   onSelectTrack: (idx: number) => void;
   onChangeAudioLanguage: (lang: AudioLanguageCode) => void;
@@ -222,6 +229,7 @@ export function AudioPlayerShell({
   atmosphereSnapshot,
   autoAdvance,
   cachedTrackCounts,
+  blockDurations,
   onSelectStory,
   onSelectTrack,
   onChangeAudioLanguage,
@@ -249,7 +257,7 @@ export function AudioPlayerShell({
   onRestartStory,
 }: AudioPlayerShellProps) {
   const [openSheet, setOpenSheet] = useState<ActiveSheet>('none');
-  const [measuredBlockDurations, setMeasuredBlockDurations] = useState<
+  const [localMeasuredDurations, setLocalMeasuredDurations] = useState<
     Record<string, number>
   >({});
 
@@ -260,7 +268,8 @@ export function AudioPlayerShell({
 
   useEffect(() => {
     if (!activeBlockId || safeDuration <= 0) return;
-    setMeasuredBlockDurations((prev) => {
+    setBlockDuration(activeBlockId, safeDuration);
+    setLocalMeasuredDurations((prev) => {
       if (
         prev[activeBlockId] !== undefined &&
         Math.abs(prev[activeBlockId] - safeDuration) < 0.25
@@ -271,82 +280,61 @@ export function AudioPlayerShell({
     });
   }, [activeBlockId, safeDuration]);
 
-  // Compute full-episode timeline (exact measured lengths for played parts + char-proportional estimates for remaining parts)
+  const effectiveDurationMap = useMemo<BlockDurationMap>(
+    () => ({ ...(blockDurations ?? {}), ...localMeasuredDurations }),
+    [blockDurations, localMeasuredDurations]
+  );
+
+  // Full-episode continuous timeline using persisted exact durations + text-length estimates
   const episodeTimeline = useMemo(() => {
+    const info = computeBlocksTimeline(trackBlocks, effectiveDurationMap, {
+      fallbackEstimatedSeconds: activeTrack?.estimatedSeconds,
+      activeBlockIndex,
+      activeBlockExactSec: safeDuration,
+    });
     const count = trackBlocks.length;
     if (count === 0) {
-      const est = activeTrack?.estimatedSeconds ?? 0;
       return {
         durations: [] as number[],
         offsets: [] as number[],
-        totalSec: hasRealAudio ? safeDuration : est,
+        totalSec: hasRealAudio ? safeDuration : info.totalSec,
         elapsedSec: hasRealAudio ? Math.min(safeDuration, currentTime) : 0,
+        isEstimated: !hasRealAudio,
       };
-    }
-
-    let measuredChars = 0;
-    let measuredSecs = 0;
-    let totalChars = 0;
-    for (let i = 0; i < count; i++) {
-      const block = trackBlocks[i];
-      const chars = Math.max(1, block.totalChars || 1);
-      totalChars += chars;
-      const known =
-        i === activeBlockIndex && safeDuration > 0
-          ? safeDuration
-          : measuredBlockDurations[block.id];
-      if (known && known > 0) {
-        measuredChars += chars;
-        measuredSecs += known;
-      }
-    }
-
-    const fallbackTotal =
-      activeTrack?.estimatedSeconds && activeTrack.estimatedSeconds > 0
-        ? activeTrack.estimatedSeconds
-        : totalChars * 0.075;
-    const secPerChar =
-      measuredChars > 0 && measuredSecs > 0
-        ? measuredSecs / measuredChars
-        : fallbackTotal / Math.max(1, totalChars);
-
-    const durations: number[] = [];
-    const offsets: number[] = [];
-    let acc = 0;
-    for (let i = 0; i < count; i++) {
-      offsets.push(acc);
-      const block = trackBlocks[i];
-      const known =
-        i === activeBlockIndex && safeDuration > 0
-          ? safeDuration
-          : measuredBlockDurations[block.id];
-      const blockDur =
-        known && known > 0
-          ? known
-          : Math.max(1, Math.max(1, block.totalChars || 1) * secPerChar);
-      durations.push(blockDur);
-      acc += blockDur;
     }
 
     const clampedActiveIdx = Math.max(
       0,
       Math.min(count - 1, activeBlockIndex)
     );
-    const localPos = hasRealAudio
-      ? Math.max(0, Math.min(durations[clampedActiveIdx] ?? safeDuration, currentTime))
-      : 0;
+    const localPos =
+      currentTime > 0
+        ? Math.max(
+            0,
+            Math.min(
+              info.blockDurations[clampedActiveIdx] ?? safeDuration,
+              currentTime
+            )
+          )
+        : 0;
     const elapsedSec = Math.min(
-      acc,
-      (offsets[clampedActiveIdx] ?? 0) + localPos
+      info.totalSec,
+      (info.blockOffsets[clampedActiveIdx] ?? 0) + localPos
     );
 
-    return { durations, offsets, totalSec: acc, elapsedSec };
+    return {
+      durations: info.blockDurations,
+      offsets: info.blockOffsets,
+      totalSec: info.totalSec,
+      elapsedSec,
+      isEstimated: info.isEstimated,
+    };
   }, [
     activeBlockIndex,
     activeTrack?.estimatedSeconds,
     currentTime,
+    effectiveDurationMap,
     hasRealAudio,
-    measuredBlockDurations,
     safeDuration,
     trackBlocks,
   ]);
@@ -498,8 +486,8 @@ export function AudioPlayerShell({
             min={0}
             max={episodeTimeline.totalSec > 0 ? episodeTimeline.totalSec : 100}
             step={0.5}
-            value={hasRealAudio ? episodeTimeline.elapsedSec : 0}
-            disabled={!hasRealAudio && trackBlocks.length <= 1}
+            value={episodeTimeline.elapsedSec}
+            disabled={episodeTimeline.totalSec <= 0}
             onChange={(e) => handleEpisodeSeek(Number(e.target.value))}
             aria-label="পর্বের অডিও অগ্রগতি"
             style={{
@@ -508,13 +496,18 @@ export function AudioPlayerShell({
             className="gb-slider w-full cursor-pointer disabled:cursor-default disabled:opacity-45"
           />
           <div className="gb-text-meta mt-1.5 flex items-center justify-between text-[var(--gb-text-muted)] tabular-nums">
-            <span>{formatClock(episodeTimeline.elapsedSec)}</span>
+            <span>{formatPlaybackClock(episodeTimeline.elapsedSec)}</span>
             {trackBlocks.length > 1 && (
               <span className="text-[11px] opacity-80">
                 অংশ {activeBlockIndex + 1}/{trackBlocks.length}
               </span>
             )}
-            <span>{formatClock(episodeTimeline.totalSec)}</span>
+            <span>
+              {formatPlaybackClock(
+                episodeTimeline.totalSec,
+                episodeTimeline.isEstimated
+              )}
+            </span>
           </div>
         </div>
 

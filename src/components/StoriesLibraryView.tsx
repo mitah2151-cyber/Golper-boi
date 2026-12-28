@@ -27,6 +27,12 @@ import {
   buildLocalStoryHtml,
   exportLocalHtmlFile,
 } from '../services/backupService';
+import {
+  type BlockDurationMap,
+  computeStoryDurationSummary,
+  formatDurationHm,
+  type StoryDurationSummary,
+} from '../services/durationCache';
 import type { PlaybackHistoryMap } from '../utils/playbackHistory';
 import { getStoryTheme } from '../utils/storyThemes';
 import { BottomSheet } from './BottomSheet';
@@ -36,6 +42,7 @@ interface StoriesLibraryViewProps {
   activeStoryId?: string;
   storageByStory: Map<string, { clipCount: number; totalBytes: number }>;
   byTrackId?: Map<string, number>;
+  blockDurations?: BlockDurationMap;
   autoBuildState?: AutoBuildState;
   playbackHistory?: PlaybackHistoryMap;
   deletedBuiltinsCount?: number;
@@ -65,6 +72,7 @@ export function StoriesLibraryView({
   activeStoryId,
   storageByStory,
   byTrackId,
+  blockDurations,
   autoBuildState,
   playbackHistory = {},
   deletedBuiltinsCount = 0,
@@ -101,6 +109,19 @@ export function StoriesLibraryView({
       return hay.includes(q);
     });
   }, [searchQuery, stories]);
+
+  const storyDurations = useMemo(() => {
+    const map: Record<string, StoryDurationSummary> = {};
+    const dMap = blockDurations ?? {};
+    for (const story of stories) {
+      map[story.id] = computeStoryDurationSummary(
+        story,
+        dMap,
+        buildTrackSceneBlocks
+      );
+    }
+    return map;
+  }, [blockDurations, stories]);
 
   const handleCopyHtml = async (story: AudioStory) => {
     const html = buildLocalStoryHtml(story);
@@ -343,6 +364,13 @@ export function StoriesLibraryView({
                   </h2>
                   <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)] tabular-nums">
                     {story.tracks.length} {strings?.episodesUnit ?? 'পর্ব'}
+                    {storyDurations[story.id] &&
+                    storyDurations[story.id].totalSec > 0
+                      ? ` · ${formatDurationHm(
+                          storyDurations[story.id].totalSec,
+                          storyDurations[story.id].isEstimated
+                        )}`
+                      : ''}
                   </p>
                 </button>
               </article>
@@ -366,6 +394,13 @@ export function StoriesLibraryView({
               </span>
               <span className="gb-text-meta text-[var(--gb-text-muted)] tabular-nums">
                 {menuStory.tracks.length} {strings?.episodesUnit ?? 'পর্ব'}
+                {storyDurations[menuStory.id] &&
+                storyDurations[menuStory.id].totalSec > 0
+                  ? ` · ${formatDurationHm(
+                      storyDurations[menuStory.id].totalSec,
+                      storyDurations[menuStory.id].isEstimated
+                    )}`
+                  : ''}
                 {menuStoryStats && menuStoryStats.totalBytes > 0
                   ? ` · ${formatBytesBn(menuStoryStats.totalBytes)}`
                   : ''}
@@ -470,29 +505,36 @@ export function StoriesLibraryView({
                   পর্বসমূহ
                 </p>
                 <div className="max-h-52 divide-y divide-[var(--gb-border)] overflow-y-auto rounded-2xl border border-[var(--gb-border)]">
-                  {menuStory.tracks.map((tr, idx) => (
-                    <button
-                      key={tr.id}
-                      type="button"
-                      onClick={() => {
-                        const id = menuStory.id;
-                        setMenuStory(null);
-                        if (onPlayStoryTrack) {
-                          onPlayStoryTrack(id, idx);
-                        } else {
-                          onPlayStory(id);
-                        }
-                      }}
-                      className="flex min-h-[48px] w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-left hover:bg-[var(--gb-surface-alt)]"
-                    >
-                      <span className="gb-text-body min-w-0 flex-1 truncate text-[var(--gb-text)]">
-                        {tr.number}. {tr.title}
-                      </span>
-                      <span className="gb-text-meta shrink-0 text-[var(--gb-text-muted)] tabular-nums">
-                        {formatClock(tr.estimatedSeconds)}
-                      </span>
-                    </button>
-                  ))}
+                  {menuStory.tracks.map((tr, idx) => {
+                    const epInfo =
+                      storyDurations[menuStory.id]?.byTrackId[tr.id];
+                    const epLabel = epInfo
+                      ? formatDurationHm(epInfo.totalSec, epInfo.isEstimated)
+                      : formatClock(tr.estimatedSeconds);
+                    return (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        onClick={() => {
+                          const id = menuStory.id;
+                          setMenuStory(null);
+                          if (onPlayStoryTrack) {
+                            onPlayStoryTrack(id, idx);
+                          } else {
+                            onPlayStory(id);
+                          }
+                        }}
+                        className="flex min-h-[48px] w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-left hover:bg-[var(--gb-surface-alt)]"
+                      >
+                        <span className="gb-text-body min-w-0 flex-1 truncate text-[var(--gb-text)]">
+                          {tr.number}. {tr.title}
+                        </span>
+                        <span className="gb-text-meta shrink-0 text-[var(--gb-text-muted)] tabular-nums">
+                          {epLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}

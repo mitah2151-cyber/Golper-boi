@@ -1,5 +1,3 @@
-import { Capacitor } from '@capacitor/core';
-import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Preferences } from '@capacitor/preferences';
 import JSZip from 'jszip';
 import type { AudioStory } from '../data/madamTypes';
@@ -20,15 +18,23 @@ import {
   saveStoryToDb,
 } from './localDatabase';
 import {
+  checkSafFolderPermission,
+  isAndroidSafAvailable,
+  pickSafBackupFolder,
+  readSafBackupFile,
+  releaseSafFolderPermission,
+  writeSafBackupFile,
+} from './safBackupBridge';
+import {
   type AllVoiceLocks,
   exportAllVoiceLocks,
   importVoiceLocks,
 } from './voiceLockService';
 
-export const AUTO_BACKUP_META_KEY = 'golper_boi_auto_backup_meta_v1';
+export const AUTO_BACKUP_META_KEY = 'golper_boi_auto_backup_meta_v2';
+const LEGACY_AUTO_BACKUP_META_KEY = 'golper_boi_auto_backup_meta_v1';
 export const AUTO_BACKUP_FOLDER = 'GolperBoi';
 export const AUTO_BACKUP_STATE_FILENAME = 'backup_state.json';
-export const AUTO_BACKUP_STATE_PATH = `${AUTO_BACKUP_FOLDER}/${AUTO_BACKUP_STATE_FILENAME}`;
 
 export interface AutoBackupFileEntry {
   sizeBytes: number;
@@ -37,10 +43,13 @@ export interface AutoBackupFileEntry {
 
 export interface AutoBackupMetadata {
   enabled: boolean;
+  folderUri: string | null;
+  folderName: string | null;
   lastBackupAt: string | null;
   lastError: string | null;
   lastErrorAt: string | null;
   lastAddedAudioCount: number;
+  lastSavedFileCount: number;
   backedUpFiles: Record<string, AutoBackupFileEntry>;
 }
 
@@ -60,9 +69,17 @@ export interface AutoBackupRunResult {
   skipped?: boolean;
   addedAudioCount: number;
   totalAudioCount: number;
+  savedFileCount: number;
   skippedAudioCount: number;
   storiesCount: number;
   timestamp: string | null;
+  error: string | null;
+}
+
+export interface AutoBackupToggleResult {
+  ok: boolean;
+  cancelled?: boolean;
+  meta: AutoBackupMetadata;
   error: string | null;
 }
 
@@ -76,11 +93,14 @@ export interface AutoBackupRestoreResult {
 }
 
 const DEFAULT_META: AutoBackupMetadata = {
-  enabled: Capacitor.isNativePlatform(),
+  enabled: false,
+  folderUri: null,
+  folderName: null,
   lastBackupAt: null,
   lastError: null,
   lastErrorAt: null,
   lastAddedAudioCount: 0,
+  lastSavedFileCount: 0,
   backedUpFiles: {},
 };
 
@@ -106,6 +126,20 @@ function stripSensitiveFields<T>(value: T): T {
   return out as T;
 }
 
+export function formatBackupTimestampBn(iso: string | null): string {
+  if (!iso) return 'এখনো হয়নি';
+  try {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return 'এখনো হয়নি';
+    return dt.toLocaleString('bn-BD', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+  } catch {
+    return iso.slice(0, 16).replace('T', ' ');
+  }
+}
+
 function safeParseMeta(raw: string | null | undefined): AutoBackupMetadata {
   if (!raw) return { ...DEFAULT_META, backedUpFiles: {} };
   try {
@@ -129,11 +163,26 @@ function safeParseMeta(raw: string | null | undefined): AutoBackupMetadata {
         }
       }
     }
+    const folderUri =
+      typeof parsed.folderUri === 'string' && parsed.folderUri.trim()
+        ? parsed.folderUri.trim()
+        : null;
+    const folderName =
+      typeof parsed.folderName === 'string' && parsed.folderName.trim()
+        ? parsed.folderName.trim()
+        : null;
+    // Never allow enabled=true without a persisted SAF folder URI
+    const enabled = Boolean(parsed.enabled) && Boolean(folderUri);
+    const savedCount =
+      typeof parsed.lastSavedFileCount === 'number' &&
+      Number.isFinite(parsed.lastSavedFileCount)
+        ? Math.max(0, Math.floor(parsed.lastSavedFileCount))
+        : 0;
+
     return {
-      enabled:
-        typeof parsed.enabled === 'boolean'
-          ? parsed.enabled
-          : DEFAULT_META.enabled,
+      enabled,
+      folderUri,
+      folderName,
       lastBackupAt:
         typeof parsed.lastBackupAt === 'string' ? parsed.lastBackupAt : null,
       lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
@@ -144,6 +193,7 @@ function safeParseMeta(raw: string | null | undefined): AutoBackupMetadata {
         Number.isFinite(parsed.lastAddedAudioCount)
           ? Math.max(0, Math.floor(parsed.lastAddedAudioCount))
           : 0,
+      lastSavedFileCount: savedCount,
       backedUpFiles,
     };
   } catch {
@@ -195,7 +245,10 @@ function writeMeta(meta: AutoBackupMetadata): void {
 export function loadAutoBackupMeta(): AutoBackupMetadata {
   if (memoryMeta) return memoryMeta;
   try {
-    const parsed = safeParseMeta(localStorage.getItem(AUTO_BACKUP_META_KEY));
+    const raw =
+      localStorage.getItem(AUTO_BACKUP_META_KEY) ??
+      localStorage.getItem(LEGACY_AUTO_BACKUP_META_KEY);
+    const parsed = safeParseMeta(raw);
     memoryMeta = parsed;
     return parsed;
   } catch {
@@ -223,20 +276,6 @@ export async function loadAutoBackupMetaAsync(): Promise<AutoBackupMetadata> {
   return local;
 }
 
-export function setAutoBackupEnabled(enabled: boolean): AutoBackupMetadata {
-  const current = loadAutoBackupMeta();
-  const next: AutoBackupMetadata = {
-    ...current,
-    enabled,
-    ...(enabled ? { lastError: null, lastErrorAt: null } : {}),
-  };
-  writeMeta(next);
-  if (enabled && Capacitor.isNativePlatform()) {
-    scheduleIncrementalAutoBackup('enabled');
-  }
-  return next;
-}
-
 function normalizeErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message.trim()) {
     return err.message.trim().slice(0, 220);
@@ -244,19 +283,194 @@ function normalizeErrorMessage(err: unknown): string {
   if (typeof err === 'string' && err.trim()) {
     return err.trim().slice(0, 220);
   }
+  if (
+    err &&
+    typeof err === 'object' &&
+    'message' in err &&
+    typeof (err as { message?: unknown }).message === 'string'
+  ) {
+    const msg = (err as { message: string }).message.trim();
+    if (msg) return msg.slice(0, 220);
+  }
   return 'ব্যাকআপ সংরক্ষণ করা যায়নি।';
+}
+
+function isUserCancelMessage(msg: string): boolean {
+  return (
+    msg.includes('বাছাই করা হয়নি') ||
+    msg.toLowerCase().includes('cancel') ||
+    msg.toLowerCase().includes('aborted')
+  );
 }
 
 function normalizeRelativeBackupPath(pathValue: string): string {
   return pathValue.replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
-async function ensureDocumentsBackupFolder(): Promise<void> {
-  await Filesystem.mkdir({
-    path: AUTO_BACKUP_FOLDER,
-    directory: Directory.Documents,
-    recursive: true,
-  }).catch(() => undefined);
+function inferMimeType(relPath: string): string {
+  const lower = relPath.toLowerCase();
+  if (lower.endsWith('.json')) return 'application/json';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.m4a')) return 'audio/mp4';
+  if (lower.endsWith('.ogg')) return 'audio/ogg';
+  if (lower.endsWith('.webm')) return 'audio/webm';
+  return 'application/octet-stream';
+}
+
+function formatFolderLabel(displayName: string, subfolderName: string): string {
+  const cleanName = displayName.trim() || 'নির্বাচিত ফোল্ডার';
+  if (!subfolderName) return cleanName;
+  return `${cleanName}/${subfolderName}`;
+}
+
+/**
+ * Turns auto-backup ON. Uses the persisted SAF folder if still valid;
+ * otherwise opens Android's system folder picker. Never turns ON without
+ * a valid, persisted folder URI.
+ */
+export async function enableAutoBackupWithPicker(): Promise<AutoBackupToggleResult> {
+  const current = await loadAutoBackupMetaAsync();
+
+  if (!isAndroidSafAvailable()) {
+    const err =
+      'ফোল্ডার অটো ব্যাকআপ শুধু Android অ্যাপে চলে। ওয়েবে নিচের ZIP ব্যাকআপ ব্যবহার করুন।';
+    const next: AutoBackupMetadata = {
+      ...current,
+      enabled: false,
+      lastError: err,
+      lastErrorAt: new Date().toISOString(),
+    };
+    writeMeta(next);
+    return { ok: false, meta: next, error: err };
+  }
+
+  // Reuse already-persisted folder permission if still valid
+  if (current.folderUri) {
+    const check = await checkSafFolderPermission(current.folderUri);
+    if (check.valid) {
+      const next: AutoBackupMetadata = {
+        ...current,
+        enabled: true,
+        folderName:
+          current.folderName ??
+          formatFolderLabel(check.displayName || 'ব্যাকআপ', AUTO_BACKUP_FOLDER),
+        lastError: null,
+        lastErrorAt: null,
+      };
+      writeMeta(next);
+      void runIncrementalAutoBackup({ reason: 'enabled' });
+      return { ok: true, meta: next, error: null };
+    }
+  }
+
+  return pickAndSetAutoBackupFolder(true);
+}
+
+/**
+ * Opens Android SAF system folder picker so the user selects a backup folder,
+ * persists read/write permission, creates the "GolperBoi" subfolder inside it,
+ * and saves the folder reference.
+ */
+export async function pickAndSetAutoBackupFolder(
+  enableAfterPick = true
+): Promise<AutoBackupToggleResult> {
+  const current = await loadAutoBackupMetaAsync();
+
+  if (!isAndroidSafAvailable()) {
+    const err =
+      'ফোল্ডার পিকার (SAF) শুধু Android অ্যাপে চলে। ওয়েবে ZIP ব্যাকআপ ব্যবহার করুন।';
+    return { ok: false, meta: current, error: err };
+  }
+
+  try {
+    const picked = await pickSafBackupFolder({
+      subfolderName: AUTO_BACKUP_FOLDER,
+      createSubfolder: true,
+    });
+    if (!picked.uri) {
+      const err = 'ফোল্ডার বাছাই করা যায়নি। অটো ব্যাকআপ বন্ধ রাখা হয়েছে।';
+      const next: AutoBackupMetadata = {
+        ...current,
+        enabled: current.folderUri ? current.enabled : false,
+        lastError: err,
+        lastErrorAt: new Date().toISOString(),
+      };
+      writeMeta(next);
+      return { ok: false, meta: next, error: err };
+    }
+
+    const folderChanged = current.folderUri && current.folderUri !== picked.uri;
+    if (folderChanged && current.folderUri) {
+      await releaseSafFolderPermission(current.folderUri);
+    }
+
+    const label = formatFolderLabel(picked.displayName, picked.subfolderName);
+    const next: AutoBackupMetadata = {
+      ...current,
+      enabled: enableAfterPick ? true : current.enabled,
+      folderUri: picked.uri,
+      folderName: label,
+      lastError: null,
+      lastErrorAt: null,
+      // Reset incremental index when switching to a different folder so all files get copied
+      backedUpFiles: folderChanged ? {} : current.backedUpFiles,
+      lastSavedFileCount: folderChanged ? 0 : current.lastSavedFileCount,
+    };
+    writeMeta(next);
+
+    if (next.enabled) {
+      void runIncrementalAutoBackup({ reason: 'folder_picked' });
+    }
+    return { ok: true, meta: next, error: null };
+  } catch (err) {
+    const msg = normalizeErrorMessage(err);
+    const cancelled = isUserCancelMessage(msg);
+    const displayErr = cancelled
+      ? 'ফোল্ডার বাছাই না করায় অটো ব্যাকআপ চালু হয়নি।'
+      : msg;
+
+    const next: AutoBackupMetadata = {
+      ...current,
+      enabled: current.folderUri && current.enabled && cancelled ? true : false,
+      lastError: cancelled ? current.lastError : displayErr,
+      lastErrorAt: cancelled ? current.lastErrorAt : new Date().toISOString(),
+    };
+    writeMeta(next);
+    return { ok: false, cancelled, meta: next, error: displayErr };
+  }
+}
+
+export function disableAutoBackup(): AutoBackupMetadata {
+  const current = loadAutoBackupMeta();
+  const next: AutoBackupMetadata = {
+    ...current,
+    enabled: false,
+  };
+  writeMeta(next);
+  return next;
+}
+
+export function setAutoBackupEnabled(enabled: boolean): AutoBackupMetadata {
+  if (!enabled) {
+    return disableAutoBackup();
+  }
+  const current = loadAutoBackupMeta();
+  if (!current.folderUri) {
+    // Strictly never turn ON without a selected SAF folder
+    return current;
+  }
+  const next: AutoBackupMetadata = {
+    ...current,
+    enabled: true,
+    lastError: null,
+    lastErrorAt: null,
+  };
+  writeMeta(next);
+  if (isAndroidSafAvailable()) {
+    scheduleIncrementalAutoBackup('enabled');
+  }
+  return next;
 }
 
 let inFlightBackup: Promise<AutoBackupRunResult> | null = null;
@@ -269,11 +483,8 @@ let debounceTimer: number | null = null;
  */
 export function scheduleIncrementalAutoBackup(reason = 'auto'): void {
   const meta = loadAutoBackupMeta();
-  if (!meta.enabled) return;
-  if (!Capacitor.isNativePlatform()) {
-    // Do not attempt silent folder writes in web browsers
-    return;
-  }
+  if (!meta.enabled || !meta.folderUri) return;
+  if (!isAndroidSafAvailable()) return;
   if (debounceTimer !== null) {
     window.clearTimeout(debounceTimer);
   }
@@ -281,6 +492,23 @@ export function scheduleIncrementalAutoBackup(reason = 'auto'): void {
     debounceTimer = null;
     void runIncrementalAutoBackup({ reason, forceEvenIfDisabled: false });
   }, 1500);
+}
+
+/**
+ * Flushes an immediate backup when the app moves to the background.
+ */
+export function flushAutoBackupOnBackground(): void {
+  const meta = loadAutoBackupMeta();
+  if (!meta.enabled || !meta.folderUri) return;
+  if (!isAndroidSafAvailable()) return;
+  if (debounceTimer !== null) {
+    window.clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  void runIncrementalAutoBackup({
+    reason: 'app_background',
+    forceEvenIfDisabled: false,
+  });
 }
 
 export async function runIncrementalAutoBackup(options?: {
@@ -294,6 +522,7 @@ export async function runIncrementalAutoBackup(options?: {
       skipped: true,
       addedAudioCount: 0,
       totalAudioCount: 0,
+      savedFileCount: currentMeta.lastSavedFileCount,
       skippedAudioCount: 0,
       storiesCount: 0,
       timestamp: currentMeta.lastBackupAt,
@@ -301,14 +530,36 @@ export async function runIncrementalAutoBackup(options?: {
     };
   }
 
-  if (!Capacitor.isNativePlatform()) {
+  if (!isAndroidSafAvailable()) {
     const msg =
-      'স্বয়ংক্রিয় ফোল্ডার ব্যাকআপ (Documents/GolperBoi/) শুধু Android অ্যাপে চলে। ওয়েবে স্টোরেজ পেজ থেকে ZIP ব্যাকআপ নিতে পারেন।';
+      'স্বয়ংক্রিয় ফোল্ডার ব্যাকআপ শুধু Android অ্যাপে চলে। ওয়েবে ZIP ব্যাকআপ ব্যবহার করুন।';
     return {
       ok: false,
       skipped: true,
       addedAudioCount: 0,
       totalAudioCount: 0,
+      savedFileCount: currentMeta.lastSavedFileCount,
+      skippedAudioCount: 0,
+      storiesCount: 0,
+      timestamp: currentMeta.lastBackupAt,
+      error: msg,
+    };
+  }
+
+  if (!currentMeta.folderUri) {
+    const msg =
+      'ব্যাকআপ ফোল্ডার বাছাই করা হয়নি। প্রথমে অটো ব্যাকআপ চালু করে ফোল্ডার বাছুন।';
+    writeMeta({
+      ...currentMeta,
+      enabled: false,
+      lastError: msg,
+      lastErrorAt: new Date().toISOString(),
+    });
+    return {
+      ok: false,
+      addedAudioCount: 0,
+      totalAudioCount: 0,
+      savedFileCount: currentMeta.lastSavedFileCount,
       skippedAudioCount: 0,
       storiesCount: 0,
       timestamp: currentMeta.lastBackupAt,
@@ -324,6 +575,21 @@ export async function runIncrementalAutoBackup(options?: {
   const runOnce = async (): Promise<AutoBackupRunResult> => {
     const nowIso = new Date().toISOString();
     const meta = await loadAutoBackupMetaAsync();
+    const treeUri = meta.folderUri;
+    if (!treeUri) {
+      const msg = 'ব্যাকআপ ফোল্ডার বাছাই করা হয়নি।';
+      return {
+        ok: false,
+        addedAudioCount: 0,
+        totalAudioCount: 0,
+        savedFileCount: meta.lastSavedFileCount,
+        skippedAudioCount: 0,
+        storiesCount: 0,
+        timestamp: meta.lastBackupAt,
+        error: msg,
+      };
+    }
+
     const nextBackedUp: Record<string, AutoBackupFileEntry> = {
       ...meta.backedUpFiles,
     };
@@ -333,7 +599,13 @@ export async function runIncrementalAutoBackup(options?: {
     let storiesCount = 0;
 
     try {
-      await ensureDocumentsBackupFolder();
+      const permCheck = await checkSafFolderPermission(treeUri);
+      if (!permCheck.valid) {
+        const permMsg =
+          permCheck.error ||
+          'ফোল্ডারের অনুমতি হারিয়ে গেছে। আবার ফোল্ডার বাছুন।';
+        throw new Error(permMsg);
+      }
 
       const [stories, audioRecords] = await Promise.all([
         getAllStories(),
@@ -348,7 +620,11 @@ export async function runIncrementalAutoBackup(options?: {
         const relPath = normalizeRelativeBackupPath(rec.filePath);
         currentRecordPaths.add(relPath);
         const existing = nextBackedUp[relPath];
-        if (existing && existing.sizeBytes === rec.sizeBytes && rec.sizeBytes > 0) {
+        if (
+          existing &&
+          existing.sizeBytes === rec.sizeBytes &&
+          rec.sizeBytes > 0
+        ) {
           skippedAudioCount++;
           continue;
         }
@@ -356,11 +632,12 @@ export async function runIncrementalAutoBackup(options?: {
         if (!base64) {
           continue;
         }
-        await Filesystem.writeFile({
-          path: `${AUTO_BACKUP_FOLDER}/${relPath}`,
-          data: base64,
-          directory: Directory.Documents,
-          recursive: true,
+        await writeSafBackupFile({
+          treeUri,
+          relativePath: relPath,
+          subfolderName: AUTO_BACKUP_FOLDER,
+          mimeType: inferMimeType(relPath),
+          dataBase64: base64,
         });
         nextBackedUp[relPath] = {
           sizeBytes: rec.sizeBytes,
@@ -389,20 +666,22 @@ export async function runIncrementalAutoBackup(options?: {
       };
       const cleanPayload = stripSensitiveFields(rawPayload);
 
-      await Filesystem.writeFile({
-        path: AUTO_BACKUP_STATE_PATH,
-        data: JSON.stringify(cleanPayload),
-        directory: Directory.Documents,
-        encoding: Encoding.UTF8,
-        recursive: true,
+      await writeSafBackupFile({
+        treeUri,
+        relativePath: AUTO_BACKUP_STATE_FILENAME,
+        subfolderName: AUTO_BACKUP_FOLDER,
+        mimeType: 'application/json',
+        textContent: JSON.stringify(cleanPayload),
       });
 
+      const savedFileCount = Object.keys(nextBackedUp).length + 1;
       const updatedMeta: AutoBackupMetadata = {
         ...meta,
         lastBackupAt: nowIso,
         lastError: null,
         lastErrorAt: null,
         lastAddedAudioCount: addedAudioCount,
+        lastSavedFileCount: savedFileCount,
         backedUpFiles: nextBackedUp,
       };
       writeMeta(updatedMeta);
@@ -411,6 +690,7 @@ export async function runIncrementalAutoBackup(options?: {
         ok: true,
         addedAudioCount,
         totalAudioCount,
+        savedFileCount,
         skippedAudioCount,
         storiesCount,
         timestamp: nowIso,
@@ -430,6 +710,7 @@ export async function runIncrementalAutoBackup(options?: {
         ok: false,
         addedAudioCount,
         totalAudioCount,
+        savedFileCount: meta.lastSavedFileCount,
         skippedAudioCount,
         storiesCount,
         timestamp: meta.lastBackupAt,
@@ -556,6 +837,10 @@ async function applyAutoBackupState(
     lastBackupAt: payload.updatedAt || meta.lastBackupAt,
     lastError: null,
     lastErrorAt: null,
+    lastSavedFileCount: Math.max(
+      meta.lastSavedFileCount,
+      restoredAudioCount + 1
+    ),
     backedUpFiles: nextBackedUp,
   });
 
@@ -571,11 +856,83 @@ async function applyAutoBackupState(
 }
 
 /**
- * Restores from user-selected file(s) or a selected GolperBoi folder.
- * Supports:
- * - GolperBoi folder via webkitdirectory (backup_state.json + audio/...)
- * - Standalone backup_state.json
- * - Manual backup .zip (manifest.json + stories.json + optional voice_locks.json & playback_history.json)
+ * Restores stories, voice locks, playback history, and audio from a SAF folder
+ * (uses saved folder if valid, or opens the system folder picker).
+ */
+export async function restoreFromSafFolder(options?: {
+  pickNewFolder?: boolean;
+  onProgress?: (percent: number, label: string) => void;
+}): Promise<AutoBackupRestoreResult> {
+  if (!isAndroidSafAvailable()) {
+    throw new Error('ফোল্ডার থেকে রিস্টোর শুধু Android অ্যাপে চলে।');
+  }
+
+  const meta = await loadAutoBackupMetaAsync();
+  let treeUri: string | null = null;
+  let sourceLabel = 'নির্বাচিত ফোল্ডার';
+
+  if (!options?.pickNewFolder && meta.folderUri) {
+    const check = await checkSafFolderPermission(meta.folderUri);
+    if (check.valid) {
+      treeUri = meta.folderUri;
+      sourceLabel =
+        meta.folderName ||
+        formatFolderLabel(check.displayName || 'ব্যাকআপ', AUTO_BACKUP_FOLDER);
+    }
+  }
+
+  if (!treeUri) {
+    const picked = await pickSafBackupFolder({
+      subfolderName: AUTO_BACKUP_FOLDER,
+      createSubfolder: false,
+    });
+    if (!picked.uri) {
+      throw new Error('কোনো ব্যাকআপ ফোল্ডার বাছাই করা হয়নি।');
+    }
+    treeUri = picked.uri;
+    sourceLabel = formatFolderLabel(picked.displayName, picked.subfolderName);
+  }
+
+  options?.onProgress?.(10, 'ব্যাকআপ ফোল্ডার পড়া হচ্ছে...');
+  const stateRes = await readSafBackupFile({
+    treeUri,
+    relativePath: AUTO_BACKUP_STATE_FILENAME,
+    subfolderName: AUTO_BACKUP_FOLDER,
+    asBase64: false,
+    checkRootFallback: true,
+  });
+
+  if (!stateRes.exists || !stateRes.textContent) {
+    throw new Error(
+      'বাছাই করা ফোল্ডারে GolperBoi/backup_state.json পাওয়া যায়নি।'
+    );
+  }
+
+  const usedSubfolder = stateRes.usedRootFallback ? '' : AUTO_BACKUP_FOLDER;
+  const payload = validateAndCleanStatePayload(stateRes.textContent);
+
+  return applyAutoBackupState(
+    payload,
+    async (relPath) => {
+      try {
+        const res = await readSafBackupFile({
+          treeUri,
+          relativePath: normalizeRelativeBackupPath(relPath),
+          subfolderName: usedSubfolder,
+          asBase64: true,
+        });
+        return res.exists && res.dataBase64 ? res.dataBase64 : null;
+      } catch {
+        return null;
+      }
+    },
+    sourceLabel,
+    options?.onProgress
+  );
+}
+
+/**
+ * Restores from user-selected file(s) or a selected GolperBoi folder (web fallback).
  */
 export async function restoreFromBackupFiles(
   fileList: FileList | File[],
@@ -596,7 +953,9 @@ export async function restoreFromBackupFiles(
     const zip = await JSZip.loadAsync(await zipFile.arrayBuffer());
     const stateFile = zip.file(AUTO_BACKUP_STATE_FILENAME);
     if (stateFile) {
-      const payload = validateAndCleanStatePayload(await stateFile.async('string'));
+      const payload = validateAndCleanStatePayload(
+        await stateFile.async('string')
+      );
       return applyAutoBackupState(
         payload,
         async (relPath) => {
@@ -635,12 +994,14 @@ export async function restoreFromBackupFiles(
         ) as AllVoiceLocks)
       : {};
     const playbackEntry = zip.file('playback_history.json');
-    const playbackData: { history?: PlaybackHistoryMap; lastStoryId?: string | null } =
-      playbackEntry
-        ? (stripSensitiveFields(
-            JSON.parse(await playbackEntry.async('string'))
-          ) as { history?: PlaybackHistoryMap; lastStoryId?: string | null })
-        : {};
+    const playbackData: {
+      history?: PlaybackHistoryMap;
+      lastStoryId?: string | null;
+    } = playbackEntry
+      ? (stripSensitiveFields(
+          JSON.parse(await playbackEntry.async('string'))
+        ) as { history?: PlaybackHistoryMap; lastStoryId?: string | null })
+      : {};
 
     const payload: AutoBackupStatePayload = {
       format: 'golper-boi-auto-backup-v1',
@@ -674,7 +1035,6 @@ export async function restoreFromBackupFiles(
     const normRel = normalizeRelativeBackupPath(rawRel);
     fileByRelPath.set(normRel, f);
 
-    // Strip leading folder name (e.g. "GolperBoi/audio/..." -> "audio/...")
     const slashIdx = normRel.indexOf('/');
     if (slashIdx > 0) {
       fileByRelPath.set(normRel.slice(slashIdx + 1), f);
@@ -715,51 +1075,11 @@ export async function restoreFromBackupFiles(
 }
 
 /**
- * Attempts direct restore from Android Documents/GolperBoi/.
- * On Android 11+ after a fresh reinstall, scoped storage may hide previous
- * installs' files until the user selects the folder/file manually.
+ * Compatibility helper: restores directly from the saved Android SAF folder
+ * (or prompts the user to select a folder if none is saved).
  */
 export async function restoreFromNativeDocumentsBackup(
   onProgress?: (percent: number, label: string) => void
 ): Promise<AutoBackupRestoreResult> {
-  if (!Capacitor.isNativePlatform()) {
-    throw new Error('ফোন স্টোরেজ থেকে সরাসরি পুনরুদ্ধার শুধু Android অ্যাপে চলে।');
-  }
-  onProgress?.(10, 'Documents/GolperBoi/ খোলা হচ্ছে...');
-  let rawJson = '';
-  try {
-    const fileRes = await Filesystem.readFile({
-      path: AUTO_BACKUP_STATE_PATH,
-      directory: Directory.Documents,
-      encoding: Encoding.UTF8,
-    });
-    rawJson =
-      typeof fileRes.data === 'string'
-        ? fileRes.data
-        : await fileRes.data.text();
-  } catch {
-    throw new Error(
-      'Documents/GolperBoi/backup_state.json সরাসরি পড়া যায়নি। "ফোল্ডার বাছুন" বা "ফাইল বাছুন" ব্যবহার করুন।'
-    );
-  }
-
-  const payload = validateAndCleanStatePayload(rawJson);
-  return applyAutoBackupState(
-    payload,
-    async (relPath) => {
-      try {
-        const res = await Filesystem.readFile({
-          path: `${AUTO_BACKUP_FOLDER}/${normalizeRelativeBackupPath(relPath)}`,
-          directory: Directory.Documents,
-        });
-        if (typeof res.data === 'string') return res.data;
-        const buf = await res.data.arrayBuffer();
-        return arrayBufferToBase64(buf);
-      } catch {
-        return null;
-      }
-    },
-    'Documents/GolperBoi/',
-    onProgress
-  );
+  return restoreFromSafFolder({ onProgress });
 }

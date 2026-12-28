@@ -23,14 +23,18 @@ import {
 import type { VoiceSourcePreference } from '../hooks/useAudioDramaPlayer';
 import {
   type AutoBackupMetadata,
+  disableAutoBackup,
+  enableAutoBackupWithPicker,
+  formatBackupTimestampBn,
   loadAutoBackupMeta,
   loadAutoBackupMetaAsync,
+  pickAndSetAutoBackupFolder,
   restoreFromBackupFiles,
-  restoreFromNativeDocumentsBackup,
+  restoreFromSafFolder,
   runIncrementalAutoBackup,
-  setAutoBackupEnabled,
   subscribeAutoBackupMeta,
 } from '../services/autoBackupService';
+import { isAndroidSafAvailable } from '../services/safBackupBridge';
 import type { ServerFreeApiStatus } from '../services/geminiTtsClient';
 
 export type ThemeMode = 'dark' | 'light';
@@ -74,20 +78,6 @@ const VOICE_ENGINE_OPTIONS: Array<{
 ];
 
 type SettingsSection = 'voice' | 'appearance' | 'playback' | 'backup' | 'about';
-
-function formatBackupTimestampBn(iso: string | null): string {
-  if (!iso) return 'এখনো হয়নি';
-  try {
-    const dt = new Date(iso);
-    if (Number.isNaN(dt.getTime())) return 'এখনো হয়নি';
-    return dt.toLocaleString('bn-BD', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    });
-  } catch {
-    return iso.slice(0, 16).replace('T', ' ');
-  }
-}
 
 function AccordionSection({
   title,
@@ -166,6 +156,7 @@ export function SettingsView({
   );
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupStatusText, setBackupStatusText] = useState<string | null>(null);
+  const [backupErrorText, setBackupErrorText] = useState<string | null>(null);
   const [restorePanelOpen, setRestorePanelOpen] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreProgressText, setRestoreProgressText] = useState<string | null>(
@@ -177,6 +168,7 @@ export function SettingsView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const isNative = Capacitor.isNativePlatform();
+  const safAvailable = isAndroidSafAvailable();
 
   useEffect(() => {
     let active = true;
@@ -196,14 +188,62 @@ export function SettingsView({
     setOpenSection((prev) => (prev === key ? null : key));
   };
 
-  const handleToggleAutoBackup = () => {
-    const next = setAutoBackupEnabled(!backupMeta.enabled);
-    setBackupMeta(next);
+  const handleToggleAutoBackup = async () => {
+    if (backupBusy) return;
     setBackupStatusText(null);
+    setBackupErrorText(null);
+
+    if (backupMeta.enabled) {
+      const next = disableAutoBackup();
+      setBackupMeta(next);
+      return;
+    }
+
+    setBackupBusy(true);
+    try {
+      const res = await enableAutoBackupWithPicker();
+      setBackupMeta(res.meta);
+      if (res.ok) {
+        setBackupStatusText(
+          `অটো ব্যাকআপ চালু হয়েছে (${res.meta.folderName ?? 'GolperBoi'})`
+        );
+      } else {
+        setBackupErrorText(
+          res.error || 'ফোল্ডার বাছাই না করায় অটো ব্যাকআপ চালু হয়নি।'
+        );
+      }
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleChangeBackupFolder = async () => {
+    if (backupBusy) return;
+    setBackupStatusText(null);
+    setBackupErrorText(null);
+    setBackupBusy(true);
+    try {
+      const res = await pickAndSetAutoBackupFolder(true);
+      setBackupMeta(res.meta);
+      if (res.ok) {
+        setBackupStatusText(
+          `ব্যাকআপ ফোল্ডার সেট হয়েছে: ${res.meta.folderName ?? 'GolperBoi'}`
+        );
+      } else if (res.error) {
+        setBackupErrorText(res.error);
+      }
+    } finally {
+      setBackupBusy(false);
+    }
   };
 
   const handleRunBackupNow = async () => {
     if (backupBusy) return;
+    setBackupErrorText(null);
+    if (!backupMeta.folderUri) {
+      await handleChangeBackupFolder();
+      return;
+    }
     setBackupBusy(true);
     setBackupStatusText('ব্যাকআপ নেওয়া হচ্ছে...');
     try {
@@ -214,11 +254,12 @@ export function SettingsView({
       if (res.ok) {
         setBackupStatusText(
           res.addedAudioCount > 0
-            ? `নতুন ${res.addedAudioCount}টি অডিওসহ ব্যাকআপ সম্পন্ন।`
-            : 'সব অডিও আগেই ব্যাকআপ আছে — তথ্য হালনাগাদ হয়েছে।'
+            ? `নতুন ${res.addedAudioCount}টি অডিওসহ মোট ${res.savedFileCount}টি ফাইল সেভ হয়েছে।`
+            : `হালনাগাদ সম্পন্ন (মোট ${res.savedFileCount}টি ফাইল)।`
         );
       } else {
         setBackupStatusText(null);
+        setBackupErrorText(res.error || 'ব্যাকআপ সংরক্ষণ করা যায়নি।');
       }
     } finally {
       setBackupBusy(false);
@@ -252,15 +293,17 @@ export function SettingsView({
     }
   };
 
-  const handleRestoreFromNativeDocs = async () => {
+  const handleRestoreFromSaf = async () => {
     if (restoreBusy) return;
     setRestoreError(null);
     setRestoreSummary(null);
     setRestoreBusy(true);
-    setRestoreProgressText('Documents/GolperBoi/ পড়া হচ্ছে...');
+    setRestoreProgressText('ব্যাকআপ ফোল্ডার পড়া হচ্ছে...');
     try {
-      const res = await restoreFromNativeDocumentsBackup((_pct, label) => {
-        setRestoreProgressText(label);
+      const res = await restoreFromSafFolder({
+        onProgress: (_pct, label) => {
+          setRestoreProgressText(label);
+        },
       });
       await onRestoreComplete?.();
       setRestoreSummary(
@@ -521,12 +564,13 @@ export function SettingsView({
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-3">
               <span className="gb-text-body text-[var(--gb-text)]">
-                অটো ব্যাকআপ (Documents/GolperBoi/)
+                অটো ব্যাকআপ (GolperBoi ফোল্ডার)
               </span>
               <button
                 type="button"
-                onClick={handleToggleAutoBackup}
-                className={`gb-text-meta gb-btn-press min-h-[40px] min-w-[76px] cursor-pointer rounded-xl border px-3 font-bold ${
+                disabled={backupBusy}
+                onClick={() => void handleToggleAutoBackup()}
+                className={`gb-text-meta gb-btn-press min-h-[40px] min-w-[76px] cursor-pointer rounded-xl border px-3 font-bold disabled:opacity-50 ${
                   backupMeta.enabled
                     ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
                     : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
@@ -540,19 +584,25 @@ export function SettingsView({
               <p className="gb-text-meta text-[var(--gb-text-secondary)]">
                 শেষ ব্যাকআপ: {formatBackupTimestampBn(backupMeta.lastBackupAt)}
               </p>
-              {backupMeta.lastError && (
+              <p className="gb-text-meta break-words text-[var(--gb-text-secondary)]">
+                ফোল্ডার: {backupMeta.folderName ?? 'এখনো বাছাই করা হয়নি'}
+              </p>
+              <p className="gb-text-meta text-[var(--gb-text-secondary)]">
+                সেভ হওয়া ফাইল: {backupMeta.lastSavedFileCount}টি
+              </p>
+              {(backupErrorText || backupMeta.lastError) && (
                 <p className="gb-text-meta text-[var(--gb-danger)]">
-                  ব্যর্থ: {backupMeta.lastError}
+                  ব্যর্থ: {backupErrorText || backupMeta.lastError}
                 </p>
               )}
-              {backupStatusText && (
+              {backupStatusText && !backupErrorText && (
                 <p className="gb-text-meta text-[var(--gb-success)]">
                   {backupStatusText}
                 </p>
               )}
               {!isNative && (
                 <p className="gb-text-meta text-[var(--gb-text-muted)]">
-                  ফোনের Documents/GolperBoi/ ফোল্ডারে অটো ব্যাকআপ Android অ্যাপে চলে।
+                  ফোল্ডার অটো ব্যাকআপ (SAF) Android অ্যাপে চলে। ওয়েবে স্টোরেজ ট্যাব থেকে ZIP ব্যাকআপ নিন।
                 </p>
               )}
             </div>
@@ -574,12 +624,22 @@ export function SettingsView({
 
               <button
                 type="button"
+                disabled={backupBusy || restoreBusy}
+                onClick={() => void handleChangeBackupFolder()}
+                className="gb-text-meta gb-btn-press inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3.5 font-semibold text-[var(--gb-text)] disabled:opacity-50"
+              >
+                <FolderOpen className="h-4 w-4 text-[var(--gb-accent)]" />
+                <span>{backupMeta.folderUri ? 'ফোল্ডার বদলান' : 'ফোল্ডার বাছুন'}</span>
+              </button>
+
+              <button
+                type="button"
                 disabled={restoreBusy}
                 onClick={() => {
                   setRestorePanelOpen((v) => !v);
                   setRestoreError(null);
                 }}
-                className="gb-text-meta gb-btn-press inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-3.5 font-bold text-[var(--gb-accent-fg)] disabled:opacity-50"
+                className="gb-text-meta gb-btn-press inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-3.5 font-bold text-[var(--gb-accent-fg)] disabled:opacity-50"
               >
                 <RotateCcw className="h-4 w-4" />
                 <span>ব্যাকআপ থেকে ফেরত আনো</span>
@@ -628,15 +688,15 @@ export function SettingsView({
                   </button>
                 </div>
 
-                {isNative && (
+                {safAvailable && (
                   <button
                     type="button"
                     disabled={restoreBusy}
-                    onClick={() => void handleRestoreFromNativeDocs()}
+                    onClick={() => void handleRestoreFromSaf()}
                     className="gb-text-meta gb-btn-press inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface)] px-3 font-semibold text-[var(--gb-text-secondary)] disabled:opacity-50"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    <span>Documents/GolperBoi/ থেকে সরাসরি</span>
+                    <span>ফোল্ডার থেকে রিস্টোর (SAF)</span>
                   </button>
                 )}
               </div>
