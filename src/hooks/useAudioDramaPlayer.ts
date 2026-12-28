@@ -1395,7 +1395,7 @@ export function useAudioDramaPlayer(
 
         // Save ONLY Gemini 3.8, Cartesia Sonic, and Gemini 2.5 voices offline; keep other engines online-only
         if (
-          !isGeminiOrCartesiaModel(modelUsed) &&
+          !isGeminiOrCartesiaModel(modelUsed) ||
           !isGeminiOrCartesiaModel(providerUsed)
         ) {
           ephemeralResult = {
