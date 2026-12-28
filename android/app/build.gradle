@@ -11,6 +11,12 @@ def rawDefaultKey = (keystoreProperties.getProperty('DEFAULT_GEMINI_API_KEY')
         ?: '').trim()
 def escapedDefaultKey = rawDefaultKey.replace("\\", "\\\\").replace("\"", "\\\"")
 
+// Keep Android update version codes increasing across GitHub Actions builds.
+def ciRunNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '').trim()
+def hasCiRunNumber = ciRunNumber.isInteger()
+def appVersionCode = hasCiRunNumber ? 100000 + ciRunNumber.toInteger() : 100000
+def appVersionName = hasCiRunNumber ? "1.0.${ciRunNumber}" : "1.0.0"
+
 android {
     namespace = "com.madam.audiostudio"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -21,8 +27,8 @@ android {
         applicationId "com.madam.audiostudio"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 3
-        versionName "1.0.2"
+        versionCode appVersionCode
+        versionName appVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField "String", "DEFAULT_GEMINI_API_KEY", "\"${escapedDefaultKey}\""
         aaptOptions {
