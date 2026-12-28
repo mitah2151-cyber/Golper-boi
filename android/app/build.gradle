@@ -17,6 +17,15 @@ def hasCiRunNumber = ciRunNumber.isInteger()
 def appVersionCode = hasCiRunNumber ? 100000 + ciRunNumber.toInteger() : 100000
 def appVersionName = hasCiRunNumber ? "1.0.${ciRunNumber}" : "1.0.0"
 
+// Explicit debug keystore path for reproducible CI signing (prevents failureConflict on updates).
+def envDebugKeystorePath = (System.getenv('ANDROID_DEBUG_KEYSTORE_PATH') ?: '').trim()
+def ciDebugKeystoreFile = envDebugKeystorePath
+        ? new File(envDebugKeystorePath)
+        : rootProject.file("debug.keystore")
+def debugStorePassword = (System.getenv('DEBUG_KEYSTORE_PASSWORD') ?: 'android')
+def debugKeyAlias = (System.getenv('DEBUG_KEY_ALIAS') ?: 'androiddebugkey')
+def debugKeyPassword = (System.getenv('DEBUG_KEY_PASSWORD') ?: 'android')
+
 android {
     namespace = "com.madam.audiostudio"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -36,6 +45,14 @@ android {
         }
     }
     signingConfigs {
+        debug {
+            if (ciDebugKeystoreFile.exists() && ciDebugKeystoreFile.length() > 0) {
+                storeFile ciDebugKeystoreFile
+                storePassword debugStorePassword
+                keyAlias debugKeyAlias
+                keyPassword debugKeyPassword
+            }
+        }
         release {
             if (keystorePropertiesFile.exists() && keystoreProperties['storeFile']) {
                 storeFile file(keystoreProperties['storeFile'])
@@ -46,6 +63,11 @@ android {
         }
     }
     buildTypes {
+        debug {
+            if (ciDebugKeystoreFile.exists() && ciDebugKeystoreFile.length() > 0) {
+                signingConfig signingConfigs.debug
+            }
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
