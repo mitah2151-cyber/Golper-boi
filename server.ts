@@ -3062,6 +3062,242 @@ async function createApp() {
     res.json(result);
   });
 
+  // --- Openverse Sound Effects Search & Safe Audio Proxy (keeps APK free of bundled SFX files) ---
+  const isSafeExternalHttpsUrl = (rawUrl: string): URL | null => {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:') return null;
+      const host = parsed.hostname.toLowerCase();
+      if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+        return null;
+      }
+      // Block IPv4 loopback, private, link-local, unspecified ranges and IPv6 literals
+      if (
+        /^127\./.test(host) ||
+        /^10\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^169\.254\./.test(host) ||
+        /^0\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+        host.includes(':') ||
+        host.startsWith('[')
+      ) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
+
+  app.get('/api/openverse/search', apiRateLimit, async (req: Request, res: Response) => {
+    const query = String(req.query.q ?? '').trim().slice(0, 120);
+    if (!query) {
+      res.status(400).json({ error: 'সার্চ করার জন্য একটি শব্দ লিখুন।' });
+      return;
+    }
+    const pageRaw = Number(req.query.page ?? 1);
+    const page = Number.isFinite(pageRaw) ? Math.max(1, Math.min(20, Math.floor(pageRaw))) : 1;
+    const pageSizeRaw = Number(req.query.page_size ?? 15);
+    const pageSize = Number.isFinite(pageSizeRaw)
+      ? Math.max(1, Math.min(20, Math.floor(pageSizeRaw)))
+      : 15;
+
+    const apiUrl = new URL('https://api.openverse.org/v1/audio/');
+    apiUrl.searchParams.set('q', query);
+    apiUrl.searchParams.set('category', 'sound_effect');
+    apiUrl.searchParams.set('page', String(page));
+    apiUrl.searchParams.set('page_size', String(pageSize));
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
+      const upstream = await fetch(apiUrl.toString(), {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'GolperBoiAudioDrama/1.0',
+        },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timeout));
+
+      if (upstream.status === 429) {
+        const retryAfter = upstream.headers.get('retry-after');
+        res.status(429).json({
+          error: 'Openverse-এর সার্চ সীমা শেষ হয়েছে (429)। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+          errorCode: 'openverse_rate_limited',
+          retryAfter: retryAfter ? Number(retryAfter) || undefined : undefined,
+        });
+        return;
+      }
+
+      if (!upstream.ok) {
+        res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+          error: `Openverse থেকে ফলাফল পাওয়া যায়নি (${upstream.status})।`,
+          errorCode: 'openverse_http_error',
+        });
+        return;
+      }
+
+      const data = (await upstream.json()) as {
+        result_count?: number;
+        page_count?: number;
+        results?: Array<Record<string, unknown>>;
+      };
+      const items = Array.isArray(data.results) ? data.results : [];
+      const sanitized = items
+        .map((item) => {
+          const url = typeof item.url === 'string' ? item.url : '';
+          if (!isSafeExternalHttpsUrl(url)) return null;
+          const id = typeof item.id === 'string' ? item.id : '';
+          if (!id) return null;
+          const title = typeof item.title === 'string' ? item.title : 'Untitled SFX';
+          const creator = typeof item.creator === 'string' ? item.creator : '';
+          const license = typeof item.license === 'string' ? item.license.toUpperCase() : 'UNKNOWN';
+          const licenseVersion =
+            typeof item.license_version === 'string' ? item.license_version : '';
+          const licenseLabel = [license, licenseVersion].filter(Boolean).join(' ').trim();
+          const source = typeof item.source === 'string' ? item.source : 'openverse';
+          const attribution =
+            typeof item.attribution === 'string' && item.attribution.trim()
+              ? item.attribution.trim()
+              : `${creator || 'Unknown creator'} (${licenseLabel || 'Openverse'}, ${source})`;
+          const durationMs =
+            typeof item.duration === 'number' && Number.isFinite(item.duration)
+              ? Math.max(0, Math.round(item.duration))
+              : undefined;
+          const filetype = typeof item.filetype === 'string' ? item.filetype : undefined;
+          return {
+            id,
+            title,
+            url,
+            creator,
+            license: licenseLabel || 'Openverse',
+            licenseUrl: typeof item.license_url === 'string' ? item.license_url : undefined,
+            credit: attribution,
+            source,
+            durationMs,
+            filetype,
+            foreignLandingUrl:
+              typeof item.foreign_landing_url === 'string' ? item.foreign_landing_url : undefined,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      res.json({
+        resultCount: typeof data.result_count === 'number' ? data.result_count : sanitized.length,
+        pageCount: typeof data.page_count === 'number' ? data.page_count : 1,
+        results: sanitized,
+      });
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      res.status(isTimeout ? 504 : 502).json({
+        error: isTimeout
+          ? 'Openverse সার্ভার থেকে সাড়া পেতে দেরি হচ্ছে। পরে আবার চেষ্টা করুন।'
+          : 'Openverse সার্ভারে সংযোগ করা যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।',
+        errorCode: isTimeout ? 'openverse_timeout' : 'openverse_network_error',
+      });
+    }
+  });
+
+  app.get('/api/openverse/audio', apiRateLimit, async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url ?? '').trim();
+    const initialParsed = isSafeExternalHttpsUrl(rawUrl);
+    if (!initialParsed) {
+      res.status(400).json({ error: 'অবৈধ SFX URL।' });
+      return;
+    }
+
+    const MAX_SFX_BYTES = 15 * 1024 * 1024;
+    try {
+      let currentUrl = initialParsed.toString();
+      let upstream: globalThis.Response | null = null;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20000);
+
+      try {
+        for (let hops = 0; hops < 4; hops++) {
+          const resp = await fetch(currentUrl, {
+            redirect: 'manual',
+            headers: {
+              Accept: 'audio/*,*/*;q=0.8',
+              'User-Agent': 'GolperBoiAudioDrama/1.0',
+            },
+            signal: controller.signal,
+          });
+          if (resp.status >= 300 && resp.status < 400) {
+            const loc = resp.headers.get('location');
+            if (!loc) break;
+            const nextUrl = isSafeExternalHttpsUrl(new URL(loc, currentUrl).toString());
+            if (!nextUrl) {
+              res.status(400).json({ error: 'অনুমোদিত নয় এমন রিডাইরেক্ট URL।' });
+              return;
+            }
+            currentUrl = nextUrl.toString();
+            continue;
+          }
+          upstream = resp;
+          break;
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      if (!upstream) {
+        res.status(502).json({ error: 'SFX অডিও লিংকে পৌঁছানো যায়নি।' });
+        return;
+      }
+
+      if (upstream.status === 429) {
+        res.status(429).json({
+          error: 'Openverse ডাউনলোড সীমা শেষ হয়েছে (429)। কিছুক্ষণ পর আবার চেষ্টা করুন।',
+          errorCode: 'openverse_rate_limited',
+        });
+        return;
+      }
+
+      if (!upstream.ok) {
+        res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+          error: `SFX ফাইল ডাউনলোড করা যায়নি (${upstream.status})।`,
+        });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (
+        contentType &&
+        !contentType.startsWith('audio/') &&
+        !contentType.includes('octet-stream') &&
+        !contentType.includes('ogg') &&
+        !contentType.includes('mpeg') &&
+        !contentType.includes('wav')
+      ) {
+        res.status(502).json({ error: 'ফাইলটি বৈধ অডিও নয়।' });
+        return;
+      }
+
+      const contentLengthHeader = Number(upstream.headers.get('content-length') || 0);
+      if (contentLengthHeader > MAX_SFX_BYTES) {
+        res.status(413).json({ error: 'SFX ফাইলটি অনেক বড় (সর্বোচ্চ ১৫ MB)।' });
+        return;
+      }
+
+      const arrayBuf = await upstream.arrayBuffer();
+      if (arrayBuf.byteLength > MAX_SFX_BYTES) {
+        res.status(413).json({ error: 'SFX ফাইলটি অনেক বড় (সর্বোচ্চ ১৫ MB)।' });
+        return;
+      }
+
+      res.setHeader('Content-Type', contentType || 'audio/mpeg');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(Buffer.from(arrayBuf));
+    } catch {
+      res.status(502).json({
+        error: 'SFX ফাইল ডাউনলোডে নেটওয়ার্ক সমস্যা হয়েছে।',
+        errorCode: 'openverse_network_error',
+      });
+    }
+  });
+
   // Remove any leftover non-Gemini/Cartesia audio cache files on boot
   purgeNonGeminiCartesiaServerCache();
 

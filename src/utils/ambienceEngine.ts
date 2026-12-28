@@ -1,4 +1,8 @@
-import type { EpisodeMeta, ScriptCue } from '../data/madamTypes';
+import type { EpisodeMeta, ScriptCue, SfxReference } from '../data/madamTypes';
+import {
+  ensureSfxCachedAndGetUrl,
+  getSlotBinding,
+} from '../services/sfxCacheService';
 
 export type AmbienceKind = EpisodeMeta['ambience'];
 
@@ -58,39 +62,40 @@ export interface AtmosphereSnapshot {
 
 const DEFAULT_AMBIENCE_VOLUME = 0.15; // 15% relative to voice volume
 
-// Offline-bundled MP3 assets under public/sfx/ (copied into dist/sfx/ and Android APK assets)
-const LOOP_BED_FILES: Record<LoopBedKind, string | null> = {
-  rain: './sfx/rain.mp3',
-  night: './sfx/night.mp3',
-  sea: null, // Not included in uploaded batch — uses gentle synthesized WebAudio ocean waves offline
-  morning: './sfx/morning.mp3',
-  crowd: './sfx/crowd.mp3',
-};
-
-const ONE_SHOT_FILES: Partial<Record<SceneSfxKind, string>> = {
-  message_ding: './sfx/message.mp3',
-  bell: './sfx/bell.mp3',
-  thunder: './sfx/thunder.mp3',
-  thunder_loud: './sfx/thunder_loud.mp3',
-  footsteps: './sfx/footstep.mp3',
-  heartbeat: './sfx/heartbeat.mp3',
-  breathing_pant: './sfx/breathing.mp3',
-  eerie_laugh: './sfx/laugh_eerie.mp3',
-  crowd_laugh: './sfx/crowd_laugh.mp3',
-  paper_turn: './sfx/paper.mp3',
-  applause: './sfx/applause.mp3',
-  scream: './sfx/scream.mp3',
-  halloween: './sfx/halloween.mp3',
-  beast: './sfx/beast.mp3',
-  zombie: './sfx/zombie.mp3',
-  gunshot: './sfx/gunshot.mp3',
-  vomit: './sfx/vomit.mp3',
-  tense: './sfx/tense.mp3',
-  swoosh: './sfx/swoosh.mp3',
-  transition: './sfx/transition.mp3',
-  tabla: './sfx/tabla.mp3',
-  // door_knock is not in uploaded batch — uses synthesized WebAudio knock offline
-};
+export const SFX_SLOT_OPTIONS: Array<{
+  slot: string;
+  labelBn: string;
+  kind: 'loop' | 'oneshot';
+  defaultQuery: string;
+}> = [
+  { slot: 'rain', labelBn: 'বৃষ্টি (লুপ)', kind: 'loop', defaultQuery: 'rain' },
+  { slot: 'night', labelBn: 'রাতের আবহ (লুপ)', kind: 'loop', defaultQuery: 'night crickets' },
+  { slot: 'sea', labelBn: 'সমুদ্রের ঢেউ (লুপ)', kind: 'loop', defaultQuery: 'ocean waves' },
+  { slot: 'morning', labelBn: 'সকালের পাখি (লুপ)', kind: 'loop', defaultQuery: 'morning birds' },
+  { slot: 'crowd', labelBn: 'ভিড়ের কোলাহল (লুপ)', kind: 'loop', defaultQuery: 'crowd ambience' },
+  { slot: 'door_knock', labelBn: 'দরজায় ধাক্কা', kind: 'oneshot', defaultQuery: 'door knock' },
+  { slot: 'message_ding', labelBn: 'মেসেজ/নোটিফিকেশন', kind: 'oneshot', defaultQuery: 'notification ding' },
+  { slot: 'bell', labelBn: 'ঘণ্টা', kind: 'oneshot', defaultQuery: 'bell' },
+  { slot: 'thunder', labelBn: 'বজ্রপাত', kind: 'oneshot', defaultQuery: 'thunder' },
+  { slot: 'thunder_loud', labelBn: 'তীব্র বজ্রপাত', kind: 'oneshot', defaultQuery: 'loud thunder' },
+  { slot: 'footsteps', labelBn: 'হাঁটার শব্দ', kind: 'oneshot', defaultQuery: 'footsteps' },
+  { slot: 'heartbeat', labelBn: 'হৃদস্পন্দন', kind: 'oneshot', defaultQuery: 'heartbeat' },
+  { slot: 'breathing_pant', labelBn: 'ভারী শ্বাস', kind: 'oneshot', defaultQuery: 'heavy breathing' },
+  { slot: 'eerie_laugh', labelBn: 'ভয়ংকর হাসি', kind: 'oneshot', defaultQuery: 'evil laugh' },
+  { slot: 'crowd_laugh', labelBn: 'হাসির রোল', kind: 'oneshot', defaultQuery: 'crowd laugh' },
+  { slot: 'paper_turn', labelBn: 'কাগজ / পাতা উল্টানো', kind: 'oneshot', defaultQuery: 'paper page turn' },
+  { slot: 'applause', labelBn: 'হাততালি', kind: 'oneshot', defaultQuery: 'applause' },
+  { slot: 'scream', labelBn: 'চিৎকার', kind: 'oneshot', defaultQuery: 'scream' },
+  { slot: 'halloween', labelBn: 'ভৌতিক আবহ', kind: 'oneshot', defaultQuery: 'creepy horror' },
+  { slot: 'beast', labelBn: 'গর্জন', kind: 'oneshot', defaultQuery: 'monster growl' },
+  { slot: 'zombie', labelBn: 'অশরীরী শব্দ', kind: 'oneshot', defaultQuery: 'zombie' },
+  { slot: 'gunshot', labelBn: 'গুলি', kind: 'oneshot', defaultQuery: 'gunshot' },
+  { slot: 'vomit', labelBn: 'বমির শব্দ', kind: 'oneshot', defaultQuery: 'cough gag' },
+  { slot: 'tense', labelBn: 'রহস্যময় মুহূর্ত', kind: 'oneshot', defaultQuery: 'suspense hit' },
+  { slot: 'swoosh', labelBn: 'হঠাৎ বাতাস', kind: 'oneshot', defaultQuery: 'whoosh wind' },
+  { slot: 'transition', labelBn: 'দৃশ্য বদল', kind: 'oneshot', defaultQuery: 'cinematic transition' },
+  { slot: 'tabla', labelBn: 'তবলা', kind: 'oneshot', defaultQuery: 'tabla' },
+];
 
 const LOOP_BED_LABELS: Record<LoopBedKind, { bn: string; en: string }> = {
   rain: { bn: 'বৃষ্টি', en: 'Rain' },
@@ -410,9 +415,12 @@ class AmbienceEngine {
   private compressor: DynamicsCompressorNode | null = null;
   private pinkNoiseBuf: AudioBuffer | null = null;
 
-  // HTMLAudioElement loop bed & active one-shots (offline bundled MP3s under public/sfx/)
+  // HTMLAudioElement loop bed & active one-shots (loaded from Openverse Directory.Data cache)
   private loopAudioEl: HTMLAudioElement | null = null;
   private activeLoopBed: LoopBedKind | null = null;
+  private activeLoopSfxId: string | null = null;
+  private currentTrackSfxRefs: SfxReference[] = [];
+  private loopResolveSeq = 0;
   private seaLoopNodes: {
     src: AudioBufferSourceNode;
     filter: BiquadFilterNode;
@@ -425,6 +433,7 @@ class AmbienceEngine {
   private currentKind: AmbienceKind = 'hotel_night';
   private currentMood: AtmosphereMood | null = null;
   private activeSfx: SceneSfxKind | null = null;
+  private activeCustomSfxLabel: string | null = null;
   private sfxClearTimer: number | null = null;
   private secondSfxTimer: number | null = null;
   private previewTimer: number | null = null;
@@ -536,8 +545,8 @@ class AmbienceEngine {
       activeLoopBed: this.activeLoopBed,
       activeLoopLabelBn: ll?.bn ?? null,
       activeLoopLabelEn: ll?.en ?? null,
-      activeSfxLabelBn: sl?.bn ?? null,
-      activeSfxLabelEn: sl?.en ?? null,
+      activeSfxLabelBn: this.activeCustomSfxLabel ?? sl?.bn ?? null,
+      activeSfxLabelEn: this.activeCustomSfxLabel ?? sl?.en ?? null,
     };
   }
 
@@ -592,9 +601,17 @@ class AmbienceEngine {
 
   public previewMood(
     kind?: AmbienceKind,
-    context?: { storyId?: string; storyTitle?: string; cue?: ScriptCue }
+    context?: {
+      storyId?: string;
+      storyTitle?: string;
+      cue?: ScriptCue;
+      trackSfxRefs?: SfxReference[];
+    }
   ): void {
     this.unlock();
+    if (context?.trackSfxRefs) {
+      this.currentTrackSfxRefs = context.trackSfxRefs;
+    }
     const targetKind = kind ?? this.currentKind;
     this.currentKind = targetKind;
     const targetMood = detectAtmosphereMood({
@@ -661,9 +678,17 @@ class AmbienceEngine {
 
   public setScene(
     kind: AmbienceKind,
-    context?: { storyId?: string; storyTitle?: string; cue?: ScriptCue }
+    context?: {
+      storyId?: string;
+      storyTitle?: string;
+      cue?: ScriptCue;
+      trackSfxRefs?: SfxReference[];
+    }
   ): void {
     this.currentKind = kind;
+    if (context?.trackSfxRefs) {
+      this.currentTrackSfxRefs = context.trackSfxRefs;
+    }
     const nextMood = detectAtmosphereMood({
       fallbackAmbience: kind,
       storyId: context?.storyId,
@@ -695,12 +720,15 @@ class AmbienceEngine {
     storyTitle?: string;
     cue: ScriptCue | undefined;
     isPlaying: boolean;
+    trackSfxRefs?: SfxReference[];
   }): void {
     this.isAudioPlaying = params.isPlaying;
+    this.currentTrackSfxRefs = params.trackSfxRefs ?? [];
     if (!params.cue) {
       this.setScene(params.fallbackAmbience, {
         storyId: params.storyId,
         storyTitle: params.storyTitle,
+        trackSfxRefs: params.trackSfxRefs,
       });
       if (!params.isPlaying && !this.isPreviewing) {
         this.pauseAllAudio();
@@ -742,6 +770,16 @@ class AmbienceEngine {
       this.lastSpeaker = params.cue.speaker;
       this.lastCueTriggerId = params.cue.id;
 
+      if (params.cue.sfxRef) {
+        this.triggerCustomSfxRef(params.cue.sfxRef);
+      }
+      const trackCueRef = this.currentTrackSfxRefs.find(
+        (r) => r.cueId && r.cueId === params.cue?.id
+      );
+      if (trackCueRef && trackCueRef.id !== params.cue.sfxRef?.id) {
+        this.triggerCustomSfxRef(trackCueRef);
+      }
+
       const sfxList = detectSceneSfxForCue(mood, params.cue.text, params.cue.delivery, {
         isNarration: params.cue.isNarration,
         speakerChanged,
@@ -754,7 +792,7 @@ class AmbienceEngine {
         sfxList.unshift('message_ding');
       }
 
-      if (sfxList.length > 0) {
+      if (sfxList.length > 0 && !params.cue.sfxRef && !trackCueRef) {
         this.triggerSfx(sfxList[0]);
         if (sfxList[1]) {
           const cueId = params.cue.id;
@@ -860,11 +898,20 @@ class AmbienceEngine {
     }
   }
 
+  private resolveSfxRefForSlot(slot: string): SfxReference | null {
+    const trackMatch = this.currentTrackSfxRefs.find(
+      (r) => r.slot === slot && !r.cueId
+    );
+    if (trackMatch) return trackMatch;
+    return getSlotBinding(slot);
+  }
+
   private syncLoopBed(targetBed: LoopBedKind | null, shouldPlay: boolean): void {
     const previousBed = this.activeLoopBed;
     this.activeLoopBed = targetBed;
 
     if (!targetBed || !shouldPlay || (!this.enabled && !this.isPreviewing)) {
+      this.loopResolveSeq++;
       if (this.loopAudioEl && !this.loopAudioEl.paused) {
         try {
           this.loopAudioEl.pause();
@@ -878,9 +925,11 @@ class AmbienceEngine {
       return;
     }
 
-    const fileUrl = LOOP_BED_FILES[targetBed];
-    if (!fileUrl) {
-      // Missing MP3 (currently `sea`) — pause HTML audio loop and play gentle offline WebAudio ocean waves
+    const sfxRef = this.resolveSfxRefForSlot(targetBed);
+    if (!sfxRef) {
+      // No external Openverse SFX bound for this loop — use lightweight offline WebAudio bed
+      this.loopResolveSeq++;
+      this.activeLoopSfxId = null;
       if (this.loopAudioEl && !this.loopAudioEl.paused) {
         try {
           this.loopAudioEl.pause();
@@ -888,42 +937,60 @@ class AmbienceEngine {
           // Ignore
         }
       }
-      if (targetBed === 'sea') {
-        this.startOrResumeSeaSynthLoop();
-      }
+      this.startOrResumeAmbientSynthLoop(targetBed);
       return;
     }
 
-    // Stop synthesized sea loop if switching to a file-based bed
-    if (previousBed === 'sea' || this.seaLoopNodes) {
-      this.stopSeaSynthLoop();
+    if (previousBed !== targetBed || this.activeLoopSfxId !== sfxRef.id || !this.loopAudioEl?.src) {
+      const seq = ++this.loopResolveSeq;
+      this.activeLoopSfxId = sfxRef.id;
+      void ensureSfxCachedAndGetUrl(sfxRef).then((playableUrl) => {
+        if (seq !== this.loopResolveSeq) return;
+        if (!this.isAudioPlaying && !this.isPreviewing) return;
+        if (!this.enabled && !this.isPreviewing) return;
+        if (!playableUrl) {
+          // Rate-limit (429) or network error — notice already emitted, keep gentle synth running
+          this.startOrResumeAmbientSynthLoop(targetBed);
+          return;
+        }
+        this.stopSeaSynthLoop();
+        if (typeof Audio === 'undefined') return;
+        if (!this.loopAudioEl) {
+          this.loopAudioEl = new Audio();
+          this.loopAudioEl.loop = true;
+          this.loopAudioEl.preload = 'auto';
+        }
+        const el = this.loopAudioEl;
+        if (el.src !== playableUrl) {
+          el.src = playableUrl;
+          el.currentTime = 0;
+        }
+        el.loop = true;
+        el.volume = this.getLoopBedVolume();
+        if (el.paused) {
+          const p = el.play();
+          if (p && typeof p.catch === 'function') {
+            p.catch(() => this.startOrResumeAmbientSynthLoop(targetBed));
+          }
+        }
+      });
+      return;
     }
 
-    if (typeof Audio === 'undefined') return;
-    if (!this.loopAudioEl) {
-      this.loopAudioEl = new Audio();
+    this.stopSeaSynthLoop();
+    if (this.loopAudioEl) {
       this.loopAudioEl.loop = true;
-      this.loopAudioEl.preload = 'auto';
-    }
-
-    const el = this.loopAudioEl;
-    const expectedSrc = new URL(fileUrl, window.location.href).href;
-    if (el.src !== expectedSrc) {
-      el.src = fileUrl;
-      el.currentTime = 0;
-    }
-    el.loop = true;
-    el.volume = this.getLoopBedVolume();
-
-    if (el.paused) {
-      const p = el.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => undefined);
+      this.loopAudioEl.volume = this.getLoopBedVolume();
+      if (this.loopAudioEl.paused) {
+        const p = this.loopAudioEl.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => this.startOrResumeAmbientSynthLoop(targetBed));
+        }
       }
     }
   }
 
-  private startOrResumeSeaSynthLoop(): void {
+  private startOrResumeAmbientSynthLoop(bed: LoopBedKind): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     if (!this.seaLoopNodes) {
@@ -932,15 +999,16 @@ class AmbienceEngine {
       src.loop = true;
 
       const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 380;
-      filter.Q.value = 0.7;
+      filter.type = bed === 'rain' ? 'bandpass' : 'lowpass';
+      filter.frequency.value =
+        bed === 'rain' ? 900 : bed === 'night' ? 240 : bed === 'morning' ? 520 : bed === 'crowd' ? 680 : 380;
+      filter.Q.value = bed === 'rain' ? 0.45 : 0.7;
 
       const lfo = ctx.createOscillator();
       lfo.type = 'sine';
-      lfo.frequency.value = 0.14; // Gentle ocean surf cadence (~7s per wave)
+      lfo.frequency.value = bed === 'rain' ? 0.08 : bed === 'night' ? 0.05 : 0.14;
       const lfoGain = ctx.createGain();
-      lfoGain.gain.value = 210;
+      lfoGain.gain.value = bed === 'rain' ? 140 : bed === 'night' ? 60 : 210;
       lfo.connect(lfoGain);
       lfoGain.connect(filter.frequency);
 
@@ -953,8 +1021,16 @@ class AmbienceEngine {
       src.start();
       lfo.start();
       this.seaLoopNodes = { src, filter, lfo, lfoGain, gain };
+    } else {
+      this.seaLoopNodes.filter.type = bed === 'rain' ? 'bandpass' : 'lowpass';
+      this.seaLoopNodes.filter.frequency.setTargetAtTime(
+        bed === 'rain' ? 900 : bed === 'night' ? 240 : bed === 'morning' ? 520 : bed === 'crowd' ? 680 : 380,
+        ctx.currentTime,
+        0.3
+      );
     }
-    const targetVol = Math.max(0.0001, this.getLoopBedVolume() * 0.75);
+    const bedGainScale = bed === 'night' ? 0.28 : bed === 'morning' ? 0.2 : bed === 'rain' ? 0.42 : 0.55;
+    const targetVol = Math.max(0.0001, this.getLoopBedVolume() * bedGainScale);
     this.seaLoopNodes.gain.gain.cancelScheduledValues(ctx.currentTime);
     this.seaLoopNodes.gain.gain.setTargetAtTime(targetVol, ctx.currentTime, 0.35);
   }
@@ -1032,8 +1108,28 @@ class AmbienceEngine {
     return buffer;
   }
 
+  public triggerCustomSfxRef(ref: SfxReference): void {
+    if (!this.enabled || !this.isAudioPlaying) return;
+    this.activeCustomSfxLabel = ref.title || 'Openverse SFX';
+    this.emitSnapshot();
+    void ensureSfxCachedAndGetUrl(ref).then((playableUrl) => {
+      if (!playableUrl || !this.enabled || !this.isAudioPlaying) return;
+      this.playOneShotUrl(playableUrl, () => undefined);
+    });
+    if (this.sfxClearTimer !== null) {
+      window.clearTimeout(this.sfxClearTimer);
+    }
+    this.sfxClearTimer = window.setTimeout(() => {
+      this.activeCustomSfxLabel = null;
+      this.activeSfx = null;
+      this.sfxClearTimer = null;
+      this.emitSnapshot();
+    }, 3400);
+  }
+
   public triggerSfx(kind: SceneSfxKind): void {
     if (!this.enabled || !this.isAudioPlaying) return;
+    this.activeCustomSfxLabel = null;
     this.playOneShotSfx(kind);
     this.activeSfx = kind;
     this.emitSnapshot();
@@ -1042,37 +1138,54 @@ class AmbienceEngine {
     }
     this.sfxClearTimer = window.setTimeout(() => {
       this.activeSfx = null;
+      this.activeCustomSfxLabel = null;
       this.sfxClearTimer = null;
       this.emitSnapshot();
     }, 3400);
   }
 
+  private playOneShotUrl(fileUrl: string, onFallback: () => void): void {
+    if (typeof Audio === 'undefined') {
+      onFallback();
+      return;
+    }
+    const vol = this.getOneShotVolume();
+    if (vol <= 0) return;
+    const el = new Audio(fileUrl);
+    el.loop = false;
+    el.volume = vol;
+    this.activeOneShotEls.add(el);
+    const cleanup = () => {
+      this.activeOneShotEls.delete(el);
+    };
+    el.addEventListener('ended', cleanup, { once: true });
+    el.addEventListener('error', () => {
+      cleanup();
+      onFallback();
+    }, { once: true });
+    const p = el.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        cleanup();
+        onFallback();
+      });
+    }
+  }
+
   private playOneShotSfx(kind: SceneSfxKind): void {
-    const fileUrl = ONE_SHOT_FILES[kind];
-    if (fileUrl && typeof Audio !== 'undefined') {
-      const vol = this.getOneShotVolume();
-      if (vol <= 0) return;
-      const el = new Audio(fileUrl);
-      el.loop = false;
-      el.volume = vol;
-      this.activeOneShotEls.add(el);
-      const cleanup = () => {
-        this.activeOneShotEls.delete(el);
-      };
-      el.addEventListener('ended', cleanup, { once: true });
-      el.addEventListener('error', cleanup, { once: true });
-      const p = el.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {
-          cleanup();
-          // Fallback to WebAudio synth only for core cue types if browser blocks or errors
+    const sfxRef = this.resolveSfxRefForSlot(kind);
+    if (sfxRef) {
+      void ensureSfxCachedAndGetUrl(sfxRef).then((playableUrl) => {
+        if (!this.enabled && !this.isPreviewing) return;
+        if (playableUrl) {
+          this.playOneShotUrl(playableUrl, () => this.playSynthFallback(kind));
+        } else {
           this.playSynthFallback(kind);
-        });
-      }
+        }
+      });
       return;
     }
 
-    // Play bundled morning_birds / night_crickets MP3 once if triggered explicitly
     if (kind === 'morning_birds') {
       this.syncLoopBed('morning', true);
       return;

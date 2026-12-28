@@ -21,6 +21,7 @@ import type {
   PrebuiltVoiceName,
   ScriptCharacterDirection,
   ScriptCue,
+  SfxReference,
   SpeakerGender,
   StoryTrack,
 } from '../data/madamTypes';
@@ -62,6 +63,7 @@ import {
   STORY_CATEGORIES,
   type StoryCategory,
 } from '../utils/storyThemes';
+import { OpenverseSfxPicker } from './OpenverseSfxPicker';
 
 interface AddStoryModalProps {
   isOpen: boolean;
@@ -89,7 +91,7 @@ interface AddStoryModalProps {
   onRetryFailed?: (story: AudioStory) => void;
 }
 
-type StudioTab = 'script' | 'characters' | 'episodes';
+type StudioTab = 'script' | 'sfx' | 'characters' | 'episodes';
 
 const VOICE_OPTIONS: Array<{
   value: PrebuiltVoiceName;
@@ -297,6 +299,7 @@ export function AddStoryModal({
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [sfxAttachNotice, setSfxAttachNotice] = useState<string | null>(null);
 
   const stopPreviewAudio = () => {
     if (previewAudioRef.current) {
@@ -956,11 +959,12 @@ export function AddStoryModal({
 
         {/* Studio Sub-tabs in Edit Mode */}
         {isEditMode && (
-          <div className="flex gap-1.5 border-b border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-5 py-2.5 sm:px-6">
+          <div className="flex gap-1.5 overflow-x-auto border-b border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-5 py-2.5 sm:px-6">
             {(
               [
                 { id: 'characters', label: 'চরিত্র ও ভয়েস' },
                 { id: 'episodes', label: 'পর্ব ও জেনারেট' },
+                { id: 'sfx', label: 'SFX সাউন্ড' },
                 {
                   id: 'script',
                   label: 'স্ক্রিপ্ট পরিবর্তন',
@@ -1372,6 +1376,82 @@ export function AddStoryModal({
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {/* EDIT MODE TAB 3: OPENVERSE SFX METADATA REFERENCES */}
+            {isEditMode && studioTab === 'sfx' && selectedTrack && (
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--gb-text-secondary)]">
+                    কোন পর্বে SFX যুক্ত করবেন? ({editableTracks.length}টি)
+                  </label>
+                  <select
+                    value={selectedTrackIdx}
+                    onChange={(e) => setSelectedTrackIdx(Number(e.target.value))}
+                    className="mt-1.5 w-full rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 py-2.5 text-sm text-[var(--gb-text)]"
+                  >
+                    {editableTracks.map((tr, i) => (
+                      <option key={tr.id} value={i}>
+                        {i + 1}. {tr.title}
+                        {tr.sfxRefs && tr.sfxRefs.length > 0
+                          ? ` (${tr.sfxRefs.length} SFX)`
+                          : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {sfxAttachNotice && (
+                  <p className="rounded-xl border border-[var(--gb-success)]/40 bg-[var(--gb-surface-alt)] px-3 py-2 text-xs text-[var(--gb-success)]">
+                    {sfxAttachNotice}
+                  </p>
+                )}
+
+                <OpenverseSfxPicker
+                  mode="track"
+                  attachedRefs={selectedTrack.sfxRefs ?? []}
+                  cueOptions={selectedTrack.cues.map((c, idx) => ({
+                    id: c.id,
+                    label: `${idx + 1}. [${c.speaker}] ${c.text.slice(0, 38)}${c.text.length > 38 ? '…' : ''}`,
+                  }))}
+                  onNotice={(msg) => setSfxAttachNotice(msg)}
+                  onAttachRef={(ref: SfxReference) => {
+                    setEditableTracks((prev) =>
+                      prev.map((tr, idx) => {
+                        if (idx !== selectedTrackIdx) return tr;
+                        const existing = tr.sfxRefs ?? [];
+                        const filtered = existing.filter(
+                          (item) =>
+                            !(
+                              (ref.slot && !ref.cueId && item.slot === ref.slot && !item.cueId) ||
+                              (ref.cueId && item.cueId === ref.cueId) ||
+                              item.id === ref.id
+                            )
+                        );
+                        return { ...tr, sfxRefs: [...filtered, ref] };
+                      })
+                    );
+                  }}
+                  onRemoveRef={(sfxId, slot, cueId) => {
+                    setEditableTracks((prev) =>
+                      prev.map((tr, idx) => {
+                        if (idx !== selectedTrackIdx) return tr;
+                        return {
+                          ...tr,
+                          sfxRefs: (tr.sfxRefs ?? []).filter(
+                            (item) =>
+                              !(
+                                item.id === sfxId &&
+                                (item.slot ?? '') === (slot ?? '') &&
+                                (item.cueId ?? '') === (cueId ?? '')
+                              )
+                          ),
+                        };
+                      })
+                    );
+                  }}
+                />
               </div>
             )}
 

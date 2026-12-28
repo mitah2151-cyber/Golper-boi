@@ -71,6 +71,7 @@ import {
   type AtmosphereSnapshot,
 } from '../utils/ambienceEngine';
 import {
+  loadLastStoryId,
   loadPlaybackHistory,
   loadPlaybackHistoryAsync,
   type PlaybackHistoryMap,
@@ -617,10 +618,61 @@ export function useAudioDramaPlayer(
   onStorageMutated?: () => void,
   storiesReady = true
 ) {
-  // Viewing state ("দেখছি যে গল্প") — starts empty until Capacitor Preferences & stories hydrate
-  const [storyId, setStoryId] = useState<string>('');
-  const [trackIndex, setTrackIndex] = useState<number>(0);
-  const [activeBlockIndex, setActiveBlockIndex] = useState<number>(0);
+  // Synchronously seed initial story/episode/block/time from localStorage so frame 1 renders
+  // the exact last listened screen without waiting for SQLite or Capacitor Preferences.
+  const initialSavedRef = useRef<{
+    storyId: string;
+    trackIndex: number;
+    blockIndex: number;
+    currentTime: number;
+    duration: number;
+    history: PlaybackHistoryMap;
+  } | null>(null);
+  if (!initialSavedRef.current) {
+    const hist = loadPlaybackHistory();
+    const lastId = loadLastStoryId();
+    let chosenId =
+      lastId && stories.some((s) => s.id === lastId) ? lastId : lastId || '';
+    if (!chosenId) {
+      const recent = Object.values(hist).sort(
+        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+      )[0];
+      chosenId = recent?.storyId || stories[0]?.id || '';
+    }
+    const saved = chosenId ? hist[chosenId] : undefined;
+    const savedStory = chosenId
+      ? stories.find((s) => s.id === chosenId)
+      : undefined;
+    const rawTrackIdx =
+      saved && !saved.completed ? Math.max(0, saved.trackIndex || 0) : 0;
+    const clampedTrackIdx = savedStory
+      ? Math.max(0, Math.min(savedStory.tracks.length - 1, rawTrackIdx))
+      : rawTrackIdx;
+    const savedBlockIdx =
+      saved && !saved.completed ? Math.max(0, saved.blockIndex || 0) : 0;
+    const savedTime =
+      saved && !saved.completed && saved.currentTime > 0
+        ? saved.currentTime
+        : 0;
+    const savedDur =
+      saved && !saved.completed && saved.duration > 0 ? saved.duration : 0;
+    initialSavedRef.current = {
+      storyId: chosenId,
+      trackIndex: clampedTrackIdx,
+      blockIndex: savedBlockIdx,
+      currentTime: savedTime,
+      duration: savedDur,
+      history: hist,
+    };
+  }
+  const initSeed = initialSavedRef.current;
+
+  // Viewing state ("দেখছি যে গল্প") — seeded synchronously from last saved session
+  const [storyId, setStoryId] = useState<string>(initSeed.storyId);
+  const [trackIndex, setTrackIndex] = useState<number>(initSeed.trackIndex);
+  const [activeBlockIndex, setActiveBlockIndex] = useState<number>(
+    initSeed.blockIndex
+  );
 
   // Playing state ("বাজছে যে গল্প") — kept separate so browsing other stories doesn't stop playback
   const [playingStoryId, setPlayingStoryId] = useState<string>('');
@@ -630,8 +682,8 @@ export function useAudioDramaPlayer(
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [playbackState, setPlaybackState] = useState<PlaybackState>('idle');
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [currentTime, setCurrentTime] = useState<number>(initSeed.currentTime);
+  const [duration, setDuration] = useState<number>(initSeed.duration);
   const [audioVolume, setAudioVolumeState] = useState<number>(() =>
     loadAudioVolumePref()
   );
@@ -640,7 +692,7 @@ export function useAudioDramaPlayer(
     number | null
   >(null);
   const [playbackHistory, setPlaybackHistory] = useState<PlaybackHistoryMap>(
-    () => loadPlaybackHistory()
+    initSeed.history
   );
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine !== false
@@ -3134,8 +3186,9 @@ export function useAudioDramaPlayer(
       storyId: activeStory?.id,
       storyTitle: activeStory?.title,
       cue: trackBlocks[activeBlockIndex]?.cues[0],
+      trackSfxRefs: activeTrack?.sfxRefs,
     });
-  }, [activeBlockIndex, activeStory?.id, activeStory?.title, activeTrack?.ambience, trackBlocks]);
+  }, [activeBlockIndex, activeStory?.id, activeStory?.title, activeTrack?.ambience, activeTrack?.sfxRefs, trackBlocks]);
 
   useEffect(() => {
     return ambienceEngine.subscribe(setAtmosphereSnapshot);
@@ -3153,6 +3206,7 @@ export function useAudioDramaPlayer(
       ambienceEngine.setScene(targetTrack.ambience, {
         storyId: targetStory?.id,
         storyTitle: targetStory?.title,
+        trackSfxRefs: targetTrack.sfxRefs,
       });
       return;
     }
@@ -3177,6 +3231,7 @@ export function useAudioDramaPlayer(
       storyTitle: targetStory?.title,
       cue: estimatedCue,
       isPlaying: isPlaying && !isLoading && ambienceEnabled,
+      trackSfxRefs: targetTrack.sfxRefs,
     });
   }, [
     activeBlockIndex,

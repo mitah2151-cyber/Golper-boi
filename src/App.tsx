@@ -1,4 +1,5 @@
 import { App as CapApp } from '@capacitor/app';
+import { Preferences } from '@capacitor/preferences';
 import { SplashScreen } from '@capacitor/splash-screen';
 import {
   Archive,
@@ -72,6 +73,94 @@ type AppTab = 'player' | 'library' | 'backup' | 'settings';
 
 const UI_LANG_STORAGE_KEY = 'madam_ui_lang_v1';
 const THEME_STORAGE_KEY = 'golper_boi_theme_v1';
+const LAST_TAB_STORAGE_KEY = 'golper_boi_last_tab_v1';
+const STORIES_SNAPSHOT_KEY = 'golper_boi_stories_snapshot_v1';
+const SPLASH_SHOWN_SESSION_KEY = 'golper_boi_splash_shown_v1';
+const BACKGROUNDED_AT_KEY = 'golper_boi_backgrounded_at_v1';
+const RESUME_SPLASH_SUPPRESS_MS = 30 * 60 * 1000;
+
+function isValidAppTab(value: string | null | undefined): value is AppTab {
+  return (
+    value === 'player' ||
+    value === 'library' ||
+    value === 'backup' ||
+    value === 'settings'
+  );
+}
+
+function loadLastActiveTab(): AppTab {
+  try {
+    const raw = localStorage.getItem(LAST_TAB_STORAGE_KEY);
+    if (isValidAppTab(raw)) return raw;
+  } catch {
+    // Ignore storage issues
+  }
+  return 'player';
+}
+
+function saveLastActiveTab(tab: AppTab): void {
+  try {
+    localStorage.setItem(LAST_TAB_STORAGE_KEY, tab);
+  } catch {
+    // Ignore quota issues
+  }
+  void Preferences.set({ key: LAST_TAB_STORAGE_KEY, value: tab }).catch(
+    () => undefined
+  );
+}
+
+function loadCachedStoriesSnapshot(): AudioStory[] {
+  try {
+    const raw = localStorage.getItem(STORIES_SNAPSHOT_KEY);
+    if (!raw) return BUILTIN_STORIES;
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed as AudioStory[];
+    }
+  } catch {
+    // Ignore corrupt snapshot
+  }
+  return BUILTIN_STORIES;
+}
+
+function saveStoriesSnapshot(list: AudioStory[]): void {
+  try {
+    localStorage.setItem(STORIES_SNAPSHOT_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore localStorage quota exceeded on huge libraries
+  }
+}
+
+function shouldShowSplashOnBoot(): boolean {
+  try {
+    if (sessionStorage.getItem(SPLASH_SHOWN_SESSION_KEY) === '1') {
+      return false;
+    }
+    const navEntries = performance.getEntriesByType(
+      'navigation'
+    ) as PerformanceNavigationTiming[];
+    if (
+      navEntries[0]?.type === 'reload' ||
+      navEntries[0]?.type === 'back_forward'
+    ) {
+      return false;
+    }
+    const bgRaw = localStorage.getItem(BACKGROUNDED_AT_KEY);
+    if (bgRaw) {
+      const bgTs = Number(bgRaw);
+      if (
+        Number.isFinite(bgTs) &&
+        bgTs > 0 &&
+        Date.now() - bgTs < RESUME_SPLASH_SUPPRESS_MS
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function loadUiLanguage(): UiLanguageCode {
   try {
@@ -94,20 +183,28 @@ function loadTheme(): ThemeMode {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('player');
+  const [activeTab, setActiveTabState] = useState<AppTab>(() =>
+    loadLastActiveTab()
+  );
+  const userChangedTabRef = useCallback(
+    (nextTab: AppTab) => {
+      setActiveTabState(nextTab);
+      saveLastActiveTab(nextTab);
+    },
+    []
+  );
+  const setActiveTab = userChangedTabRef;
   const [uiLanguage, setUiLanguageState] = useState<UiLanguageCode>(() =>
     loadUiLanguage()
   );
   const [theme, setThemeState] = useState<ThemeMode>(() => loadTheme());
-  const [stories, setStories] = useState<AudioStory[]>(BUILTIN_STORIES);
+  const [stories, setStories] = useState<AudioStory[]>(() =>
+    loadCachedStoriesSnapshot()
+  );
   const [dbInitialized, setDbInitialized] = useState(false);
-  const [showSplash, setShowSplash] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem('golper_boi_splash_shown_v1') !== '1';
-    } catch {
-      return true;
-    }
-  });
+  const [showSplash, setShowSplash] = useState<boolean>(() =>
+    shouldShowSplashOnBoot()
+  );
   const [blockDurations, setBlockDurations] = useState<BlockDurationMap>(() =>
     loadBlockDurations()
   );
@@ -173,15 +270,22 @@ export default function App() {
   const refreshAllData = useCallback(async () => {
     const loadedStories = await getAllStories();
     setStories(loadedStories);
+    saveStoriesSnapshot(loadedStories);
     setDeletedBuiltinsCount(getDeletedBuiltinIds().length);
     await refreshStorageSummary();
     return loadedStories;
   }, [refreshStorageSummary]);
 
-  // Boot local SQLite/IndexedDB storage and swap seamlessly from native splash to animated splash
+  // Boot local SQLite/IndexedDB storage silently in the background so UI renders immediately
   useEffect(() => {
     let active = true;
     void SplashScreen.hide().catch(() => undefined);
+    // Mark splash as consumed for this session right away so any remount skips it
+    try {
+      sessionStorage.setItem(SPLASH_SHOWN_SESSION_KEY, '1');
+    } catch {
+      // Ignore
+    }
     const unsubDurations = subscribeBlockDurations((next) => {
       if (active) setBlockDurations(next);
     });
@@ -189,15 +293,32 @@ export default function App() {
     if (isNativeMediaAvailable()) {
       void nativeGetPosition().then((snap) => {
         if (active && snap?.hasNativeTrack) {
-          try {
-            sessionStorage.setItem('golper_boi_splash_shown_v1', '1');
-          } catch {
-            // Ignore
-          }
           setShowSplash(false);
         }
       });
     }
+    // Restore persisted activeTab from Capacitor Preferences if localStorage was cleared
+    void Preferences.get({ key: LAST_TAB_STORAGE_KEY })
+      .then((res) => {
+        if (!active || !isValidAppTab(res.value)) return;
+        const storedLocal = (() => {
+          try {
+            return localStorage.getItem(LAST_TAB_STORAGE_KEY);
+          } catch {
+            return null;
+          }
+        })();
+        if (!storedLocal) {
+          setActiveTabState(res.value);
+          try {
+            localStorage.setItem(LAST_TAB_STORAGE_KEY, res.value);
+          } catch {
+            // Ignore
+          }
+        }
+      })
+      .catch(() => undefined);
+
     (async () => {
       try {
         const [initialStories, hydratedDurations] = await Promise.all([
@@ -207,6 +328,7 @@ export default function App() {
         void requestPersistentBrowserStorage();
         if (active) {
           setStories(initialStories);
+          saveStoriesSnapshot(initialStories);
           setBlockDurations(hydratedDurations);
           setDeletedBuiltinsCount(getDeletedBuiltinIds().length);
         }
@@ -288,12 +410,21 @@ export default function App() {
     };
   }, [activeTab, editingStory, isAddModalOpen]);
 
-  // Trigger incremental SAF auto-backup immediately whenever app goes to background
+  // Trigger incremental SAF auto-backup and mark background timestamp so resume never shows splash
   useEffect(() => {
+    const markBackgrounded = () => {
+      try {
+        localStorage.setItem(BACKGROUNDED_AT_KEY, String(Date.now()));
+      } catch {
+        // Ignore
+      }
+      flushAutoBackupOnBackground();
+    };
+
     let removeAppState: (() => Promise<void>) | null = null;
     CapApp.addListener('appStateChange', ({ isActive }) => {
       if (!isActive) {
-        flushAutoBackupOnBackground();
+        markBackgrounded();
       }
     })
       .then((handle) => {
@@ -303,14 +434,19 @@ export default function App() {
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        flushAutoBackupOnBackground();
+        markBackgrounded();
       }
     };
+    const onPageHide = () => {
+      markBackgrounded();
+    };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
 
     return () => {
       void removeAppState?.();
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
     };
   }, []);
 
@@ -678,17 +814,12 @@ export default function App() {
             </button>
           </div>
         )}
-        {!dbInitialized ? (
-          <div className="gb-text-body py-20 text-center text-[var(--gb-text-muted)]">
-            {strings.loadingLibrary}
-          </div>
-        ) : (
-          <div
-            key={activeTab}
-            className={`gb-tab-enter ${
-              isPlayerTab ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : ''
-            }`}
-          >
+        <div
+          key={activeTab}
+          className={`gb-tab-enter ${
+            isPlayerTab ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : ''
+          }`}
+        >
             {activeTab === 'player' ? (
               <AudioPlayerShell
                 stories={stories}
@@ -866,7 +997,6 @@ export default function App() {
               />
             )}
           </div>
-        )}
 
       </main>
 

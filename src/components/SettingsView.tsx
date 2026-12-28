@@ -36,6 +36,7 @@ import {
 } from '../services/autoBackupService';
 import { isAndroidSafAvailable } from '../services/safBackupBridge';
 import type { ServerFreeApiStatus } from '../services/geminiTtsClient';
+import { OpenverseSfxPicker } from './OpenverseSfxPicker';
 
 export type ThemeMode = 'dark' | 'light';
 
@@ -164,6 +165,8 @@ export function SettingsView({
   );
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreSummary, setRestoreSummary] = useState<string | null>(null);
+  const [sfxLibraryOpen, setSfxLibraryOpen] = useState(false);
+  const [sfxNoticeText, setSfxNoticeText] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -533,6 +536,34 @@ export function SettingsView({
                   <span>টেস্ট</span>
                 </button>
               </div>
+            </div>
+
+            <div className="space-y-3 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="gb-text-body text-[var(--gb-text)]">
+                  Openverse SFX লাইব্রেরি
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSfxLibraryOpen((v) => !v)}
+                  className="gb-text-meta gb-btn-press inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-accent)]"
+                >
+                  <span>{sfxLibraryOpen ? 'বন্ধ করুন' : 'সার্চ ও সেট করুন'}</span>
+                </button>
+              </div>
+              {sfxNoticeText && (
+                <p className="gb-text-meta text-[var(--gb-success)]">
+                  {sfxNoticeText}
+                </p>
+              )}
+              {sfxLibraryOpen && (
+                <div className="pt-1">
+                  <OpenverseSfxPicker
+                    mode="global"
+                    onNotice={(msg) => setSfxNoticeText(msg)}
+                  />
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-3 py-3">

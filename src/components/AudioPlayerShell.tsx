@@ -43,6 +43,11 @@ import {
   formatPlaybackClock,
   setBlockDuration,
 } from '../services/durationCache';
+import {
+  clearSfxNotice,
+  type SfxNotice,
+  subscribeSfxNotice,
+} from '../services/sfxCacheService';
 import type { AtmosphereSnapshot } from '../utils/ambienceEngine';
 import { getStoryTheme } from '../utils/storyThemes';
 import { BottomSheet } from './BottomSheet';
@@ -260,6 +265,9 @@ export function AudioPlayerShell({
   const [localMeasuredDurations, setLocalMeasuredDurations] = useState<
     Record<string, number>
   >({});
+  const [sfxNotice, setSfxNotice] = useState<SfxNotice | null>(null);
+
+  useEffect(() => subscribeSfxNotice(setSfxNotice), []);
 
   const safeDuration =
     duration > 0 && Number.isFinite(duration) ? duration : 0;
@@ -599,6 +607,27 @@ export function AudioPlayerShell({
             <span className="gb-text-meta font-semibold">আরও</span>
           </button>
         </div>
+
+        {sfxNotice && (
+          <div
+            role="status"
+            className={`mt-1 flex w-full max-w-md items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[11px] ${
+              sfxNotice.code === 'rate_limited'
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
+            }`}
+          >
+            <span className="min-w-0 truncate">{sfxNotice.message}</span>
+            <button
+              type="button"
+              onClick={clearSfxNotice}
+              aria-label="বার্তা বন্ধ করুন"
+              className="shrink-0 cursor-pointer text-[var(--gb-text-muted)] hover:text-[var(--gb-text)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Bottom Sheet: Playback Speed */}

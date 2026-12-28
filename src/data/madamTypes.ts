@@ -19,6 +19,20 @@ export type AmbienceKind =
   | 'hotel_night'
   | 'midnight_sea';
 
+export interface SfxReference {
+  id: string;
+  url: string;
+  license: string;
+  credit: string;
+  title?: string;
+  durationMs?: number;
+  source?: string;
+  /** Optional ambience/cue slot this SFX maps to (e.g. 'rain', 'thunder', 'door_knock'). */
+  slot?: string;
+  /** Optional specific cue ID inside the track where this SFX should fire. */
+  cueId?: string;
+}
+
 export interface ScriptCue {
   id: string;
   episode: number;
@@ -28,6 +42,7 @@ export interface ScriptCue {
   delivery: string;
   text: string;
   reconciledNote?: string;
+  sfxRef?: SfxReference;
 }
 
 export interface EpisodeMeta {
@@ -66,6 +81,8 @@ export interface StoryTrack {
   ambience: AmbienceKind;
   estimatedSeconds: number;
   cues: ScriptCue[];
+  /** Metadata-only references to external Openverse SFX (never embeds audio bytes). */
+  sfxRefs?: SfxReference[];
 }
 
 export interface ScriptCharacterDirection {
