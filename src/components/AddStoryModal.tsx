@@ -917,10 +917,15 @@ export function AddStoryModal({
     }
   };
 
-  const activeFailedForStory =
-    editingStory && autoBuildState?.storyId === editingStory.id
-      ? autoBuildState.failedSegments
-      : [];
+  const activeFailedForStory = editingStory
+    ? (autoBuildState?.errorJobs?.find((j) => j.storyId === editingStory.id)
+        ?.failedSegments ??
+      autoBuildState?.activeJobs?.find((j) => j.storyId === editingStory.id)
+        ?.failedSegments ??
+      (autoBuildState?.storyId === editingStory.id
+        ? autoBuildState.failedSegments
+        : []))
+    : [];
 
   return (
     <div

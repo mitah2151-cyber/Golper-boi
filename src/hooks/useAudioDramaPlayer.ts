@@ -96,6 +96,7 @@ const AMBIENCE_PREF_KEY = 'madam_ambience_enabled_v1';
 const AMBIENCE_VOLUME_PREF_KEY = 'golper_boi_sfx_volume_v2';
 const AUDIO_VOLUME_PREF_KEY = 'golper_boi_audio_volume_v1';
 const AUTO_BUILD_QUEUE_KEY = 'golper_boi_auto_build_queue_v1';
+const AUTO_BUILD_CONCURRENCY_KEY = 'golper_boi_auto_build_concurrency_v1';
 
 export type PlaybackState =
   | 'idle'
@@ -558,6 +559,19 @@ export interface FailedSegmentInfo {
   error: string;
 }
 
+export interface AutoBuildJobProgress {
+  storyId: string;
+  storyTitle: string;
+  completedBlocks: number;
+  totalBlocks: number;
+  currentTrackTitle: string | null;
+  currentProvider: string | null;
+  failedSegments: FailedSegmentInfo[];
+  statusMessage: string | null;
+  errorMessage: string | null;
+  pausedForRetry?: boolean;
+}
+
 export interface AutoBuildState {
   active: boolean;
   storyId: string | null;
@@ -570,6 +584,39 @@ export interface AutoBuildState {
   failedSegments: FailedSegmentInfo[];
   statusMessage: string | null;
   errorMessage: string | null;
+  concurrencyLimit: 1 | 2 | 3;
+  activeJobs: AutoBuildJobProgress[];
+  queuedStoryIds: string[];
+  errorJobs: AutoBuildJobProgress[];
+}
+
+function clampAutoBuildConcurrency(value: number): 1 | 2 | 3 {
+  if (value <= 1) return 1;
+  if (value >= 3) return 3;
+  return 2;
+}
+
+function loadAutoBuildConcurrency(): 1 | 2 | 3 {
+  try {
+    const raw = localStorage.getItem(AUTO_BUILD_CONCURRENCY_KEY);
+    if (raw) {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isFinite(parsed)) {
+        return clampAutoBuildConcurrency(parsed);
+      }
+    }
+  } catch {
+    // Ignore storage issues
+  }
+  return 2;
+}
+
+function persistAutoBuildConcurrency(limit: 1 | 2 | 3): void {
+  try {
+    localStorage.setItem(AUTO_BUILD_CONCURRENCY_KEY, String(limit));
+  } catch {
+    // Ignore storage issues
+  }
 }
 
 function loadAutoBuildQueue(): AutoBuildQueueItem[] {
@@ -611,6 +658,10 @@ const INITIAL_AUTO_BUILD_STATE: AutoBuildState = {
   failedSegments: [],
   statusMessage: null,
   errorMessage: null,
+  concurrencyLimit: loadAutoBuildConcurrency(),
+  activeJobs: [],
+  queuedStoryIds: [],
+  errorJobs: [],
 };
 
 export function useAudioDramaPlayer(
@@ -767,12 +818,22 @@ export function useAudioDramaPlayer(
   );
   const storiesRef = useRef<AudioStory[]>(stories);
   const autoBuildQueueRef = useRef<AutoBuildQueueItem[]>(loadAutoBuildQueue());
-  const autoBuildRunningRef = useRef(false);
-  const autoBuildCancelRef = useRef(false);
-  const autoBuildActiveStoryIdRef = useRef<string | null>(null);
+  const autoBuildActiveStoryIdsRef = useRef<Set<string>>(new Set());
+  const autoBuildPausedStoryIdsRef = useRef<Set<string>>(new Set());
+  const autoBuildCancelledStoryIdsRef = useRef<Set<string>>(new Set());
+  const autoBuildGlobalCancelRef = useRef(false);
+  const autoBuildJobsRef = useRef<Map<string, AutoBuildJobProgress>>(new Map());
+  const autoBuildErrorJobsRef = useRef<Map<string, AutoBuildJobProgress>>(
+    new Map()
+  );
+  const autoBuildConcurrencyRef = useRef<1 | 2 | 3>(loadAutoBuildConcurrency());
+  const autoBuildNoticeRef = useRef<string | null>(null);
   const autoBuildStoryMapRef = useRef<Map<string, AudioStory>>(new Map());
   const autoBuildBootedRef = useRef(false);
-  const autoBuildResumeTimerRef = useRef<number | null>(null);
+  const autoBuildResumeTimersRef = useRef<Map<string, number>>(new Map());
+  const autoBuildServerCheckPromiseRef = useRef<Promise<boolean> | null>(null);
+  const autoBuildServerCheckedAtRef = useRef(0);
+  const autoBuildServerReachableRef = useRef(true);
 
   useEffect(() => {
     storiesRef.current = stories;
@@ -3778,42 +3839,160 @@ export function useAudioDramaPlayer(
     trackIndex,
   ]);
 
-  const clearAutoBuildResumeTimer = useCallback(() => {
-    if (autoBuildResumeTimerRef.current !== null) {
-      window.clearTimeout(autoBuildResumeTimerRef.current);
-      autoBuildResumeTimerRef.current = null;
+  const clearAutoBuildResumeTimer = useCallback((storyId?: string) => {
+    if (storyId) {
+      const tid = autoBuildResumeTimersRef.current.get(storyId);
+      if (tid !== undefined) {
+        window.clearTimeout(tid);
+        autoBuildResumeTimersRef.current.delete(storyId);
+      }
+      autoBuildPausedStoryIdsRef.current.delete(storyId);
+      return;
     }
+    for (const tid of autoBuildResumeTimersRef.current.values()) {
+      window.clearTimeout(tid);
+    }
+    autoBuildResumeTimersRef.current.clear();
+    autoBuildPausedStoryIdsRef.current.clear();
   }, []);
 
-  const processAutoBuildQueueRef = useRef<() => Promise<void>>(
-    async () => undefined
-  );
+  const syncAutoBuildState = useCallback(() => {
+    const activeJobs = Array.from(autoBuildJobsRef.current.values());
+    const errorJobs = Array.from(autoBuildErrorJobsRef.current.values());
+    const activeIds = new Set(activeJobs.map((j) => j.storyId));
+    const errorIds = new Set(errorJobs.map((j) => j.storyId));
+    const queuedStoryIds = autoBuildQueueRef.current
+      .map((item) => item.storyId)
+      .filter((id) => !activeIds.has(id) && !errorIds.has(id));
 
-  const processAutoBuildQueue = useCallback(async () => {
-    if (autoBuildRunningRef.current) return;
-    if (autoBuildQueueRef.current.length === 0) return;
+    const primaryActive = activeJobs[0] ?? null;
+    const primaryError = errorJobs[0] ?? null;
+    const notice = autoBuildNoticeRef.current;
 
-    autoBuildRunningRef.current = true;
-    autoBuildCancelRef.current = false;
-    clearAutoBuildResumeTimer();
+    if (activeJobs.length > 0) {
+      setAutoBuildState({
+        active: true,
+        storyId: primaryActive!.storyId,
+        storyTitle: primaryActive!.storyTitle,
+        completedBlocks: primaryActive!.completedBlocks,
+        totalBlocks: primaryActive!.totalBlocks,
+        queuedStories: queuedStoryIds.length,
+        currentTrackTitle: primaryActive!.currentTrackTitle,
+        currentProvider: primaryActive!.currentProvider,
+        failedSegments: primaryActive!.failedSegments,
+        statusMessage:
+          activeJobs.length === 1 ? primaryActive!.statusMessage : null,
+        errorMessage: null,
+        concurrencyLimit: autoBuildConcurrencyRef.current,
+        activeJobs,
+        queuedStoryIds,
+        errorJobs,
+      });
+      return;
+    }
 
-    try {
-      while (
-        autoBuildQueueRef.current.length > 0 &&
-        !autoBuildCancelRef.current
-      ) {
-        const item = autoBuildQueueRef.current[0];
-        const story =
-          autoBuildStoryMapRef.current.get(item.storyId) ??
-          storiesRef.current.find((s) => s.id === item.storyId);
+    if (errorJobs.length > 0) {
+      setAutoBuildState({
+        active: false,
+        storyId: primaryError!.storyId,
+        storyTitle: primaryError!.storyTitle,
+        completedBlocks: primaryError!.completedBlocks,
+        totalBlocks: primaryError!.totalBlocks,
+        queuedStories: queuedStoryIds.length,
+        currentTrackTitle: primaryError!.currentTrackTitle,
+        currentProvider: primaryError!.currentProvider,
+        failedSegments: primaryError!.failedSegments,
+        statusMessage: notice,
+        errorMessage: primaryError!.errorMessage,
+        concurrencyLimit: autoBuildConcurrencyRef.current,
+        activeJobs: [],
+        queuedStoryIds,
+        errorJobs,
+      });
+      return;
+    }
 
-        if (!story) {
-          autoBuildQueueRef.current.shift();
-          persistAutoBuildQueue(autoBuildQueueRef.current);
-          continue;
+    setAutoBuildState({
+      active: false,
+      storyId: null,
+      storyTitle: null,
+      completedBlocks: 0,
+      totalBlocks: 0,
+      queuedStories: queuedStoryIds.length,
+      currentTrackTitle: null,
+      currentProvider: null,
+      failedSegments: [],
+      statusMessage: notice,
+      errorMessage: null,
+      concurrencyLimit: autoBuildConcurrencyRef.current,
+      activeJobs: [],
+      queuedStoryIds,
+      errorJobs: [],
+    });
+  }, []);
+
+  const ensureAutoEnginesReachable = useCallback(async (): Promise<boolean> => {
+    const now = Date.now();
+    if (
+      autoBuildServerCheckedAtRef.current > 0 &&
+      now - autoBuildServerCheckedAtRef.current < 15000
+    ) {
+      return autoBuildServerReachableRef.current;
+    }
+    if (autoBuildServerCheckPromiseRef.current) {
+      return autoBuildServerCheckPromiseRef.current;
+    }
+    const promise = (async () => {
+      try {
+        const status = await fetchServerFreeApiStatus();
+        setFreeApisStatus(status);
+        setServerGeminiAvailable(status.serverGeminiAvailable);
+        setServerCartesiaAvailable(status.serverCartesiaAvailable);
+        const reachable = await checkAutoEnginesAvailable();
+        autoBuildServerCheckedAtRef.current = Date.now();
+        autoBuildServerReachableRef.current = reachable;
+        return reachable;
+      } catch {
+        autoBuildServerCheckedAtRef.current = Date.now();
+        autoBuildServerReachableRef.current = false;
+        return false;
+      } finally {
+        autoBuildServerCheckPromiseRef.current = null;
+      }
+    })();
+    autoBuildServerCheckPromiseRef.current = promise;
+    return promise;
+  }, []);
+
+  const pumpAutoBuildWorkersRef = useRef<() => void>(() => undefined);
+
+  const runAutoBuildWorkerForStory = useCallback(
+    async (item: AutoBuildQueueItem) => {
+      const storyId = item.storyId;
+      let pausedForRetry = false;
+      let erroredOut = false;
+
+      try {
+        if (
+          autoBuildGlobalCancelRef.current ||
+          autoBuildCancelledStoryIdsRef.current.has(storyId)
+        ) {
+          return;
         }
 
-        autoBuildActiveStoryIdRef.current = story.id;
+        const story =
+          autoBuildStoryMapRef.current.get(storyId) ??
+          storiesRef.current.find((s) => s.id === storyId);
+
+        if (!story) {
+          autoBuildQueueRef.current = autoBuildQueueRef.current.filter(
+            (q) => q.storyId !== storyId
+          );
+          autoBuildStoryMapRef.current.delete(storyId);
+          persistAutoBuildQueue(autoBuildQueueRef.current);
+          return;
+        }
+
         const targetTracks =
           item.trackIds && item.trackIds.length > 0
             ? story.tracks.filter((t) => item.trackIds!.includes(t.id))
@@ -3833,41 +4012,44 @@ export function useAudioDramaPlayer(
         }
 
         if (allJobs.length === 0) {
-          autoBuildQueueRef.current.shift();
-          autoBuildStoryMapRef.current.delete(story.id);
+          autoBuildQueueRef.current = autoBuildQueueRef.current.filter(
+            (q) => q.storyId !== storyId
+          );
+          autoBuildStoryMapRef.current.delete(storyId);
           persistAutoBuildQueue(autoBuildQueueRef.current);
-          continue;
+          return;
         }
 
-        // Fast check for server reachability before synthesizing missing clips
         let serverChecked = false;
-        let serverReachable = true;
         let completedCount = 0;
         let lastProvider: string | null = null;
         const failedSegments: FailedSegmentInfo[] = [];
 
-        setAutoBuildState({
-          active: true,
+        autoBuildErrorJobsRef.current.delete(storyId);
+        autoBuildJobsRef.current.set(storyId, {
           storyId: story.id,
           storyTitle: story.title,
           completedBlocks: 0,
           totalBlocks: allJobs.length,
-          queuedStories: autoBuildQueueRef.current.length,
           currentTrackTitle: allJobs[0].track.title,
           currentProvider: null,
           failedSegments: [],
           statusMessage: null,
           errorMessage: null,
+          pausedForRetry: false,
         });
+        syncAutoBuildState();
 
-        // Background automatic generation strictly uses Cartesia -> Gemini only
+        // Background automatic generation strictly uses Gemini / Cartesia auto order
         const preferredProvider: ServerTtsProviderMode = 'auto';
 
-        let pausedForRetry = false;
-        let abortedForConnectivity = false;
-
         for (const job of allJobs) {
-          if (autoBuildCancelRef.current) break;
+          if (
+            autoBuildGlobalCancelRef.current ||
+            autoBuildCancelledStoryIdsRef.current.has(storyId)
+          ) {
+            break;
+          }
 
           const sceneKey = getSceneCacheKey(
             job.block,
@@ -3894,32 +4076,28 @@ export function useAudioDramaPlayer(
             if (existing) {
               if (existing.isObjectUrl) URL.revokeObjectURL(existing.url);
               completedCount += 1;
-              setAutoBuildState({
-                active: true,
+              autoBuildJobsRef.current.set(storyId, {
                 storyId: story.id,
                 storyTitle: story.title,
                 completedBlocks: completedCount,
                 totalBlocks: allJobs.length,
-                queuedStories: autoBuildQueueRef.current.length,
                 currentTrackTitle: job.track.title,
                 currentProvider: 'অফলাইন ক্যাশ',
                 failedSegments: [...failedSegments],
                 statusMessage: null,
                 errorMessage: null,
+                pausedForRetry: false,
               });
+              syncAutoBuildState();
               continue;
             }
           }
 
           if (!serverChecked) {
             serverChecked = true;
-            const status = await fetchServerFreeApiStatus();
-            setFreeApisStatus(status);
-            setServerGeminiAvailable(status.serverGeminiAvailable);
-            setServerCartesiaAvailable(status.serverCartesiaAvailable);
-            serverReachable = await checkAutoEnginesAvailable();
+            const serverReachable = await ensureAutoEnginesReachable();
             if (!serverReachable) {
-              abortedForConnectivity = true;
+              erroredOut = true;
               const errMsg =
                 'Gemini বা Cartesia কোনো ইঞ্জিন পাওয়া যায়নি—আবার চেষ্টা করুন।';
               failedSegments.push({
@@ -3929,15 +4107,13 @@ export function useAudioDramaPlayer(
                 blockIndex: job.block.blockIndex,
                 error: errMsg,
               });
-              setAutoBuildState({
-                active: false,
+              autoBuildErrorJobsRef.current.set(storyId, {
                 storyId: story.id,
                 storyTitle: story.title,
                 completedBlocks: completedCount,
                 totalBlocks: allJobs.length,
-                queuedStories: autoBuildQueueRef.current.length,
                 currentTrackTitle: job.track.title,
-                currentProvider: null,
+                currentProvider: lastProvider,
                 failedSegments: [...failedSegments],
                 statusMessage: null,
                 errorMessage: errMsg,
@@ -3946,19 +4122,26 @@ export function useAudioDramaPlayer(
             }
           }
 
-          setAutoBuildState({
-            active: true,
+          if (
+            autoBuildGlobalCancelRef.current ||
+            autoBuildCancelledStoryIdsRef.current.has(storyId)
+          ) {
+            break;
+          }
+
+          autoBuildJobsRef.current.set(storyId, {
             storyId: story.id,
             storyTitle: story.title,
             completedBlocks: completedCount,
             totalBlocks: allJobs.length,
-            queuedStories: autoBuildQueueRef.current.length,
             currentTrackTitle: job.track.title,
             currentProvider: lastProvider,
             failedSegments: [...failedSegments],
             statusMessage: null,
             errorMessage: null,
+            pausedForRetry: false,
           });
+          syncAutoBuildState();
 
           try {
             const synthResult = await synthesizeAndCacheBlock(
@@ -3972,45 +4155,68 @@ export function useAudioDramaPlayer(
             );
             lastProvider = synthResult.providerUsed;
             completedCount += 1;
-            setAutoBuildState({
-              active: true,
+            if (
+              autoBuildGlobalCancelRef.current ||
+              autoBuildCancelledStoryIdsRef.current.has(storyId)
+            ) {
+              break;
+            }
+            autoBuildJobsRef.current.set(storyId, {
               storyId: story.id,
               storyTitle: story.title,
               completedBlocks: completedCount,
               totalBlocks: allJobs.length,
-              queuedStories: autoBuildQueueRef.current.length,
               currentTrackTitle: job.track.title,
               currentProvider: lastProvider,
               failedSegments: [...failedSegments],
               statusMessage: null,
               errorMessage: null,
+              pausedForRetry: false,
             });
-            // Small polite yield so mobile UI remains silky smooth
-            await new Promise((r) => window.setTimeout(r, 280));
+            syncAutoBuildState();
+            // Polite yield scaled with parallel count to stay smooth on mobile & rate limits
+            const yieldMs =
+              autoBuildActiveStoryIdsRef.current.size > 1 ? 480 : 280;
+            await new Promise((r) => window.setTimeout(r, yieldMs));
           } catch (err) {
+            if (
+              autoBuildGlobalCancelRef.current ||
+              autoBuildCancelledStoryIdsRef.current.has(storyId)
+            ) {
+              break;
+            }
+
             if (err instanceof GeminiQuotaError) {
               if (err.quotaType === 'RPM' && err.retryAfterSeconds <= 70) {
                 pausedForRetry = true;
+                autoBuildPausedStoryIdsRef.current.add(storyId);
                 const waitSecs = Math.max(5, err.retryAfterSeconds);
-                setAutoBuildState({
-                  active: true,
+                autoBuildJobsRef.current.set(storyId, {
                   storyId: story.id,
                   storyTitle: story.title,
                   completedBlocks: completedCount,
                   totalBlocks: allJobs.length,
-                  queuedStories: autoBuildQueueRef.current.length,
                   currentTrackTitle: job.track.title,
                   currentProvider: lastProvider,
                   failedSegments: [...failedSegments],
-                  statusMessage: `রেট লিমিট: ${waitSecs} সেকেন্ড পর অটো অডিও তৈরি আবার শুরু হবে...`,
+                  statusMessage: `রেট লিমিট: ${waitSecs} সেকেন্ড পর আবার শুরু হবে...`,
                   errorMessage: null,
+                  pausedForRetry: true,
                 });
-                autoBuildResumeTimerRef.current = window.setTimeout(() => {
-                  void processAutoBuildQueueRef.current();
+                syncAutoBuildState();
+                clearAutoBuildResumeTimer(storyId);
+                const tid = window.setTimeout(() => {
+                  autoBuildResumeTimersRef.current.delete(storyId);
+                  autoBuildPausedStoryIdsRef.current.delete(storyId);
+                  if (!autoBuildGlobalCancelRef.current) {
+                    pumpAutoBuildWorkersRef.current();
+                  }
                 }, waitSecs * 1000);
+                autoBuildResumeTimersRef.current.set(storyId, tid);
+                autoBuildPausedStoryIdsRef.current.add(storyId);
                 break;
               }
-              abortedForConnectivity = true;
+              erroredOut = true;
               failedSegments.push({
                 blockId: job.block.id,
                 trackId: job.track.id,
@@ -4018,13 +4224,11 @@ export function useAudioDramaPlayer(
                 blockIndex: job.block.blockIndex,
                 error: err.message,
               });
-              setAutoBuildState({
-                active: false,
+              autoBuildErrorJobsRef.current.set(storyId, {
                 storyId: story.id,
                 storyTitle: story.title,
                 completedBlocks: completedCount,
                 totalBlocks: allJobs.length,
-                queuedStories: autoBuildQueueRef.current.length,
                 currentTrackTitle: job.track.title,
                 currentProvider: lastProvider,
                 failedSegments: [...failedSegments],
@@ -4038,7 +4242,7 @@ export function useAudioDramaPlayer(
               err instanceof OfflineError ||
               err instanceof ServerUnavailableError
             ) {
-              abortedForConnectivity = true;
+              erroredOut = true;
               const errMsg =
                 'Cartesia বা Gemini সার্ভারে সংযোগ পাওয়া যায়নি বলে অটো অডিও তৈরি থেমে আছে—আবার চেষ্টা করুন।';
               failedSegments.push({
@@ -4048,13 +4252,11 @@ export function useAudioDramaPlayer(
                 blockIndex: job.block.blockIndex,
                 error: errMsg,
               });
-              setAutoBuildState({
-                active: false,
+              autoBuildErrorJobsRef.current.set(storyId, {
                 storyId: story.id,
                 storyTitle: story.title,
                 completedBlocks: completedCount,
                 totalBlocks: allJobs.length,
-                queuedStories: autoBuildQueueRef.current.length,
                 currentTrackTitle: job.track.title,
                 currentProvider: lastProvider,
                 failedSegments: [...failedSegments],
@@ -4064,7 +4266,7 @@ export function useAudioDramaPlayer(
               break;
             }
 
-            abortedForConnectivity = true;
+            erroredOut = true;
             const errMsg =
               err instanceof Error
                 ? err.message
@@ -4076,13 +4278,11 @@ export function useAudioDramaPlayer(
               blockIndex: job.block.blockIndex,
               error: errMsg,
             });
-            setAutoBuildState({
-              active: false,
+            autoBuildErrorJobsRef.current.set(storyId, {
               storyId: story.id,
               storyTitle: story.title,
               completedBlocks: completedCount,
               totalBlocks: allJobs.length,
-              queuedStories: autoBuildQueueRef.current.length,
               currentTrackTitle: job.track.title,
               currentProvider: lastProvider,
               failedSegments: [...failedSegments],
@@ -4093,62 +4293,99 @@ export function useAudioDramaPlayer(
           }
         }
 
-        if (pausedForRetry || abortedForConnectivity) {
-          break;
+        if (pausedForRetry || erroredOut) {
+          return;
         }
 
-        if (autoBuildCancelRef.current) {
-          setAutoBuildState({
-            ...INITIAL_AUTO_BUILD_STATE,
-            queuedStories: autoBuildQueueRef.current.length,
-            statusMessage: 'অটো অডিও তৈরি বন্ধ করা হয়েছে।',
-          });
-          break;
+        if (
+          autoBuildGlobalCancelRef.current ||
+          autoBuildCancelledStoryIdsRef.current.has(storyId)
+        ) {
+          return;
         }
 
         // Story finished converting! Remove from queue and notify user
-        autoBuildQueueRef.current.shift();
-        autoBuildStoryMapRef.current.delete(story.id);
+        autoBuildQueueRef.current = autoBuildQueueRef.current.filter(
+          (q) => q.storyId !== storyId
+        );
+        autoBuildStoryMapRef.current.delete(storyId);
+        autoBuildErrorJobsRef.current.delete(storyId);
         persistAutoBuildQueue(autoBuildQueueRef.current);
 
-        setAutoBuildState({
-          active: false,
-          storyId: story.id,
-          storyTitle: story.title,
-          completedBlocks: allJobs.length,
-          totalBlocks: allJobs.length,
-          queuedStories: autoBuildQueueRef.current.length,
-          currentTrackTitle: null,
-          currentProvider: lastProvider,
-          failedSegments: [],
-          statusMessage: `“${story.title}” সম্পূর্ণ অডিও প্রস্তুত ও ফোনে সংরক্ষিত হয়েছে (${allJobs.length}/${allJobs.length}) — এখন সরাসরি অফলাইনে শুনতে পারবেন।`,
-          errorMessage: null,
-        });
+        autoBuildNoticeRef.current = `“${story.title}” সম্পূর্ণ অডিও প্রস্তুত ও ফোনে সংরক্ষিত হয়েছে (${allJobs.length}/${allJobs.length}) — এখন সরাসরি অফলাইনে শুনতে পারবেন।`;
+      } finally {
+        autoBuildActiveStoryIdsRef.current.delete(storyId);
+        autoBuildCancelledStoryIdsRef.current.delete(storyId);
+        if (!pausedForRetry) {
+          autoBuildJobsRef.current.delete(storyId);
+        }
+        syncAutoBuildState();
+        if (!autoBuildGlobalCancelRef.current) {
+          window.setTimeout(() => {
+            pumpAutoBuildWorkersRef.current();
+          }, 0);
+        }
       }
-    } finally {
-      autoBuildRunningRef.current = false;
-      autoBuildActiveStoryIdRef.current = null;
+    },
+    [
+      audioLanguage,
+      clearAutoBuildResumeTimer,
+      ensureAutoEnginesReachable,
+      expressive,
+      getSceneCacheKey,
+      syncAutoBuildState,
+      synthesizeAndCacheBlock,
+    ]
+  );
+
+  const pumpAutoBuildWorkers = useCallback(() => {
+    if (autoBuildGlobalCancelRef.current) return;
+    const limit = autoBuildConcurrencyRef.current;
+
+    while (autoBuildActiveStoryIdsRef.current.size < limit) {
+      const nextItem = autoBuildQueueRef.current.find(
+        (item) =>
+          !autoBuildActiveStoryIdsRef.current.has(item.storyId) &&
+          !autoBuildPausedStoryIdsRef.current.has(item.storyId) &&
+          !autoBuildErrorJobsRef.current.has(item.storyId) &&
+          !autoBuildCancelledStoryIdsRef.current.has(item.storyId)
+      );
+      if (!nextItem) break;
+      autoBuildActiveStoryIdsRef.current.add(nextItem.storyId);
+      void runAutoBuildWorkerForStory(nextItem);
     }
-  }, [
-    audioLanguage,
-    clearAutoBuildResumeTimer,
-    expressive,
-    getSceneCacheKey,
-    synthesizeAndCacheBlock,
-  ]);
+
+    syncAutoBuildState();
+  }, [runAutoBuildWorkerForStory, syncAutoBuildState]);
 
   useEffect(() => {
-    processAutoBuildQueueRef.current = processAutoBuildQueue;
-  }, [processAutoBuildQueue]);
+    pumpAutoBuildWorkersRef.current = pumpAutoBuildWorkers;
+  }, [pumpAutoBuildWorkers]);
 
-  const enqueueStoryAudioBuild = useCallback(
+  const setAutoBuildConcurrency = useCallback(
+    (limit: number) => {
+      const next = clampAutoBuildConcurrency(limit);
+      autoBuildConcurrencyRef.current = next;
+      persistAutoBuildConcurrency(next);
+      syncAutoBuildState();
+      if (!autoBuildGlobalCancelRef.current) {
+        pumpAutoBuildWorkers();
+      }
+    },
+    [pumpAutoBuildWorkers, syncAutoBuildState]
+  );
+
+  const enqueueQueueItemInternal = useCallback(
     (
       story: AudioStory,
       onlyTrackIds?: string[],
-      options?: { forceRegenerate?: boolean }
+      forceRegenerate = false
     ) => {
-      const forceRegenerate = Boolean(options?.forceRegenerate);
       autoBuildStoryMapRef.current.set(story.id, story);
+      autoBuildCancelledStoryIdsRef.current.delete(story.id);
+      autoBuildErrorJobsRef.current.delete(story.id);
+      clearAutoBuildResumeTimer(story.id);
+
       const existingIdx = autoBuildQueueRef.current.findIndex(
         (q) => q.storyId === story.id
       );
@@ -4173,12 +4410,41 @@ export function useAudioDramaPlayer(
           createdAt: new Date().toISOString(),
         });
       }
-      persistAutoBuildQueue(autoBuildQueueRef.current);
-      autoBuildCancelRef.current = false;
-      clearAutoBuildResumeTimer();
-      void processAutoBuildQueue();
     },
-    [clearAutoBuildResumeTimer, processAutoBuildQueue]
+    [clearAutoBuildResumeTimer]
+  );
+
+  const enqueueStoryAudioBuild = useCallback(
+    (
+      story: AudioStory,
+      onlyTrackIds?: string[],
+      options?: { forceRegenerate?: boolean }
+    ) => {
+      enqueueQueueItemInternal(
+        story,
+        onlyTrackIds,
+        Boolean(options?.forceRegenerate)
+      );
+      persistAutoBuildQueue(autoBuildQueueRef.current);
+      autoBuildGlobalCancelRef.current = false;
+      autoBuildNoticeRef.current = null;
+      pumpAutoBuildWorkers();
+    },
+    [enqueueQueueItemInternal, pumpAutoBuildWorkers]
+  );
+
+  const enqueueMultipleStoriesAudioBuild = useCallback(
+    (storiesToBuild: AudioStory[]) => {
+      if (storiesToBuild.length === 0) return;
+      for (const story of storiesToBuild) {
+        enqueueQueueItemInternal(story, undefined, false);
+      }
+      persistAutoBuildQueue(autoBuildQueueRef.current);
+      autoBuildGlobalCancelRef.current = false;
+      autoBuildNoticeRef.current = null;
+      pumpAutoBuildWorkers();
+    },
+    [enqueueQueueItemInternal, pumpAutoBuildWorkers]
   );
 
   const resetActiveAudioIfMatching = useCallback(
@@ -4230,38 +4496,45 @@ export function useAudioDramaPlayer(
 
   const cancelAutoBuild = useCallback(
     (targetStoryId?: string) => {
-      clearAutoBuildResumeTimer();
       if (targetStoryId) {
+        clearAutoBuildResumeTimer(targetStoryId);
         autoBuildQueueRef.current = autoBuildQueueRef.current.filter(
           (q) => q.storyId !== targetStoryId
         );
         autoBuildStoryMapRef.current.delete(targetStoryId);
-        persistAutoBuildQueue(autoBuildQueueRef.current);
-        if (autoBuildActiveStoryIdRef.current === targetStoryId) {
-          autoBuildCancelRef.current = true;
+        autoBuildErrorJobsRef.current.delete(targetStoryId);
+        autoBuildJobsRef.current.delete(targetStoryId);
+        if (autoBuildActiveStoryIdsRef.current.has(targetStoryId)) {
+          autoBuildCancelledStoryIdsRef.current.add(targetStoryId);
         }
-      } else {
-        autoBuildCancelRef.current = true;
-        autoBuildQueueRef.current = [];
-        autoBuildStoryMapRef.current.clear();
-        persistAutoBuildQueue([]);
+        persistAutoBuildQueue(autoBuildQueueRef.current);
+        syncAutoBuildState();
+        if (!autoBuildGlobalCancelRef.current) {
+          pumpAutoBuildWorkers();
+        }
+        return;
       }
-      setAutoBuildState(INITIAL_AUTO_BUILD_STATE);
+
+      clearAutoBuildResumeTimer();
+      autoBuildGlobalCancelRef.current = true;
+      autoBuildQueueRef.current = [];
+      autoBuildStoryMapRef.current.clear();
+      autoBuildErrorJobsRef.current.clear();
+      autoBuildJobsRef.current.clear();
+      autoBuildNoticeRef.current = 'অটো অডিও তৈরি বন্ধ করা হয়েছে।';
+      persistAutoBuildQueue([]);
+      syncAutoBuildState();
     },
-    [clearAutoBuildResumeTimer]
+    [clearAutoBuildResumeTimer, pumpAutoBuildWorkers, syncAutoBuildState]
   );
 
   const dismissAutoBuildNotice = useCallback(() => {
-    setAutoBuildState((prev) =>
-      prev.active
-        ? prev
-        : {
-            ...prev,
-            statusMessage: null,
-            errorMessage: null,
-          }
-    );
-  }, []);
+    autoBuildNoticeRef.current = null;
+    if (autoBuildJobsRef.current.size === 0) {
+      autoBuildErrorJobsRef.current.clear();
+    }
+    syncAutoBuildState();
+  }, [syncAutoBuildState]);
 
   // Automatically resume any pending auto-build queue left from a previous session
   useEffect(() => {
@@ -4273,7 +4546,8 @@ export function useAudioDramaPlayer(
     }
     autoBuildBootedRef.current = true;
     const tid = window.setTimeout(() => {
-      void processAutoBuildQueueRef.current();
+      autoBuildGlobalCancelRef.current = false;
+      pumpAutoBuildWorkersRef.current();
     }, 1200);
     return () => window.clearTimeout(tid);
   }, [stories.length]);
@@ -4312,16 +4586,24 @@ export function useAudioDramaPlayer(
     trackIndex,
   ]);
 
-  const retryAutoBuild = useCallback(() => {
-    clearAutoBuildResumeTimer();
-    autoBuildCancelRef.current = false;
-    setAutoBuildState((prev) => ({
-      ...prev,
-      errorMessage: null,
-      statusMessage: null,
-    }));
-    void processAutoBuildQueueRef.current();
-  }, [clearAutoBuildResumeTimer]);
+  const retryAutoBuild = useCallback(
+    (targetStoryId?: string) => {
+      autoBuildGlobalCancelRef.current = false;
+      autoBuildNoticeRef.current = null;
+      if (targetStoryId) {
+        clearAutoBuildResumeTimer(targetStoryId);
+        autoBuildErrorJobsRef.current.delete(targetStoryId);
+        autoBuildCancelledStoryIdsRef.current.delete(targetStoryId);
+      } else {
+        clearAutoBuildResumeTimer();
+        autoBuildErrorJobsRef.current.clear();
+        autoBuildCancelledStoryIdsRef.current.clear();
+      }
+      autoBuildServerCheckedAtRef.current = 0;
+      pumpAutoBuildWorkers();
+    },
+    [clearAutoBuildResumeTimer, pumpAutoBuildWorkers]
+  );
 
   const retryFailedSegmentsOnly = useCallback(
     (story: AudioStory, trackIds?: string[]) => {
@@ -4397,7 +4679,9 @@ export function useAudioDramaPlayer(
     seekTo,
     skipSeconds,
     autoBuildState,
+    setAutoBuildConcurrency,
     enqueueStoryAudioBuild,
+    enqueueMultipleStoriesAudioBuild,
     retryFailedSegmentsOnly,
     regenerateStoryAudio,
     resetActiveAudioIfMatching,

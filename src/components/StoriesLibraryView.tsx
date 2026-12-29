@@ -1,9 +1,11 @@
 import {
   AlertCircle,
   BookOpen,
+  Check,
   Copy,
   Download,
   FileText,
+  Layers,
   Loader2,
   MoreVertical,
   Play,
@@ -55,8 +57,10 @@ interface StoriesLibraryViewProps {
   onDeleteStory: (storyId: string) => void;
   onRestoreBuiltinStories?: () => void;
   onGenerateStoryAudio?: (story: AudioStory) => void;
+  onGenerateMultipleStories?: (stories: AudioStory[]) => void;
   onRegenerateStoryAudio?: (story: AudioStory) => void;
   onCancelAutoBuild?: (storyId: string) => void;
+  onChangeAutoBuildConcurrency?: (limit: 1 | 2 | 3) => void;
 }
 
 function formatClock(seconds: number): string {
@@ -85,8 +89,10 @@ export function StoriesLibraryView({
   onDeleteStory,
   onRestoreBuiltinStories,
   onGenerateStoryAudio,
+  onGenerateMultipleStories,
   onRegenerateStoryAudio,
   onCancelAutoBuild,
+  onChangeAutoBuildConcurrency,
 }: StoriesLibraryViewProps) {
   const [menuStory, setMenuStory] = useState<AudioStory | null>(null);
   const [scriptModalStory, setScriptModalStory] = useState<AudioStory | null>(
@@ -95,11 +101,70 @@ export function StoriesLibraryView({
   const [confirmDeleteStory, setConfirmDeleteStory] =
     useState<AudioStory | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<{
     text: string;
     retry?: () => void;
   } | null>(null);
+
+  const activeJobsById = useMemo(() => {
+    const map = new Map<
+      string,
+      NonNullable<AutoBuildState['activeJobs']>[number]
+    >();
+    for (const job of autoBuildState?.activeJobs ?? []) {
+      map.set(job.storyId, job);
+    }
+    return map;
+  }, [autoBuildState?.activeJobs]);
+
+  const errorJobsById = useMemo(() => {
+    const map = new Map<
+      string,
+      NonNullable<AutoBuildState['errorJobs']>[number]
+    >();
+    for (const job of autoBuildState?.errorJobs ?? []) {
+      map.set(job.storyId, job);
+    }
+    return map;
+  }, [autoBuildState?.errorJobs]);
+
+  const queuedIdSet = useMemo(
+    () => new Set(autoBuildState?.queuedStoryIds ?? []),
+    [autoBuildState?.queuedStoryIds]
+  );
+
+  const concurrencyLimit = autoBuildState?.concurrencyLimit ?? 2;
+
+  const toggleSelectStory = (storyId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(storyId)) {
+        next.delete(storyId);
+      } else {
+        next.add(storyId);
+      }
+      return next;
+    });
+  };
+
+  const handleStartMultiBuild = () => {
+    const targets = stories.filter((s) => selectedIds.has(s.id));
+    if (targets.length === 0) return;
+    if (onGenerateMultipleStories) {
+      onGenerateMultipleStories(targets);
+    } else if (onGenerateStoryAudio) {
+      for (const s of targets) onGenerateStoryAudio(s);
+    }
+    setMultiSelectMode(false);
+    setSelectedIds(new Set());
+    setErrorMsg(null);
+    setStatusMsg(
+      `${targets.length}টি গল্প একসাথে অডিও তৈরির তালিকায় যুক্ত হয়েছে (একসময়ে ${concurrencyLimit}টি করে চলবে)`
+    );
+  };
 
   const filteredStories = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -153,7 +218,13 @@ export function StoriesLibraryView({
   const menuStoryStats = menuStory ? storageByStory.get(menuStory.id) : undefined;
   const menuStoryMeta = useMemo(() => {
     if (!menuStory) {
-      return { totalBlocks: 0, cachedBlocks: 0, isReady: false, isBuilding: false };
+      return {
+        totalBlocks: 0,
+        cachedBlocks: 0,
+        isReady: false,
+        isBuilding: false,
+        isQueued: false,
+      };
     }
     const effectiveVoice = inferStoryDefaultVoice(menuStory);
     let totalBlocks = 0;
@@ -174,10 +245,12 @@ export function StoriesLibraryView({
       cachedBlocks,
       isReady: totalBlocks > 0 && cachedBlocks >= totalBlocks,
       isBuilding:
-        Boolean(autoBuildState?.active) &&
-        autoBuildState?.storyId === menuStory.id,
+        activeJobsById.has(menuStory.id) ||
+        (Boolean(autoBuildState?.active) &&
+          autoBuildState?.storyId === menuStory.id),
+      isQueued: queuedIdSet.has(menuStory.id),
     };
-  }, [autoBuildState, byTrackId, menuStory]);
+  }, [activeJobsById, autoBuildState, byTrackId, menuStory, queuedIdSet]);
 
   const menuHasHistory = menuStory ? Boolean(playbackHistory[menuStory.id]) : false;
 
@@ -212,18 +285,121 @@ export function StoriesLibraryView({
         </div>
       </div>
 
-      {/* Slim Search Bar */}
-      {stories.length > 3 && (
-        <div className="relative max-w-md">
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--gb-text-muted)]" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="গল্প খুঁজুন"
-            aria-label="গল্প খুঁজুন"
-            className="gb-text-body min-h-[46px] w-full rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] pr-4 pl-10 text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] focus:border-[var(--gb-accent)] focus:outline-none"
-          />
+      {/* Slim Search + Multi-story Audio Build Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        {stories.length > 3 && (
+          <div className="relative min-w-[200px] flex-1 max-w-md">
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--gb-text-muted)]" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="গল্প খুঁজুন"
+              aria-label="গল্প খুঁজুন"
+              className="gb-text-body min-h-[44px] w-full rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] pr-4 pl-10 text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] focus:border-[var(--gb-accent)] focus:outline-none"
+            />
+          </div>
+        )}
+
+        {(onGenerateMultipleStories || onGenerateStoryAudio) &&
+          stories.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {onChangeAutoBuildConcurrency && (
+                <div
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] p-1"
+                  aria-label="একসাথে কয়টি গল্পের অডিও তৈরি হবে"
+                >
+                  <span className="gb-text-meta px-1.5 font-medium text-[var(--gb-text-muted)]">
+                    একসাথে:
+                  </span>
+                  {([1, 2, 3] as const).map((n) => {
+                    const active = concurrencyLimit === n;
+                    const label = n === 1 ? '১টি' : n === 2 ? '২টি' : '৩টি';
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => onChangeAutoBuildConcurrency(n)}
+                        className={`gb-text-meta gb-btn-press min-h-[32px] cursor-pointer rounded-lg px-2.5 font-bold ${
+                          active
+                            ? 'bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                            : 'text-[var(--gb-text-secondary)] hover:bg-[var(--gb-surface-alt)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMultiSelectMode((prev) => {
+                    if (prev) setSelectedIds(new Set());
+                    return !prev;
+                  });
+                }}
+                className={`gb-text-meta gb-btn-press inline-flex min-h-[42px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 font-semibold ${
+                  multiSelectMode
+                    ? 'border-[var(--gb-accent)] bg-[var(--gb-accent-soft)] text-[var(--gb-accent)]'
+                    : 'border-[var(--gb-border)] bg-[var(--gb-surface)] text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)]'
+                }`}
+              >
+                <Layers className="h-4 w-4" />
+                <span>{multiSelectMode ? 'বাছাই শেষ' : 'মাল্টি অডিও'}</span>
+              </button>
+            </div>
+          )}
+      </div>
+
+      {/* Multi-Select Batch Action Bar */}
+      {multiSelectMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--gb-accent)]/40 bg-[var(--gb-surface)] px-4 py-3">
+          <div className="flex items-center gap-3">
+            <span className="gb-text-meta font-bold text-[var(--gb-text)] tabular-nums">
+              {selectedIds.size}টি গল্প নির্বাচিত
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedIds.size === filteredStories.length) {
+                  setSelectedIds(new Set());
+                } else {
+                  setSelectedIds(new Set(filteredStories.map((s) => s.id)));
+                }
+              }}
+              className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-accent)]"
+            >
+              {selectedIds.size === filteredStories.length &&
+              filteredStories.length > 0
+                ? 'সব বাদ দিন'
+                : 'সব বাছুন'}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setMultiSelectMode(false);
+                setSelectedIds(new Set());
+              }}
+              className="gb-text-meta min-h-[38px] cursor-pointer rounded-xl border border-[var(--gb-border)] px-3 font-semibold text-[var(--gb-text-muted)]"
+            >
+              বাতিল
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={handleStartMultiBuild}
+              className="gb-text-meta gb-btn-press inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-3.5 font-bold text-[var(--gb-accent-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>অডিও তৈরি ({selectedIds.size})</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -301,18 +477,43 @@ export function StoriesLibraryView({
         <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 sm:gap-x-6 lg:grid-cols-4">
           {filteredStories.map((story) => {
             const isCurrent = story.id === activeStoryId;
+            const isSelected = selectedIds.has(story.id);
+            const activeJob = activeJobsById.get(story.id);
+            const errorJob = errorJobsById.get(story.id);
+            const isQueued = !activeJob && !errorJob && queuedIdSet.has(story.id);
+            const jobPct =
+              activeJob && activeJob.totalBlocks > 0
+                ? Math.min(
+                    100,
+                    Math.round(
+                      (activeJob.completedBlocks / activeJob.totalBlocks) * 100
+                    )
+                  )
+                : 0;
             const theme = getStoryTheme(story);
             return (
               <article key={story.id} className="group flex flex-col">
                 <div className="relative">
                   <button
                     type="button"
-                    onClick={() => onPlayStory(story.id)}
-                    aria-label={`${story.title} শুনুন`}
+                    onClick={() => {
+                      if (multiSelectMode) {
+                        toggleSelectStory(story.id);
+                      } else {
+                        onPlayStory(story.id);
+                      }
+                    }}
+                    aria-label={
+                      multiSelectMode
+                        ? `${story.title} নির্বাচন করুন`
+                        : `${story.title} শুনুন`
+                    }
                     className={`block aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-2xl border bg-[var(--gb-surface-alt)] shadow-[var(--gb-shadow-soft)] transition-transform duration-200 active:scale-[0.98] ${
-                      isCurrent
+                      multiSelectMode && isSelected
                         ? 'border-[var(--gb-accent)] ring-2 ring-[var(--gb-accent)]'
-                        : 'border-[var(--gb-border)]'
+                        : isCurrent
+                          ? 'border-[var(--gb-accent)] ring-2 ring-[var(--gb-accent)]'
+                          : 'border-[var(--gb-border)]'
                     }`}
                   >
                     {theme.coverUrl ? (
@@ -337,25 +538,79 @@ export function StoriesLibraryView({
                     )}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setMenuStory(story)}
-                    aria-label={`${story.title} আরও অপশন`}
-                    className="absolute top-2 right-2 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-xs hover:bg-black/70"
-                  >
-                    <MoreVertical className="h-4 w-4" />
-                  </button>
+                  {/* Top-left: Multi-select checkbox OR live build/queue badge */}
+                  {multiSelectMode ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleSelectStory(story.id)}
+                      aria-label={
+                        isSelected
+                          ? `${story.title} বাদ দিন`
+                          : `${story.title} বাছুন`
+                      }
+                      className={`absolute top-2 left-2 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border-2 shadow-sm ${
+                        isSelected
+                          ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                          : 'border-white/90 bg-black/45 text-transparent backdrop-blur-xs'
+                      }`}
+                    >
+                      <Check className="h-4 w-4 stroke-[3]" />
+                    </button>
+                  ) : activeJob ? (
+                    <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-1 text-[11px] font-bold text-white backdrop-blur-xs tabular-nums">
+                      <Loader2 className="h-3 w-3 animate-spin text-[var(--gb-accent)]" />
+                      <span>
+                        {activeJob.completedBlocks}/{activeJob.totalBlocks}
+                      </span>
+                    </span>
+                  ) : isQueued ? (
+                    <span className="absolute top-2 left-2 inline-flex items-center rounded-full bg-black/65 px-2 py-1 text-[11px] font-semibold text-white backdrop-blur-xs">
+                      লাইনে আছে
+                    </span>
+                  ) : errorJob ? (
+                    <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-[var(--gb-danger)]/90 px-2 py-1 text-[11px] font-semibold text-white">
+                      <AlertCircle className="h-3 w-3" />
+                      <span>ব্যর্থ</span>
+                    </span>
+                  ) : null}
+
+                  {/* Bottom progress bar overlay while building */}
+                  {activeJob && (
+                    <div className="pointer-events-none absolute inset-x-2 bottom-2 h-1.5 overflow-hidden rounded-full bg-black/55 backdrop-blur-xs">
+                      <div
+                        className="h-full rounded-full bg-[var(--gb-accent)] transition-all duration-300"
+                        style={{ width: `${jobPct}%` }}
+                      />
+                    </div>
+                  )}
+
+                  {!multiSelectMode && (
+                    <button
+                      type="button"
+                      onClick={() => setMenuStory(story)}
+                      aria-label={`${story.title} আরও অপশন`}
+                      className="absolute top-2 right-2 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-xs hover:bg-black/70"
+                    >
+                      <MoreVertical className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
 
                 {/* Below Cover: ONLY Story Title & Episode Count */}
                 <button
                   type="button"
-                  onClick={() => onPlayStory(story.id)}
+                  onClick={() => {
+                    if (multiSelectMode) {
+                      toggleSelectStory(story.id);
+                    } else {
+                      onPlayStory(story.id);
+                    }
+                  }}
                   className="mt-2.5 cursor-pointer text-left"
                 >
                   <h2
                     className={`gb-text-body truncate font-serif font-bold ${
-                      isCurrent
+                      isCurrent || (multiSelectMode && isSelected)
                         ? 'text-[var(--gb-accent)]'
                         : 'text-[var(--gb-text)]'
                     }`}
@@ -438,7 +693,7 @@ export function StoriesLibraryView({
                 <span>ভয়েস স্টুডিও</span>
               </button>
 
-              {menuStoryMeta.isBuilding ? (
+              {menuStoryMeta.isBuilding || menuStoryMeta.isQueued ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -448,8 +703,14 @@ export function StoriesLibraryView({
                   }}
                   className="gb-text-body gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-danger)]/50 bg-[var(--gb-danger-soft)] font-semibold text-[var(--gb-danger)]"
                 >
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>থামান</span>
+                  {menuStoryMeta.isBuilding ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <X className="h-4 w-4" />
+                  )}
+                  <span>
+                    {menuStoryMeta.isBuilding ? 'থামান' : 'লাইন থেকে সরান'}
+                  </span>
                 </button>
               ) : (
                 <>

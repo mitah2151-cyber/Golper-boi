@@ -702,85 +702,154 @@ export default function App() {
           </button>
         </div>
 
-        {/* Concise One-line Background Audio Strip */}
+        {/* Concise Background Audio Strip (Single or Multi-story Concurrent) */}
         {(player.autoBuildState.active ||
+          player.autoBuildState.errorJobs.length > 0 ||
           player.autoBuildState.statusMessage ||
           player.autoBuildState.errorMessage) && (
           <div className="border-t border-[var(--gb-border)] bg-[var(--gb-surface)] px-4 py-2 sm:px-6">
-            <div className="mx-auto max-w-6xl">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  {player.autoBuildState.active ? (
-                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--gb-accent)]" />
-                  ) : player.autoBuildState.errorMessage ? (
-                    <X className="h-4 w-4 shrink-0 text-[var(--gb-danger)]" />
-                  ) : (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--gb-success)]" />
+            <div className="mx-auto max-w-6xl space-y-2">
+              {player.autoBuildState.activeJobs.length > 0 ? (
+                <>
+                  {player.autoBuildState.activeJobs.length > 1 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="gb-text-meta font-semibold text-[var(--gb-text-secondary)] tabular-nums">
+                        একসাথে {player.autoBuildState.activeJobs.length}টি গল্পের অডিও তৈরি হচ্ছে
+                        {player.autoBuildState.queuedStories > 0
+                          ? ` · লাইনে ${player.autoBuildState.queuedStories}টি`
+                          : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => player.cancelAutoBuild()}
+                        className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-danger)]"
+                      >
+                        সব বাতিল
+                      </button>
+                    </div>
                   )}
-                  <span
-                    className={`gb-text-meta truncate font-medium ${
-                      player.autoBuildState.errorMessage
-                        ? 'text-[var(--gb-danger)]'
-                        : 'text-[var(--gb-text)]'
-                    }`}
-                  >
-                    {player.autoBuildState.errorMessage
-                      ? 'অডিও তৈরি হয়নি'
-                      : player.autoBuildState.statusMessage
-                        ? player.autoBuildState.statusMessage
-                        : `${player.autoBuildState.storyTitle ?? 'অডিও'} (${player.autoBuildState.completedBlocks}/${player.autoBuildState.totalBlocks})`}
-                  </span>
-                </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  {player.autoBuildState.errorMessage && (
-                    <button
-                      type="button"
-                      onClick={() => player.retryAutoBuild()}
-                      className="gb-text-meta gb-btn-press inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 font-bold text-[var(--gb-accent-fg)]"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      <span>আবার চেষ্টা</span>
-                    </button>
-                  )}
-                  {player.autoBuildState.active ? (
-                    <button
-                      type="button"
-                      onClick={() => player.cancelAutoBuild()}
-                      className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-danger)]"
-                    >
-                      বাতিল
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => player.dismissAutoBuildNotice()}
-                      className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-text-muted)]"
-                    >
-                      বন্ধ
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {player.autoBuildState.active &&
-                player.autoBuildState.totalBlocks > 0 && (
-                  <div className="relative mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--gb-border)]">
-                    <div
-                      className="gb-progress-shimmer relative h-full rounded-full bg-[var(--gb-accent)] transition-all duration-300"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          Math.round(
-                            (player.autoBuildState.completedBlocks /
-                              player.autoBuildState.totalBlocks) *
-                              100
+                  {player.autoBuildState.activeJobs.map((job) => {
+                    const pct =
+                      job.totalBlocks > 0
+                        ? Math.min(
+                            100,
+                            Math.round(
+                              (job.completedBlocks / job.totalBlocks) * 100
+                            )
                           )
-                        )}%`,
-                      }}
-                    />
+                        : 0;
+                    const singleRow =
+                      player.autoBuildState.activeJobs.length === 1;
+                    return (
+                      <div key={job.storyId}>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--gb-accent)]" />
+                            <span className="gb-text-meta truncate font-medium text-[var(--gb-text)] tabular-nums">
+                              {job.statusMessage
+                                ? `${job.storyTitle} — ${job.statusMessage}`
+                                : `${job.storyTitle} (${job.completedBlocks}/${job.totalBlocks})`}
+                              {singleRow &&
+                              player.autoBuildState.queuedStories > 0
+                                ? ` · লাইনে ${player.autoBuildState.queuedStories}টি`
+                                : ''}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              singleRow &&
+                              player.autoBuildState.queuedStories === 0
+                                ? player.cancelAutoBuild()
+                                : player.cancelAutoBuild(job.storyId)
+                            }
+                            aria-label={`${job.storyTitle} বাতিল`}
+                            className="gb-text-meta shrink-0 cursor-pointer font-semibold text-[var(--gb-danger)]"
+                          >
+                            বাতিল
+                          </button>
+                        </div>
+                        {job.totalBlocks > 0 && (
+                          <div className="relative mt-1 h-1 w-full overflow-hidden rounded-full bg-[var(--gb-border)]">
+                            <div
+                              className="gb-progress-shimmer relative h-full rounded-full bg-[var(--gb-accent)] transition-all duration-300"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              ) : player.autoBuildState.errorJobs.length > 0 ||
+                player.autoBuildState.errorMessage ? (
+                <div className="space-y-1.5">
+                  {(player.autoBuildState.errorJobs.length > 0
+                    ? player.autoBuildState.errorJobs
+                    : [
+                        {
+                          storyId: player.autoBuildState.storyId ?? 'err',
+                          storyTitle:
+                            player.autoBuildState.storyTitle ?? 'অডিও',
+                          completedBlocks:
+                            player.autoBuildState.completedBlocks,
+                          totalBlocks: player.autoBuildState.totalBlocks,
+                          errorMessage: player.autoBuildState.errorMessage,
+                        },
+                      ]
+                  ).map((job) => (
+                    <div
+                      key={job.storyId}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <X className="h-4 w-4 shrink-0 text-[var(--gb-danger)]" />
+                        <span className="gb-text-meta truncate font-medium text-[var(--gb-danger)]">
+                          {job.storyTitle}: অডিও তৈরি হয়নি
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            player.retryAutoBuild(
+                              job.storyId === 'err' ? undefined : job.storyId
+                            )
+                          }
+                          className="gb-text-meta gb-btn-press inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 font-bold text-[var(--gb-accent-fg)]"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          <span>আবার চেষ্টা</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => player.dismissAutoBuildNotice()}
+                          className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-text-muted)]"
+                        >
+                          বন্ধ
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : player.autoBuildState.statusMessage ? (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--gb-success)]" />
+                    <span className="gb-text-meta truncate font-medium text-[var(--gb-text)]">
+                      {player.autoBuildState.statusMessage}
+                    </span>
                   </div>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => player.dismissAutoBuildNotice()}
+                    className="gb-text-meta shrink-0 cursor-pointer font-semibold text-[var(--gb-text-muted)]"
+                  >
+                    বন্ধ
+                  </button>
+                </div>
+              ) : null}
             </div>
           </div>
         )}
@@ -942,10 +1011,16 @@ export default function App() {
                 onGenerateStoryAudio={(story) =>
                   player.enqueueStoryAudioBuild(story)
                 }
+                onGenerateMultipleStories={(selectedStories) =>
+                  player.enqueueMultipleStoriesAudioBuild(selectedStories)
+                }
                 onRegenerateStoryAudio={(story) =>
                   void player.regenerateStoryAudio(story)
                 }
                 onCancelAutoBuild={(storyId) => player.cancelAutoBuild(storyId)}
+                onChangeAutoBuildConcurrency={(limit) =>
+                  player.setAutoBuildConcurrency(limit)
+                }
               />
             ) : activeTab === 'backup' ? (
               <BackupStorageView
