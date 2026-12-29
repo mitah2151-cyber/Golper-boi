@@ -8,6 +8,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Square,
   Trash2,
   Upload,
@@ -63,6 +64,16 @@ import {
   STORY_CATEGORIES,
   type StoryCategory,
 } from '../utils/storyThemes';
+import {
+  autoMatchDirectorSfxForTrack,
+  getCategoryLabelBn,
+  getEpisodeSfxCap,
+  getPlacementLabelBn,
+  planDirectorSfxForTrack,
+} from '../services/sfxDirector';
+import { loadAudioPolishPrefs } from '../services/userLibraryService';
+import { formatSfxDuration } from '../services/openverseSfxService';
+import { EmotionDirectorEditor } from './EmotionDirectorEditor';
 import { OpenverseSfxPicker } from './OpenverseSfxPicker';
 
 interface AddStoryModalProps {
@@ -91,7 +102,7 @@ interface AddStoryModalProps {
   onRetryFailed?: (story: AudioStory) => void;
 }
 
-type StudioTab = 'script' | 'sfx' | 'characters' | 'episodes';
+type StudioTab = 'script' | 'director' | 'sfx' | 'characters' | 'episodes';
 
 const VOICE_OPTIONS: Array<{
   value: PrebuiltVoiceName;
@@ -300,6 +311,8 @@ export function AddStoryModal({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [sfxAttachNotice, setSfxAttachNotice] = useState<string | null>(null);
+  const [directorBusy, setDirectorBusy] = useState(false);
+  const [directorProgress, setDirectorProgress] = useState<string | null>(null);
 
   const stopPreviewAudio = () => {
     if (previewAudioRef.current) {
@@ -968,6 +981,7 @@ export function AddStoryModal({
             {(
               [
                 { id: 'characters', label: 'চরিত্র ও ভয়েস' },
+                { id: 'director', label: 'ডিরেক্টর ও আবেগ' },
                 { id: 'episodes', label: 'পর্ব ও জেনারেট' },
                 { id: 'sfx', label: 'SFX সাউন্ড' },
                 {
@@ -1385,6 +1399,58 @@ export function AddStoryModal({
             )}
 
             {/* EDIT MODE TAB 3: OPENVERSE SFX METADATA REFERENCES */}
+            {/* EDIT MODE TAB: EMOTION DIRECTOR (LINE-BY-LINE EMOTION EDITOR) */}
+            {isEditMode && studioTab === 'director' && selectedTrack && editingStory && (
+              <EmotionDirectorEditor
+                track={selectedTrack}
+                tracks={editableTracks}
+                selectedTrackIdx={selectedTrackIdx}
+                onSelectTrackIdx={setSelectedTrackIdx}
+                characters={characterDrafts}
+                isBuiltIn={isBuiltInEdit}
+                onUpdateTrackCues={(trackId, nextCues) => {
+                  setEditableTracks((prev) =>
+                    prev.map((tr) =>
+                      tr.id === trackId ? { ...tr, cues: nextCues } : tr
+                    )
+                  );
+                }}
+                onUpdateCharacters={(nextChars) => {
+                  setCharacterDrafts(nextChars);
+                  setCharactersChanged(true);
+                }}
+                onSaveAndRegenerate={async (trackId) => {
+                  const updatedStory: AudioStory = {
+                    ...editingStory,
+                    title: title.trim() || editingStory.title,
+                    author: author.trim() || editingStory.author || 'অজানা লেখক',
+                    description: description.trim() || editingStory.description,
+                    category,
+                    coverImage: coverImage ?? undefined,
+                    subtitle: `${editableTracks.length} পর্বের অডিওবুক`,
+                    defaultVoice: voice,
+                    characterDirections:
+                      characterDrafts.length > 0
+                        ? characterDrafts
+                        : editingStory.characterDirections,
+                    tracks: editableTracks.map((tr, idx) => ({
+                      ...tr,
+                      number: idx + 1,
+                    })),
+                  };
+                  await finalizeStoryUpdate(
+                    updatedStory,
+                    [trackId],
+                    voiceLocksDraft,
+                    false
+                  );
+                  if (onGenerateTracks) {
+                    onGenerateTracks(updatedStory, [trackId], true);
+                  }
+                }}
+              />
+            )}
+
             {isEditMode && studioTab === 'sfx' && selectedTrack && (
               <div className="space-y-4">
                 <div>
@@ -1412,6 +1478,242 @@ export function AddStoryModal({
                     {sfxAttachNotice}
                   </p>
                 )}
+
+                {/* Director SFX Auto-Plan & Per-Episode Review List */}
+                {(() => {
+                  const sfxLevel = loadAudioPolishPrefs().sfxLevel;
+                  const levelLabel =
+                    sfxLevel === 'off'
+                      ? 'বন্ধ'
+                      : sfxLevel === 'medium'
+                        ? 'মাঝারি'
+                        : 'কম';
+                  const epCap = getEpisodeSfxCap(
+                    selectedTrack.estimatedSeconds ||
+                      Math.max(60, selectedTrack.cues.length * 6),
+                    sfxLevel
+                  );
+                  const planned = planDirectorSfxForTrack(selectedTrack, sfxLevel);
+                  const refs = selectedTrack.sfxRefs ?? [];
+
+                  const handleRunDirectorSfx = async () => {
+                    if (directorBusy) return;
+                    if (sfxLevel === 'off') {
+                      setSfxAttachNotice(
+                        'সেটিংসে "SFX মাত্রা" এখন বন্ধ আছে। কম বা মাঝারি করে আবার চেষ্টা করুন।'
+                      );
+                      return;
+                    }
+                    setDirectorBusy(true);
+                    setSfxAttachNotice(null);
+                    setDirectorProgress('স্ক্রিপ্ট বিশ্লেষণ হচ্ছে...');
+                    try {
+                      const summary = await autoMatchDirectorSfxForTrack(
+                        selectedTrack,
+                        sfxLevel,
+                        (_done, _total, label) => setDirectorProgress(label)
+                      );
+                      if (summary.plannedCount === 0) {
+                        setSfxAttachNotice(
+                          'এই পর্বে স্পষ্ট শোনা যায় এমন ঘটনা, দৃশ্য বদল বা পরিবেশের ইঙ্গিত নেই — অপ্রয়োজনীয় SFX বসানো হয়নি।'
+                        );
+                      } else {
+                        setEditableTracks((prev) =>
+                          prev.map((tr, idx) =>
+                            idx === selectedTrackIdx
+                              ? { ...tr, sfxRefs: summary.sfxRefs }
+                              : tr
+                          )
+                        );
+                        setSfxAttachNotice(
+                          summary.rateLimited
+                            ? summary.errorMessage ||
+                              'Openverse সীমা শেষ হয়েছে (429)। পাওয়া ক্লিপগুলো রাখা হয়েছে।'
+                            : `${summary.plannedCount}টি পরিকল্পনার মধ্যে ${summary.matchedCount}টি উপযুক্ত ছোট ক্লিপ যুক্ত হয়েছে${
+                                summary.skippedNoMatch > 0
+                                  ? ` (${summary.skippedNoMatch}টির মানানসই ক্লিপ না পাওয়ায় বাদ দেওয়া হয়েছে)`
+                                  : ''
+                              }।`
+                        );
+                      }
+                    } finally {
+                      setDirectorBusy(false);
+                      setDirectorProgress(null);
+                    }
+                  };
+
+                  return (
+                    <div className="space-y-3 rounded-2xl border border-[var(--gb-border)] bg-[var(--gb-surface)] p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[var(--gb-text)]">
+                            ডিরেক্টর SFX তালিকা
+                          </p>
+                          <p className="text-xs text-[var(--gb-text-muted)] tabular-nums">
+                            মাত্রা: {levelLabel} · সর্বোচ্চ {epCap}টি ঘটনা · প্রস্তাবিত:{' '}
+                            {planned.length}টি
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={directorBusy || sfxLevel === 'off'}
+                          onClick={() => void handleRunDirectorSfx()}
+                          className="gb-btn-press inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-3 text-xs font-bold text-[var(--gb-accent-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {directorBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {directorBusy
+                              ? 'খোঁজা হচ্ছে...'
+                              : 'ডিরেক্টর SFX সাজান'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {directorProgress && (
+                        <p className="text-xs font-medium text-[var(--gb-accent)]">
+                          {directorProgress}
+                        </p>
+                      )}
+
+                      {refs.length > 0 && (
+                        <div className="divide-y divide-[var(--gb-border)] overflow-hidden rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]">
+                          {refs.map((ref, refIdx) => {
+                            const isEnabled = ref.enabled !== false;
+                            return (
+                              <div
+                                key={`${ref.id}_${ref.cueId ?? ''}_${refIdx}`}
+                                className={`space-y-1.5 px-3 py-2.5 ${
+                                  isEnabled ? '' : 'opacity-55'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="truncate text-xs font-bold text-[var(--gb-text)]">
+                                      {ref.labelBn || ref.title || ref.slot || 'SFX'}{' '}
+                                      {ref.keyword && (
+                                        <span className="font-mono font-normal text-[var(--gb-text-muted)]">
+                                          ({ref.keyword})
+                                        </span>
+                                      )}
+                                    </p>
+                                    <p className="text-[11px] text-[var(--gb-text-secondary)]">
+                                      {getCategoryLabelBn(ref.category)} ·{' '}
+                                      {getPlacementLabelBn(ref.placement)} ·{' '}
+                                      {formatSfxDuration(ref.durationMs)} ·{' '}
+                                      {ref.license}
+                                    </p>
+                                    <p className="truncate text-[11px] text-[var(--gb-text-muted)]">
+                                      স্রষ্টা: {ref.creator || ref.credit}
+                                    </p>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditableTracks((prev) =>
+                                          prev.map((tr, idx) => {
+                                            if (idx !== selectedTrackIdx) return tr;
+                                            return {
+                                              ...tr,
+                                              sfxRefs: (tr.sfxRefs ?? []).map(
+                                                (item, i) =>
+                                                  i === refIdx
+                                                    ? {
+                                                        ...item,
+                                                        enabled:
+                                                          item.enabled === false,
+                                                      }
+                                                    : item
+                                              ),
+                                            };
+                                          })
+                                        );
+                                      }}
+                                      className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-bold ${
+                                        isEnabled
+                                          ? 'border-[var(--gb-accent)] bg-[var(--gb-accent-soft)] text-[var(--gb-accent)]'
+                                          : 'border-[var(--gb-border)] bg-[var(--gb-surface)] text-[var(--gb-text-muted)]'
+                                      }`}
+                                    >
+                                      {isEnabled ? 'রাখা' : 'বাদ'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label="SFX মুছুন"
+                                      onClick={() => {
+                                        setEditableTracks((prev) =>
+                                          prev.map((tr, idx) => {
+                                            if (idx !== selectedTrackIdx) return tr;
+                                            return {
+                                              ...tr,
+                                              sfxRefs: (tr.sfxRefs ?? []).filter(
+                                                (_, i) => i !== refIdx
+                                              ),
+                                            };
+                                          })
+                                        );
+                                      }}
+                                      className="cursor-pointer rounded-lg px-2 py-1 text-[11px] font-bold text-[var(--gb-danger)] hover:bg-[var(--gb-danger-soft)]"
+                                    >
+                                      মুছুন
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {ref.category !== 'ambience' && (
+                                  <div className="flex items-center gap-1.5">
+                                    {(
+                                      ['before', 'between', 'after'] as const
+                                    ).map((pl) => {
+                                      const activePl =
+                                        (ref.placement ?? 'after') === pl;
+                                      return (
+                                        <button
+                                          key={pl}
+                                          type="button"
+                                          onClick={() => {
+                                            setEditableTracks((prev) =>
+                                              prev.map((tr, idx) => {
+                                                if (idx !== selectedTrackIdx) {
+                                                  return tr;
+                                                }
+                                                return {
+                                                  ...tr,
+                                                  sfxRefs: (
+                                                    tr.sfxRefs ?? []
+                                                  ).map((item, i) =>
+                                                    i === refIdx
+                                                      ? { ...item, placement: pl }
+                                                      : item
+                                                  ),
+                                                };
+                                              })
+                                            );
+                                          }}
+                                          className={`cursor-pointer rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                                            activePl
+                                              ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                                              : 'border-[var(--gb-border)] text-[var(--gb-text-muted)]'
+                                          }`}
+                                        >
+                                          {getPlacementLabelBn(pl)}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <OpenverseSfxPicker
                   mode="track"

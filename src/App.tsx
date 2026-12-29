@@ -19,8 +19,14 @@ import { AudioPlayerShell } from './components/AudioPlayerShell';
 import { BackupStorageView } from './components/BackupStorageView';
 import { BookSplashScreen } from './components/BookSplashScreen';
 import { MiniPlayer } from './components/MiniPlayer';
+import { PreBuildConfirmSheet } from './components/PreBuildConfirmSheet';
 import { SettingsView, type ThemeMode } from './components/SettingsView';
 import { StoriesLibraryView } from './components/StoriesLibraryView';
+import {
+  estimateAudioGeneration,
+  type GenerationEstimate,
+  getEngineDisplayLabel,
+} from './services/creditSaver';
 import { getAppStrings } from './data/i18n';
 import type { UiLanguageCode } from './data/languages';
 import type { AudioStory } from './data/madamTypes';
@@ -68,6 +74,7 @@ import {
   ensureStoryVoiceLocks,
   removeStoryVoiceLocks,
 } from './services/voiceLockService';
+import { deleteBookmarksForStory } from './services/userLibraryService';
 
 type AppTab = 'player' | 'library' | 'backup' | 'settings';
 
@@ -222,6 +229,10 @@ export default function App() {
   );
   const [byStory, setByStory] = useState<StoryStorageBreakdown[]>([]);
   const [byTrackId, setByTrackId] = useState<Map<string, number>>(new Map());
+  const [pendingBuild, setPendingBuild] = useState<{
+    estimate: GenerationEstimate;
+    run: () => void;
+  } | null>(null);
 
   const strings = useMemo(() => getAppStrings(uiLanguage), [uiLanguage]);
 
@@ -466,6 +477,91 @@ export default function App() {
     [byStory]
   );
 
+  const requestBuildWithEstimate = useCallback(
+    (
+      story: AudioStory,
+      options?: {
+        trackIds?: string[];
+        forceRegenerate?: boolean;
+        run?: () => void;
+      }
+    ) => {
+      const activeEngine =
+        player.voiceSourcePreference === 'device'
+          ? 'auto'
+          : player.voiceSourcePreference;
+      const estimate = estimateAudioGeneration({
+        story,
+        trackIds: options?.trackIds,
+        cachedBlockCountByTrackId: byTrackId,
+        engine: activeEngine,
+        lang: player.audioLanguage,
+        forceRegenerate: options?.forceRegenerate,
+      });
+      const runAction =
+        options?.run ??
+        (() => {
+          if (options?.forceRegenerate) {
+            void player.regenerateStoryAudio(story, options?.trackIds);
+          } else {
+            player.enqueueStoryAudioBuild(story, options?.trackIds);
+          }
+        });
+      setPendingBuild({ estimate, run: runAction });
+    },
+    [byTrackId, player]
+  );
+
+  const requestMultiStoryBuildWithEstimate = useCallback(
+    (selectedStories: AudioStory[]) => {
+      if (selectedStories.length === 0) return;
+      const activeEngine =
+        player.voiceSourcePreference === 'device'
+          ? 'auto'
+          : player.voiceSourcePreference;
+      let totalLines = 0;
+      let cachedLines = 0;
+      let pendingLines = 0;
+      let pendingChars = 0;
+      let trackCount = 0;
+      const trackTitles: string[] = [];
+      for (const s of selectedStories) {
+        const est = estimateAudioGeneration({
+          story: s,
+          cachedBlockCountByTrackId: byTrackId,
+          engine: activeEngine,
+          lang: player.audioLanguage,
+        });
+        totalLines += est.totalLines;
+        cachedLines += est.cachedLines;
+        pendingLines += est.pendingLines;
+        pendingChars += est.pendingChars;
+        trackCount += est.trackCount;
+        trackTitles.push(...est.trackTitles);
+      }
+      setPendingBuild({
+        estimate: {
+          storyTitle:
+            selectedStories.length === 1
+              ? selectedStories[0].title
+              : `${selectedStories.length}টি গল্প একসাথে`,
+          trackCount,
+          trackTitles,
+          totalLines,
+          cachedLines,
+          pendingLines,
+          pendingChars,
+          estimatedGeminiMinutes:
+            pendingChars > 0 ? Math.max(0.1, Number((pendingChars / 850).toFixed(1))) : 0,
+          engineLabel: getEngineDisplayLabel(activeEngine),
+          forceRegenerate: false,
+        },
+        run: () => player.enqueueMultipleStoriesAudioBuild(selectedStories),
+      });
+    },
+    [byTrackId, player]
+  );
+
   const handleSaveNewStory = useCallback(
     async (story: AudioStory) => {
       ensureStoryVoiceLocks(story);
@@ -474,41 +570,109 @@ export default function App() {
       scheduleIncrementalAutoBackup('story_added');
       player.selectStory(story.id, false);
       setActiveTab('player');
-      // Immediately convert the uploaded story into cached offline audio without requiring playback
-      player.enqueueStoryAudioBuild(story);
+      // Show pre-build estimate before calling any TTS API
+      requestBuildWithEstimate(story);
     },
-    [player, refreshAllData]
+    [player, refreshAllData, requestBuildWithEstimate]
   );
 
   const handleUpdateStory = useCallback(
     async (updatedStory: AudioStory, changedTrackIds?: string[]) => {
       const prevStory = stories.find((s) => s.id === updatedStory.id);
-      if (changedTrackIds && changedTrackIds.length > 0) {
-        player.resetActiveAudioIfMatching(updatedStory.id, changedTrackIds);
-        for (const tid of changedTrackIds) {
+      const dirtyTrackIds = new Set<string>(changedTrackIds ?? []);
+      const removedTrackIds = new Set<string>();
+
+      if (prevStory) {
+        const prevMap = new Map(prevStory.tracks.map((t) => [t.id, t]));
+        const nextMap = new Map(updatedStory.tracks.map((t) => [t.id, t]));
+
+        // Detect any deleted track so its old audio/cache is wiped everywhere
+        for (const prevTrack of prevStory.tracks) {
+          if (!nextMap.has(prevTrack.id)) {
+            dirtyTrackIds.add(prevTrack.id);
+            removedTrackIds.add(prevTrack.id);
+          }
+        }
+
+        // Detect any track whose script cues, title, or ambience changed
+        for (const nextTrack of updatedStory.tracks) {
+          const prevTrack = prevMap.get(nextTrack.id);
+          if (!prevTrack) continue;
+          const prevSig = JSON.stringify({
+            title: prevTrack.title,
+            ambience: prevTrack.ambience,
+            cues: prevTrack.cues.map((c) => ({
+              speaker: c.speaker,
+              text: c.text,
+              delivery: c.delivery,
+              emotion: c.emotion ?? null,
+              intensity: c.intensity ?? null,
+              pace: c.pace ?? null,
+              inlineTags: c.inlineTags ?? null,
+              pauseAfterMs: c.pauseAfterMs ?? null,
+              sfxId: c.sfxRef?.id ?? null,
+            })),
+          });
+          const nextSig = JSON.stringify({
+            title: nextTrack.title,
+            ambience: nextTrack.ambience,
+            cues: nextTrack.cues.map((c) => ({
+              speaker: c.speaker,
+              text: c.text,
+              delivery: c.delivery,
+              emotion: c.emotion ?? null,
+              intensity: c.intensity ?? null,
+              pace: c.pace ?? null,
+              inlineTags: c.inlineTags ?? null,
+              pauseAfterMs: c.pauseAfterMs ?? null,
+              sfxId: c.sfxRef?.id ?? null,
+            })),
+          });
+          if (prevSig !== nextSig) {
+            dirtyTrackIds.add(nextTrack.id);
+          }
+        }
+      }
+
+      const affectedTrackIds = Array.from(dirtyTrackIds);
+      const rebuildTrackIds = affectedTrackIds.filter(
+        (id) => !removedTrackIds.has(id)
+      );
+
+      if (affectedTrackIds.length > 0) {
+        player.cancelAutoBuild(updatedStory.id);
+        player.resetActiveAudioIfMatching(updatedStory.id, affectedTrackIds);
+        for (const tid of affectedTrackIds) {
           await deleteTrackAudio(tid);
         }
         if (prevStory) {
           await invalidateServerCacheForStoryTracks(
             prevStory,
-            changedTrackIds,
+            affectedTrackIds,
             player.audioLanguage
           );
         }
       }
+
       ensureStoryVoiceLocks(updatedStory);
       await saveStoryToDb(updatedStory);
       await refreshAllData();
       scheduleIncrementalAutoBackup('story_updated');
-      if (changedTrackIds && changedTrackIds.length > 0) {
-        player.enqueueStoryAudioBuild(updatedStory, changedTrackIds, {
+
+      if (rebuildTrackIds.length > 0) {
+        requestBuildWithEstimate(updatedStory, {
+          trackIds: rebuildTrackIds,
           forceRegenerate: true,
+          run: () =>
+            player.enqueueStoryAudioBuild(updatedStory, rebuildTrackIds, {
+              forceRegenerate: true,
+            }),
         });
       } else if (changedTrackIds === undefined) {
-        player.enqueueStoryAudioBuild(updatedStory);
+        requestBuildWithEstimate(updatedStory);
       }
     },
-    [player, refreshAllData, stories]
+    [player, refreshAllData, requestBuildWithEstimate, stories]
   );
 
   const handleAppendEpisode = useCallback(
@@ -543,12 +707,11 @@ export default function App() {
       await saveStoryToDb(updatedStory);
       await refreshAllData();
       scheduleIncrementalAutoBackup('episode_appended');
-      player.enqueueStoryAudioBuild(
-        updatedStory,
-        newTracks.map((t) => t.id)
-      );
+      requestBuildWithEstimate(updatedStory, {
+        trackIds: newTracks.map((t) => t.id),
+      });
     },
-    [player, refreshAllData, stories]
+    [refreshAllData, requestBuildWithEstimate, stories]
   );
 
   const handleDeleteStory = useCallback(
@@ -566,6 +729,7 @@ export default function App() {
       }
       await deleteStoryFromDb(storyId);
       removeStoryVoiceLocks(storyId);
+      deleteBookmarksForStory(storyId);
       const remaining = await refreshAllData();
       scheduleIncrementalAutoBackup('story_deleted');
       if (player.activeStory?.id === storyId && remaining.length > 0) {
@@ -704,6 +868,7 @@ export default function App() {
 
         {/* Concise Background Audio Strip (Single or Multi-story Concurrent) */}
         {(player.autoBuildState.active ||
+          player.autoBuildState.waitingForWifi ||
           player.autoBuildState.errorJobs.length > 0 ||
           player.autoBuildState.statusMessage ||
           player.autoBuildState.errorMessage) && (
@@ -833,6 +998,28 @@ export default function App() {
                     </div>
                   ))}
                 </div>
+              ) : player.autoBuildState.waitingForWifi ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="gb-text-meta min-w-0 flex-1 font-medium text-[var(--gb-text)]">
+                    শুধু Wi-Fi চালু থাকায় {player.autoBuildState.queuedStories}টি গল্পের অডিও তৈরি অপেক্ষায় আছে
+                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => player.continueBuildOnMobileData()}
+                      className="gb-text-meta gb-btn-press cursor-pointer rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 font-bold text-[var(--gb-accent-fg)]"
+                    >
+                      মোবাইল ডাটাতেই চালান
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => player.cancelAutoBuild()}
+                      className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-danger)]"
+                    >
+                      বাতিল
+                    </button>
+                  </div>
+                </div>
               ) : player.autoBuildState.statusMessage ? (
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -960,20 +1147,30 @@ export default function App() {
                 onOpenSettings={() => setActiveTab('settings')}
                 onGenerateTrackAudio={(trackId, forceRegenerate) => {
                   if (!player.activeStory) return;
-                  if (forceRegenerate) {
-                    void player.regenerateStoryAudio(player.activeStory, [
-                      trackId,
-                    ]);
-                  } else {
-                    player.enqueueStoryAudioBuild(player.activeStory, [
-                      trackId,
-                    ]);
-                  }
+                  requestBuildWithEstimate(player.activeStory, {
+                    trackIds: [trackId],
+                    forceRegenerate,
+                  });
                 }}
                 onDeleteTrackAudio={(trackId) => void handleDeleteTrackAudio(trackId)}
                 onDismissFallbackNotice={player.dismissFallbackNotice}
                 onClearError={player.clearError}
                 onRestartStory={player.restartStoryFromBeginning}
+                onJumpToBookmark={(bmTrackIdx, bmBlockIdx, bmTimeSec) => {
+                  if (!player.activeStory) return;
+                  if (bmTrackIdx !== player.trackIndex) {
+                    player.selectStoryAndTrack(
+                      player.activeStory.id,
+                      bmTrackIdx,
+                      false
+                    );
+                    window.setTimeout(() => {
+                      player.seekToBlockAndTime(bmBlockIdx, bmTimeSec);
+                    }, 120);
+                  } else {
+                    player.seekToBlockAndTime(bmBlockIdx, bmTimeSec);
+                  }
+                }}
               />
             ) : activeTab === 'library' ? (
               <StoriesLibraryView
@@ -1009,13 +1206,13 @@ export default function App() {
                 onDeleteStory={(storyId) => void handleDeleteStory(storyId)}
                 onRestoreBuiltinStories={() => void handleRestoreBuiltinStories()}
                 onGenerateStoryAudio={(story) =>
-                  player.enqueueStoryAudioBuild(story)
+                  requestBuildWithEstimate(story)
                 }
                 onGenerateMultipleStories={(selectedStories) =>
-                  player.enqueueMultipleStoriesAudioBuild(selectedStories)
+                  requestMultiStoryBuildWithEstimate(selectedStories)
                 }
                 onRegenerateStoryAudio={(story) =>
-                  void player.regenerateStoryAudio(story)
+                  requestBuildWithEstimate(story, { forceRegenerate: true })
                 }
                 onCancelAutoBuild={(storyId) => player.cancelAutoBuild(storyId)}
                 onChangeAutoBuildConcurrency={(limit) =>
@@ -1031,6 +1228,8 @@ export default function App() {
                 otherBytes={otherBytes}
                 byStory={byStory}
                 byTrackId={byTrackId}
+                playbackHistory={player.playbackHistory}
+                blockDurations={blockDurations}
                 expressive={player.expressive}
                 audioLanguage={player.audioLanguage}
                 strings={strings}
@@ -1065,6 +1264,7 @@ export default function App() {
                 onChangeAmbienceVolume={player.updateAmbienceVolume}
                 onPreviewAmbience={player.previewAmbience}
                 onToggleAutoAdvance={() => player.setAutoAdvance((v) => !v)}
+                stories={stories}
                 onRestoreComplete={async () => {
                   await refreshAllData();
                   await player.reloadPlaybackHistoryFromStorage();
@@ -1135,13 +1335,19 @@ export default function App() {
         onUpdateStory={handleUpdateStory}
         onAppendEpisodeToStory={handleAppendEpisode}
         onGenerateTracks={(story, trackIds, forceRegenerate) => {
-          if (forceRegenerate) {
-            void player.regenerateStoryAudio(story, trackIds);
-          } else {
-            player.enqueueStoryAudioBuild(story, trackIds);
-          }
+          requestBuildWithEstimate(story, { trackIds, forceRegenerate });
         }}
         onRetryFailed={(story) => player.retryFailedSegmentsOnly(story)}
+      />
+
+      <PreBuildConfirmSheet
+        estimate={pendingBuild?.estimate ?? null}
+        onCancel={() => setPendingBuild(null)}
+        onConfirm={() => {
+          const action = pendingBuild;
+          setPendingBuild(null);
+          action?.run();
+        }}
       />
     </div>
   );

@@ -11,9 +11,39 @@ export interface SceneSynthesisPart {
   gender?: 'male' | 'female';
   style: string;
   text: string;
+  emotion?: string;
+  intensity?: 'low' | 'medium' | 'high';
+  pace?: 'slow' | 'normal' | 'fast';
+  inlineTags?: string[];
+  pauseAfterMs?: number;
   engineVoices?: Partial<
     Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro', string>
   >;
+}
+
+export interface DirectorAnalyzedLine {
+  id: string;
+  speaker: string;
+  isNarration: boolean;
+  text: string;
+  emotion: string;
+  intensity: 'low' | 'medium' | 'high';
+  pace: 'slow' | 'normal' | 'fast';
+  style: string;
+  inlineTags: string[];
+  pauseAfterMs: number;
+}
+
+export interface DirectorCharacterStyle {
+  speaker: string;
+  suggestedVoice: 'Puck' | 'Charon' | 'Fenrir' | 'Kore' | 'Zephyr';
+  defaultStyle: string;
+}
+
+export interface DirectorAnalyzeResponse {
+  lines: DirectorAnalyzedLine[];
+  characterStyles: DirectorCharacterStyle[];
+  modelUsed: string;
 }
 
 export interface FreeApiCatalogItem {
@@ -855,5 +885,76 @@ export async function previewVoiceSample(params: {
     mimeType: data.mimeType ?? 'audio/wav',
     providerUsed: data.providerUsed ?? 'tts-preview',
     ...(data.wordTimestamps ? { wordTimestamps: data.wordTimestamps } : {}),
+  };
+}
+
+/**
+ * Calls the server-side Gemini Director route (gemini-helium) to annotate
+ * an episode script with per-line speaker, emotion, intensity, pace, style,
+ * inline vocal tags, pauses, and distinct character default styles.
+ */
+export async function analyzeEpisodeWithDirector(params: {
+  episodeTitle?: string;
+  cues?: Array<{
+    id?: string;
+    speaker?: string;
+    isNarration?: boolean;
+    delivery?: string;
+    text: string;
+  }>;
+  rawText?: string;
+  characters?: Array<{
+    speaker: string;
+    gender?: 'male' | 'female';
+    prebuiltVoice?: string;
+    direction?: string;
+  }>;
+}): Promise<DirectorAnalyzeResponse> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new OfflineError();
+  }
+  const apiBase = getApiBaseUrl();
+  if (Capacitor.isNativePlatform() && !apiBase) {
+    throw new ServerUnavailableError(
+      'অ্যাপটিতে সার্ভার URL (VITE_API_BASE_URL) সেট করা নেই। ডিরেক্টর বিশ্লেষণের জন্য সার্ভার সংযোগ প্রয়োজন।'
+    );
+  }
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(
+      `${apiBase}/api/director-analyze`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      },
+      60_000
+    );
+  } catch (err) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    if (isAbort) {
+      throw new ServerUnavailableError(
+        'ডিরেক্টর বিশ্লেষণে বেশি সময় লাগছে (টাইমআউট)। আবার চেষ্টা করুন।'
+      );
+    }
+    throw new ServerUnavailableError();
+  }
+
+  const rawText = await res.text();
+  if (!res.ok) {
+    let parsedErr: { error?: string } = {};
+    try {
+      parsedErr = JSON.parse(rawText) as { error?: string };
+    } catch {
+      parsedErr = { error: rawText };
+    }
+    const safeMsg = redactSecretPatterns(parsedErr.error || rawText).slice(0, 240);
+    throw new Error(safeMsg || 'ডিরেক্টর বিশ্লেষণ ব্যর্থ হয়েছে।');
+  }
+  const json = JSON.parse(rawText) as Partial<DirectorAnalyzeResponse>;
+  return {
+    lines: Array.isArray(json.lines) ? json.lines : [],
+    characterStyles: Array.isArray(json.characterStyles) ? json.characterStyles : [],
+    modelUsed: json.modelUsed || 'gemini-helium',
   };
 }

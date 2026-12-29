@@ -129,6 +129,12 @@ function buildSceneContentHash(
           base.ev = overrides;
         }
       }
+      if (p.emotion) base.em = p.emotion;
+      if (p.intensity) base.in = p.intensity;
+      if (p.pace) base.pa = p.pace;
+      if (Array.isArray(p.inlineTags) && p.inlineTags.length > 0) {
+        base.it = p.inlineTags;
+      }
       return base;
     }),
   };
@@ -723,6 +729,11 @@ interface TtsPartInput {
   gender?: 'male' | 'female';
   style: string;
   text: string;
+  emotion?: string;
+  intensity?: 'low' | 'medium' | 'high';
+  pace?: 'slow' | 'normal' | 'fast';
+  inlineTags?: string[];
+  pauseAfterMs?: number;
   engineVoices?: Partial<
     Record<'gemini' | 'cartesia' | 'gemini_25_flash' | 'gemini_25_pro', string>
   >;
@@ -1094,9 +1105,10 @@ function sanitizeTextForTts(text: string): string {
     .replace(/\(\s*চলবে\s*\)/gi, '')
     .replace(/\[\s*পরবর্তী\s+পর্বই\s+শেষ\s+পর্ব\s*\]\.?/gi, '')
     .replace(
-      /\[\s*(?:SFX|BGM|MUSIC|SOUND|PAUSE|SILENCE|AMBIENCE|FX|মিউজিক|আবহ|সাউন্ড|বিরতি|নির্দেশনা|দৃশ্য\s*পরিবর্তন|ব্যাকগ্রাউন্ড)[^\]]*\]/gi,
+      /\[\s*(?:SFX|BGM|MUSIC|SOUND|PAUSE|BREAK|SILENCE|AMBIENCE|FX|মিউজিক|আবহ|সাউন্ড|বিরতি|নির্দেশনা|দৃশ্য\s*পরিবর্তন|ব্যাকগ্রাউন্ড)[^\]]*\]/gi,
       ' '
     )
+    .replace(/<\s*(?:break|pause|silence)[^>]*\/?>/gi, ' ')
     .replace(/\[([^\[\]]{1,60})\]/g, (_full, inner: string) => {
       const tr = inner.trim();
       if (!tr) return ' ';
@@ -1763,23 +1775,98 @@ async function synthesizeWithGeminiModel(params: {
   langPrefix: string;
   targetLanguageCode?: string;
 }): Promise<string> {
-  const { ttsAi, model, parts, uniqueSpeakers, langPrefix, targetLanguageCode } = params;
+  const {
+    ttsAi,
+    model,
+    parts,
+    uniqueSpeakers,
+    langPrefix,
+    targetLanguageCode,
+  } = params;
+
+  const isGemini38 =
+    model === 'gemini-3.8-flash-tts' || model === 'gemini-3.8-flash-lite-tts';
+
+  // Map allowed vocal/audio tags to concise Gemini 3.8 acting cues (never altering Bengali words!)
+  const ALLOWED_INLINE_TAG_MAP: Record<string, string> = {
+    whispers: 'whisper',
+    whisper: 'whisper',
+    sighs: 'sigh',
+    sigh: 'sigh',
+    laughs: 'laugh',
+    laugh: 'laugh',
+    gasps: 'gasp',
+    gasp: 'gasp',
+    sobs: 'sob',
+    sob: 'sob',
+    chuckles: 'chuckle',
+    chuckle: 'chuckle',
+    breath: 'breath',
+    pant: 'pant',
+    groan: 'groan',
+    cry: 'cry',
+  };
 
   const formatStyle = (p: TtsPartInput) => {
     const g = resolvePartGender(p);
     const genderCue =
       g === 'female' ? 'Female character voice. ' : 'Male character voice. ';
+    const paceMap: Record<'slow' | 'normal' | 'fast', string> = {
+      slow: 'slow deliberate pace',
+      normal: 'natural conversational pace',
+      fast: 'faster urgent pace',
+    };
+    const intensityMap: Record<'low' | 'medium' | 'high', string> = {
+      low: 'gentle intensity',
+      medium: 'moderate intensity',
+      high: 'strong intense delivery',
+    };
+    const stylePieces: string[] = [];
     const actingCue = (p.style || '').trim();
-    const actingSegment = actingCue ? `Acting & emotion: ${actingCue}. ` : '';
-    return `${langPrefix}${genderCue}${actingSegment}Read ONLY the exact spoken dialogue text naturally with rich emotional expression and realistic pauses. Never read any speaker name, tag, label, or stage direction aloud.`;
+    if (actingCue) stylePieces.push(actingCue);
+    if (p.emotion && (!actingCue || !actingCue.includes(p.emotion))) {
+      stylePieces.push(p.emotion.trim());
+    }
+    if (p.intensity) stylePieces.push(intensityMap[p.intensity]);
+    if (p.pace) stylePieces.push(paceMap[p.pace]);
+    const validTags = Array.isArray(p.inlineTags)
+      ? p.inlineTags
+          .map((t) => ALLOWED_INLINE_TAG_MAP[String(t).trim().toLowerCase().replace(/[\[\]<>]/g, '')])
+          .filter(Boolean)
+      : [];
+    if (validTags.length > 0) {
+      stylePieces.push(`vocal cue: ${validTags.join(', ')}`);
+    }
+    const actingSegment =
+      stylePieces.length > 0 ? `Acting & emotion: ${stylePieces.join(', ')}. ` : '';
+    return `${langPrefix}${genderCue}Deliver natural, expressive Bengali audio drama emotion strictly matching the script's mood and words. ${actingSegment}Keep Bengali pronunciation crystal clear and verbatim. Read ONLY the exact spoken dialogue text naturally. Never read any speaker name, bracketed tag, break tag, label, or stage direction aloud.`;
+  };
+
+  const formatSpokenTextWithTags = (p: TtsPartInput, cleaned: string): string => {
+    if (!isGemini38 || !Array.isArray(p.inlineTags) || p.inlineTags.length === 0) {
+      return cleaned;
+    }
+    const nativeTags = p.inlineTags
+      .map((t) => ALLOWED_INLINE_TAG_MAP[String(t).trim().toLowerCase().replace(/[\[\]<>]/g, '')])
+      .filter((t): t is string => Boolean(t && t !== 'whisper'));
+    if (nativeTags.length === 0) return cleaned;
+    // Use Gemini 3.8 native vocal cue angle-tag syntax at the start of the line without touching Bengali words
+    const prefix = Array.from(new Set(nativeTags))
+      .slice(0, 2)
+      .map((t) => `<${t}>`)
+      .join(' ');
+    return `${prefix} ${cleaned}`;
   };
 
   const sanitizedParts = parts
-    .map((p) => ({
-      ...p,
-      voiceName: resolveLockedGeminiVoiceForModel(p, model),
-      text: sanitizeTextForTts(p.text),
-    }))
+    .map((p) => {
+      const cleaned = sanitizeTextForTts(p.text);
+      return {
+        ...p,
+        voiceName: resolveLockedGeminiVoiceForModel(p, model),
+        text: cleaned ? formatSpokenTextWithTags(p, cleaned) : '',
+      };
+    })
     .filter((p) => Boolean(p.text));
 
   if (sanitizedParts.length === 0) {
@@ -1900,7 +1987,10 @@ async function synthesizeWithGeminiModel(params: {
       prev &&
       prev.speakerTag === p.speakerTag &&
       prev.voiceName === p.voiceName &&
-      (prev.style || '').trim() === (p.style || '').trim()
+      (prev.style || '').trim() === (p.style || '').trim() &&
+      (prev.emotion || '') === (p.emotion || '') &&
+      (prev.intensity || '') === (p.intensity || '') &&
+      (prev.pace || '') === (p.pace || '')
     ) {
       prev.text = `${prev.text} ${p.text}`;
     } else {
@@ -2772,6 +2862,260 @@ async function createApp() {
       const parsedErr = parseGeminiError(err, secretForRedaction);
       res.status(parsedErr.status).json({
         error: parsedErr.message,
+        quotaType: parsedErr.quotaType,
+        retryAfterSeconds: parsedErr.retryAfterSeconds,
+      });
+    }
+  });
+
+  // Director step: analyze an episode script with Gemini (gemini-helium) to assign
+  // per-line speaker, emotion, intensity, pace, style metadata, inline vocal tags,
+  // and character default styles while preserving spoken Bengali text verbatim.
+  app.post('/api/director-analyze', apiRateLimit, async (req: Request, res: Response) => {
+    const secretForRedaction = getServerGeminiKey();
+    try {
+      if (!secretForRedaction) {
+        res.status(400).json({
+          error: 'সার্ভারে GEMINI_API_KEY সেট করা নেই। ডিরেক্টর বিশ্লেষণের জন্য সার্ভার কী প্রয়োজন।',
+        });
+        return;
+      }
+
+      const body = req.body as {
+        episodeTitle?: string;
+        cues?: Array<{
+          id?: string;
+          speaker?: string;
+          isNarration?: boolean;
+          delivery?: string;
+          text?: string;
+        }>;
+        rawText?: string;
+        characters?: Array<{
+          speaker: string;
+          gender?: 'male' | 'female';
+          prebuiltVoice?: string;
+          direction?: string;
+        }>;
+      };
+
+      const inputCues = Array.isArray(body?.cues)
+        ? body.cues.filter((c) => c && typeof c.text === 'string' && c.text.trim().length > 0)
+        : [];
+      const rawText = typeof body?.rawText === 'string' ? body.rawText.trim() : '';
+
+      if (inputCues.length === 0 && !rawText) {
+        res.status(400).json({
+          error: 'বিশ্লেষণ করার জন্য পর্বের স্ক্রিপ্ট বা লাইন পাওয়া যায়নি।',
+        });
+        return;
+      }
+
+      const charList = Array.isArray(body?.characters)
+        ? body.characters.map((c) => ({
+            speaker: String(c.speaker || '').trim(),
+            gender: c.gender || 'male',
+            prebuiltVoice: c.prebuiltVoice || 'Puck',
+            direction: c.direction || '',
+          }))
+        : [];
+
+      const { ai } = getGeminiClients();
+
+      const ALLOWED_EMOTIONS = [
+        'স্বাভাবিক',
+        'রাগ',
+        'ভয়',
+        'কান্না',
+        'হাসি',
+        'ফিসফিস',
+        'উত্তেজনা',
+        'শান্ত',
+        'বিষণ্ণ',
+        'বিস্ময়',
+        'রসিকতা',
+      ];
+      const ALLOWED_INLINE_TAGS = [
+        'whispers',
+        'sighs',
+        'laughs',
+        'gasps',
+        'sobs',
+        'chuckles',
+      ];
+      const ALLOWED_VOICES = ['Puck', 'Charon', 'Fenrir', 'Kore', 'Zephyr'];
+
+      const responseSchema = {
+        type: 'object',
+        properties: {
+          lines: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                speaker: { type: 'string' },
+                isNarration: { type: 'boolean' },
+                text: { type: 'string' },
+                emotion: { type: 'string', enum: ALLOWED_EMOTIONS },
+                intensity: { type: 'string', enum: ['low', 'medium', 'high'] },
+                pace: { type: 'string', enum: ['slow', 'normal', 'fast'] },
+                style: { type: 'string' },
+                inlineTags: {
+                  type: 'array',
+                  items: { type: 'string', enum: ALLOWED_INLINE_TAGS },
+                },
+                pauseAfterMs: { type: 'number' },
+              },
+              required: [
+                'speaker',
+                'isNarration',
+                'text',
+                'emotion',
+                'intensity',
+                'pace',
+                'style',
+                'inlineTags',
+                'pauseAfterMs',
+              ],
+            },
+          },
+          characterStyles: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                speaker: { type: 'string' },
+                suggestedVoice: { type: 'string', enum: ALLOWED_VOICES },
+                defaultStyle: { type: 'string' },
+              },
+              required: ['speaker', 'suggestedVoice', 'defaultStyle'],
+            },
+          },
+        },
+        required: ['lines', 'characterStyles'],
+      };
+
+      const systemInstruction = `You are a master Bengali audio drama Director preparing an episode script for expressive Gemini TTS synthesis.
+STRICT RULES:
+1. NEVER delete, summarize, rewrite, paraphrase, or alter the spelling of any Bengali spoken word. Keep every line's "text" STRICTLY VERBATIM to the original script.
+2. When given an array of cues with "id", preserve every cue's exact "id" and "text" while splitting overly long paragraphs only if needed (if you keep 1-to-1 cues, preserve the exact id).
+3. Assign each line:
+   - "speaker": exact character name or "বর্ণনাকারী" for narration.
+   - "isNarration": true for narrator lines, false for character dialogue.
+   - "emotion": one of [${ALLOWED_EMOTIONS.join(', ')}].
+   - "intensity": "low", "medium", or "high" (chosen strictly from the natural emotional weight of the script line itself).
+   - "pace": "slow", "normal", or "fast".
+   - "style": concise natural Bengali or simple English acting directive for speech_metadata.style (e.g. "রাগে কাঁপা গলায়, দ্রুত" or "softly nostalgic, slow pause"). Keep it concise and pronunciation-safe.
+   - "inlineTags": 0–2 optional tags ONLY when genuinely fitting from [${ALLOWED_INLINE_TAGS.join(', ')}].
+   - DO NOT insert any break tags, pause tags, or silence instructions in "text" or "style". Pauses are inserted automatically by the app after synthesis.
+4. In "characterStyles", suggest a distinct Gemini voice from [${ALLOWED_VOICES.join(', ')}] and a concise default acting style for each character. ALWAYS keep the narrator's voice distinct from the primary characters.`;
+
+      const userPayload =
+        inputCues.length > 0
+          ? JSON.stringify(
+              {
+                episodeTitle: body?.episodeTitle || '',
+                existingCharacters: charList,
+                cues: inputCues.map((c, idx) => ({
+                  id: c.id || `cue-${idx + 1}`,
+                  speaker: c.speaker || (c.isNarration ? 'বর্ণনাকারী' : ''),
+                  isNarration: Boolean(c.isNarration),
+                  currentDelivery: c.delivery || '',
+                  text: String(c.text || ''),
+                })),
+              },
+              null,
+              0
+            )
+          : JSON.stringify(
+              {
+                episodeTitle: body?.episodeTitle || '',
+                existingCharacters: charList,
+                rawText: rawText.slice(0, 18000),
+              },
+              null,
+              0
+            );
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction: systemInstruction,
+        input: userPayload,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: responseSchema,
+        },
+        store: false,
+      });
+
+      const rawJson = (interaction.output_text || '').trim();
+
+      if (!rawJson) {
+        throw new Error('ডিরেক্টর মডেল থেকে কোনো উত্তর পাওয়া যায়নি।');
+      }
+
+      const parsed = JSON.parse(rawJson) as {
+        lines?: Array<{
+          id?: string;
+          speaker: string;
+          isNarration: boolean;
+          text: string;
+          emotion: string;
+          intensity: 'low' | 'medium' | 'high';
+          pace: 'slow' | 'normal' | 'fast';
+          style: string;
+          inlineTags?: string[];
+          pauseAfterMs?: number;
+        }>;
+        characterStyles?: Array<{
+          speaker: string;
+          suggestedVoice: string;
+          defaultStyle: string;
+        }>;
+      };
+
+      const safeLines = (Array.isArray(parsed.lines) ? parsed.lines : [])
+        .filter((l) => l && typeof l.text === 'string' && l.text.trim().length > 0)
+        .map((l, idx) => ({
+          id: l.id || inputCues[idx]?.id || `dir-${idx + 1}`,
+          speaker: String(l.speaker || (l.isNarration ? 'বর্ণনাকারী' : 'বর্ণনাকারী')).trim(),
+          isNarration: Boolean(l.isNarration),
+          text: String(l.text).trim(),
+          emotion: ALLOWED_EMOTIONS.includes(l.emotion) ? l.emotion : 'স্বাভাবিক',
+          intensity:
+            l.intensity === 'low' || l.intensity === 'high' ? l.intensity : 'medium',
+          pace: l.pace === 'slow' || l.pace === 'fast' ? l.pace : 'normal',
+          style: String(l.style || '').trim().slice(0, 180),
+          inlineTags: Array.isArray(l.inlineTags)
+            ? l.inlineTags.filter((t) => ALLOWED_INLINE_TAGS.includes(t)).slice(0, 2)
+            : [],
+          pauseAfterMs: Math.min(
+            1500,
+            Math.max(150, Math.round(Number(l.pauseAfterMs) || 350))
+          ),
+        }));
+
+      const safeCharStyles = (
+        Array.isArray(parsed.characterStyles) ? parsed.characterStyles : []
+      ).map((cs) => ({
+        speaker: String(cs.speaker || '').trim(),
+        suggestedVoice: ALLOWED_VOICES.includes(cs.suggestedVoice)
+          ? cs.suggestedVoice
+          : 'Puck',
+        defaultStyle: String(cs.defaultStyle || '').trim().slice(0, 160),
+      }));
+
+      res.json({
+        lines: safeLines,
+        characterStyles: safeCharStyles,
+        modelUsed: 'gemini-helium',
+      });
+    } catch (err) {
+      const parsedErr = parseGeminiError(err, secretForRedaction);
+      res.status(parsedErr.status).json({
+        error: parsedErr.message || 'ডিরেক্টর বিশ্লেষণ করা যায়নি। আবার চেষ্টা করুন।',
         quotaType: parsedErr.quotaType,
         retryAfterSeconds: parsedErr.retryAfterSeconds,
       });

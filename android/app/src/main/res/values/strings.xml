@@ -4,4 +4,5 @@
     <string name="title_activity_main">Golper Boi</string>
     <string name="package_name">com.madam.audiostudio</string>
     <string name="custom_url_scheme">com.madam.audiostudio</string>
+    <string name="widget_description">গল্পের বই — শেষ গল্পটি সরাসরি চালু বা বিরতি দিন</string>
 </resources>

@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  BarChart3,
   ChevronDown,
   Download,
   FolderOpen,
@@ -7,11 +8,12 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  Save,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { type ChangeEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ChangeEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppStrings } from '../data/i18n';
 import type { AudioLanguageCode } from '../data/languages';
 import type { AudioStory } from '../data/madamTypes';
@@ -46,6 +48,15 @@ import {
   type BackupInspection,
 } from '../services/backupService';
 import { isAndroidSafAvailable } from '../services/safBackupBridge';
+import {
+  getListeningSummary,
+  loadListeningStats,
+  subscribeUserLibrary,
+} from '../services/userLibraryService';
+import type { PlaybackHistoryMap } from '../utils/playbackHistory';
+import type { BlockDurationMap } from '../services/durationCache';
+import { BottomSheet } from './BottomSheet';
+import { GoogleDriveSyncCard } from './GoogleDriveSyncCard';
 
 interface BackupStorageViewProps {
   stories: AudioStory[];
@@ -55,6 +66,8 @@ interface BackupStorageViewProps {
   otherBytes?: number;
   byStory: StoryStorageBreakdown[];
   byTrackId?: Map<string, number>;
+  playbackHistory?: PlaybackHistoryMap;
+  blockDurations?: BlockDurationMap;
   expressive?: boolean;
   audioLanguage?: AudioLanguageCode;
   strings?: AppStrings;
@@ -118,6 +131,7 @@ export function BackupStorageView({
   otherBytes = 0,
   byStory,
   byTrackId,
+  playbackHistory = {},
   expressive = true,
   audioLanguage = 'auto',
   onRefreshData,
@@ -145,6 +159,10 @@ export function BackupStorageView({
   const [autoBackupBusy, setAutoBackupBusy] = useState(false);
   const [autoBackupNotice, setAutoBackupNotice] = useState<string | null>(null);
   const [autoBackupError, setAutoBackupError] = useState<string | null>(null);
+  const [listenSummary, setListenSummary] = useState(() =>
+    getListeningSummary(loadListeningStats())
+  );
+  const [confirmCleanCompleted, setConfirmCleanCompleted] = useState(false);
   const cancelBatchRef = useRef(false);
   const restoreFolderInputRef = useRef<HTMLInputElement | null>(null);
   const safAvailable = isAndroidSafAvailable();
@@ -158,11 +176,47 @@ export function BackupStorageView({
     const unsub = subscribeAutoBackupMeta((meta) => {
       setBackupMeta(meta);
     });
+    const unsubLib = subscribeUserLibrary(() => {
+      setListenSummary(getListeningSummary(loadListeningStats()));
+    });
     return () => {
       active = false;
       unsub();
+      unsubLib();
     };
   }, []);
+
+  const completedCachedRows = useMemo(
+    () => byStory.filter((row) => Boolean(playbackHistory[row.storyId]?.completed)),
+    [byStory, playbackHistory]
+  );
+  const completedCachedBytes = useMemo(
+    () => completedCachedRows.reduce((s, r) => s + r.totalBytes, 0),
+    [completedCachedRows]
+  );
+
+  const storyCompletionRows = useMemo(() => {
+    return stories
+      .map((story) => {
+        const hist = playbackHistory[story.id];
+        if (!hist || story.tracks.length === 0) return null;
+        const pct = hist.completed
+          ? 100
+          : Math.min(
+              99,
+              Math.round(
+                ((Math.max(0, Math.min(story.tracks.length - 1, hist.trackIndex)) +
+                  (hist.duration > 0 ? Math.min(1, hist.currentTime / hist.duration) : 0)) /
+                  story.tracks.length) *
+                  100
+              )
+            );
+        if (pct <= 0) return null;
+        return { storyId: story.id, title: story.title, pct, completed: hist.completed };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .sort((a, b) => b.pct - a.pct);
+  }, [playbackHistory, stories]);
 
   const toggle = (key: StorageSection) => {
     setOpenSection((prev) => (prev === key ? null : key));
@@ -367,18 +421,57 @@ export function BackupStorageView({
     try {
       const safeName =
         trackTitle.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) || 'episode';
-      await exportMergedTrackWavFile({
+      const msg = await exportMergedTrackWavFile({
         storyId: selectedDownloadStory.id,
         trackId,
         filename: `${safeName}.wav`,
         shareTitle: `${selectedDownloadStory.title} — ${trackTitle}`,
       });
-      setStatusMessage('WAV সেভ হয়েছে');
+      setStatusMessage(msg);
     } catch {
       setErrorState({
-        text: 'WAV সেভ হয়নি',
+        text: 'পর্বটি সেভ করা যায়নি',
         retry: () => void handleExportTrackWav(trackId, trackTitle),
       });
+    }
+  };
+
+  const handleExportAllCachedEpisodes = async () => {
+    if (!selectedDownloadStory) return;
+    const cachedTracks = selectedDownloadStory.tracks.filter(
+      (tr) => (byTrackId?.get(tr.id) ?? 0) > 0
+    );
+    if (cachedTracks.length === 0) {
+      setErrorState({ text: 'এই গল্পের কোনো অডিও অফলাইনে সংরক্ষিত নেই।' });
+      return;
+    }
+    setErrorState(null);
+    setStatusMessage(null);
+    setProgressPct(1);
+    let savedCount = 0;
+    try {
+      for (let i = 0; i < cachedTracks.length; i++) {
+        const tr = cachedTracks[i];
+        setProgressLabel(`সেভ হচ্ছে: ${tr.title}`);
+        setProgressPct(Math.round(((i + 1) / cachedTracks.length) * 100));
+        const safeName =
+          `${selectedDownloadStory.title}_${tr.title}`
+            .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+            .slice(0, 48) || `episode_${i + 1}`;
+        await exportMergedTrackWavFile({
+          storyId: selectedDownloadStory.id,
+          trackId: tr.id,
+          filename: `${safeName}.wav`,
+          shareTitle: `${selectedDownloadStory.title} — ${tr.title}`,
+        });
+        savedCount++;
+      }
+      setStatusMessage(`${savedCount}টি পর্ব সেভ হয়েছে`);
+    } catch {
+      setErrorState({ text: 'সব পর্ব এক্সপোর্ট করা যায়নি' });
+    } finally {
+      setProgressPct(null);
+      setProgressLabel('');
     }
   };
 
@@ -479,6 +572,21 @@ export function BackupStorageView({
     setStatusMessage('সব অডিও মুছে ফেলা হয়েছে');
   };
 
+  const handleDeleteCompletedStoriesCache = async () => {
+    setConfirmCleanCompleted(false);
+    if (completedCachedRows.length === 0) return;
+    let freed = 0;
+    for (const row of completedCachedRows) {
+      freed += row.totalBytes;
+      onResetActiveAudio?.(row.storyId);
+      await deleteStoryAudio(row.storyId);
+    }
+    await onRefreshData();
+    setStatusMessage(
+      `শেষ হওয়া ${completedCachedRows.length}টি গল্পের অডিও মুছে ${formatBytesBn(freed)} খালি হয়েছে`
+    );
+  };
+
   const handlePurgeOtherVoices = async () => {
     setErrorState(null);
     const localRes = await deleteNonGeminiCartesiaAudio();
@@ -523,6 +631,64 @@ export function BackupStorageView({
             ব্যবহৃত
           </p>
         </div>
+      </div>
+
+      {/* Listening Stats Summary */}
+      <div className="gb-card space-y-3 rounded-2xl p-4 sm:p-5">
+        <div className="flex items-center gap-2">
+          <BarChart3 className="h-4 w-4 text-[var(--gb-accent)]" />
+          <h2 className="gb-text-body font-bold text-[var(--gb-text)]">
+            শোনার পরিসংখ্যান
+          </h2>
+        </div>
+        <div className="grid grid-cols-3 divide-x divide-[var(--gb-border)] rounded-xl bg-[var(--gb-surface-alt)]/60 py-3 text-center">
+          <div>
+            <p className="gb-text-title font-bold text-[var(--gb-text)] tabular-nums">
+              {listenSummary.todayMinutes}
+            </p>
+            <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
+              আজ (মিনিট)
+            </p>
+          </div>
+          <div>
+            <p className="gb-text-title font-bold text-[var(--gb-accent)] tabular-nums">
+              {listenSummary.weekMinutes}
+            </p>
+            <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
+              এই সপ্তাহে
+            </p>
+          </div>
+          <div>
+            <p className="gb-text-title font-bold text-[var(--gb-text)] tabular-nums">
+              {listenSummary.totalMinutes}
+            </p>
+            <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
+              মোট মিনিট
+            </p>
+          </div>
+        </div>
+        {storyCompletionRows.length > 0 && (
+          <div className="space-y-2 pt-1">
+            {storyCompletionRows.slice(0, 5).map((row) => (
+              <div key={row.storyId} className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="gb-text-meta min-w-0 truncate text-[var(--gb-text)]">
+                    {row.title}
+                  </span>
+                  <span className="gb-text-meta shrink-0 font-semibold text-[var(--gb-accent)] tabular-nums">
+                    {row.completed ? 'শেষ ১০০%' : `${row.pct}%`}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--gb-surface-alt)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--gb-accent)]"
+                    style={{ width: `${row.pct}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Live Progress */}
@@ -732,6 +898,12 @@ export function BackupStorageView({
         )}
       </div>
 
+      {/* Google Drive Shared Audio Sync */}
+      <GoogleDriveSyncCard
+        totalLocalClips={totalClips}
+        onRefreshData={onRefreshData}
+      />
+
       {/* Grouped Collapsed-by-default Sections */}
       <div className="gb-card divide-y divide-[var(--gb-border)] overflow-hidden rounded-2xl">
         {/* 1. Offline Audio Download */}
@@ -777,35 +949,51 @@ export function BackupStorageView({
             </div>
 
             {selectedDownloadStory && (
-              <div className="max-h-56 divide-y divide-[var(--gb-border)] overflow-y-auto border-t border-[var(--gb-border)]">
-                {selectedDownloadStory.tracks.map((tr) => {
-                  const cachedCount = byTrackId?.get(tr.id) ?? 0;
-                  return (
-                    <div
-                      key={tr.id}
-                      className="flex min-h-[48px] items-center justify-between gap-2 py-2"
-                    >
-                      <span className="gb-text-meta min-w-0 flex-1 truncate text-[var(--gb-text)]">
-                        {tr.title}
-                      </span>
-                      {cachedCount > 0 ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleExportTrackWav(tr.id, tr.title)
-                          }
-                          className="gb-text-meta shrink-0 cursor-pointer font-semibold text-[var(--gb-accent)]"
-                        >
-                          WAV
-                        </button>
-                      ) : (
-                        <span className="gb-text-meta shrink-0 text-[var(--gb-text-muted)]">
-                          —
+              <div className="space-y-2 border-t border-[var(--gb-border)] pt-3">
+                {selectedDownloadStory.tracks.some(
+                  (tr) => (byTrackId?.get(tr.id) ?? 0) > 0
+                ) && (
+                  <button
+                    type="button"
+                    disabled={progressPct !== null}
+                    onClick={() => void handleExportAllCachedEpisodes()}
+                    className="gb-text-meta gb-btn-press inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-accent)]/50 bg-[var(--gb-accent-soft)] px-3 font-bold text-[var(--gb-accent)] disabled:opacity-45"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>এই গল্পের সব অফলাইন পর্ব সেভ করুন</span>
+                  </button>
+                )}
+                <div className="max-h-56 divide-y divide-[var(--gb-border)] overflow-y-auto">
+                  {selectedDownloadStory.tracks.map((tr) => {
+                    const cachedCount = byTrackId?.get(tr.id) ?? 0;
+                    return (
+                      <div
+                        key={tr.id}
+                        className="flex min-h-[48px] items-center justify-between gap-2 py-2"
+                      >
+                        <span className="gb-text-meta min-w-0 flex-1 truncate text-[var(--gb-text)]">
+                          {tr.title}
                         </span>
-                      )}
-                    </div>
-                  );
-                })}
+                        {cachedCount > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleExportTrackWav(tr.id, tr.title)
+                            }
+                            className="gb-text-meta inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[var(--gb-accent)]/40 bg-[var(--gb-accent-soft)] px-2.5 py-1.5 font-semibold text-[var(--gb-accent)]"
+                          >
+                            <Save className="h-3.5 w-3.5" />
+                            <span>পর্ব সেভ</span>
+                          </button>
+                        ) : (
+                          <span className="gb-text-meta shrink-0 text-[var(--gb-text-muted)]">
+                            —
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -819,28 +1007,46 @@ export function BackupStorageView({
           onToggle={() => toggle('stored')}
         >
           <div className="space-y-3">
-            {(otherClipsCount > 0 || totalClips > 0) && (
-              <div className="flex flex-wrap gap-2 pb-1">
-                {otherClipsCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handlePurgeOtherVoices()}
-                    className="gb-text-meta gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-accent)]/50 bg-[var(--gb-accent-soft)] px-3 font-semibold text-[var(--gb-accent)]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>অন্যান্য ({formatBytesBn(otherBytes)})</span>
-                  </button>
-                )}
-                {totalClips > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleClearAllCache()}
-                    className="gb-text-meta gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-danger)]/40 bg-[var(--gb-danger-soft)] px-3 font-semibold text-[var(--gb-danger)]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>সব মুছুন</span>
-                  </button>
-                )}
+            {(completedCachedRows.length > 0 || otherClipsCount > 0 || totalClips > 0) && (
+              <div className="space-y-2 pb-1">
+                <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                  কোনো অডিও অটো ডিলিট হয় না — শুধু আপনি চাইলে নিচ থেকে মুছবেন।
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {completedCachedRows.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCleanCompleted(true)}
+                      className="gb-text-meta gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 font-semibold text-amber-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>
+                        শেষ হওয়া ({completedCachedRows.length}টি ·{' '}
+                        {formatBytesBn(completedCachedBytes)})
+                      </span>
+                    </button>
+                  )}
+                  {otherClipsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePurgeOtherVoices()}
+                      className="gb-text-meta gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-accent)]/50 bg-[var(--gb-accent-soft)] px-3 font-semibold text-[var(--gb-accent)]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>অন্যান্য ({formatBytesBn(otherBytes)})</span>
+                    </button>
+                  )}
+                  {totalClips > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearAllCache()}
+                      className="gb-text-meta gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-danger)]/40 bg-[var(--gb-danger-soft)] px-3 font-semibold text-[var(--gb-danger)]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>সব মুছুন</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -955,6 +1161,39 @@ export function BackupStorageView({
           </div>
         </AccordionSection>
       </div>
+
+      {/* Confirm Manual Delete of Completed Stories Cache */}
+      <BottomSheet
+        open={confirmCleanCompleted}
+        title="শেষ হওয়া গল্পের অডিও মুছবেন?"
+        onClose={() => setConfirmCleanCompleted(false)}
+      >
+        <div className="space-y-4">
+          <p className="gb-text-body text-[var(--gb-text-secondary)]">
+            শোনা শেষ হওয়া {completedCachedRows.length}টি গল্পের অফলাইন অডিও মুছে{' '}
+            <strong className="text-[var(--gb-text)]">
+              {formatBytesBn(completedCachedBytes)}
+            </strong>{' '}
+            জায়গা খালি হবে। গল্পের স্ক্রিপ্ট অক্ষত থাকবে।
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => setConfirmCleanCompleted(false)}
+              className="gb-text-body min-h-[46px] cursor-pointer rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] font-semibold text-[var(--gb-text)]"
+            >
+              বাতিল
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDeleteCompletedStoriesCache()}
+              className="gb-text-body min-h-[46px] cursor-pointer rounded-xl bg-[var(--gb-danger)] font-bold text-white"
+            >
+              মুছে ফেলুন
+            </button>
+          </div>
+        </div>
+      </BottomSheet>
     </section>
   );
 }

@@ -3,6 +3,7 @@ import {
   ensureSfxCachedAndGetUrl,
   getSlotBinding,
 } from '../services/sfxCacheService';
+import type { SfxLevelMode } from '../services/userLibraryService';
 
 export type AmbienceKind = EpisodeMeta['ambience'];
 
@@ -296,22 +297,7 @@ export function detectSceneSfxForCue(
     picked.push('bell');
   }
 
-  // Eerie horror laugh
-  if (
-    isHorror &&
-    /(পৈশাচিক হাসি|অপার্থিব হাসি|অশরীরীর.*হাসি|ভয়ংকর হাসি|ভয়ংকর হাসি|ভয়ানক হাসি|ভয়ানক হাসি|বিকট হাসি|অট্টহাসি|হাসির শব্দ|অশরীরী.*হাসতে|হা হা হা করে হেসে|প্রতিধ্বনিময়|আমি কি মরা না)/i.test(
-      combined
-    )
-  ) {
-    picked.push('eerie_laugh');
-  } else if (/(হাসাহাসি|হেসে উঠল|হাসির রোল|সবাই হাসছে|গোটা ক্লাস.*হাস)/i.test(textOnly)) {
-    picked.push('crowd_laugh');
-  }
-
-  // Screaming / panic
-  if (/(চিৎকার করে|আর্তনাদ|গগনবিদারী চিৎকার|ভয়ে চিৎকার|ভয়ে চিৎকার|\bscream\b)/i.test(textOnly)) {
-    picked.push('scream');
-  }
+  // Eerie/crowd laughs and screaming are pure vocal emotions — intentionally omitted per Director rules.
 
   // Thunder / lightning strike
   if (
@@ -326,17 +312,10 @@ export function detectSceneSfxForCue(
     picked.push('thunder');
   }
 
-  // Water wading vs footsteps
+  // Only explicit audible footsteps (NOT mundane walking like "হেঁটে গেল")
   if (
     !isMorning &&
-    /(হাঁটু পানি|বুক পানি|পানি ভেঙে|পানির মধ্যে দিয়ে|পানির মধ্যে ছুটে|পানির উপর|পানির ওপর|পানিতে হেঁটে|জল ভেঙে|জলে হেঁটে|মাঠের মধ্যে হাঁটু|তীরের দিকে ছুট|তীরের দিকে দৌড়|তীরের দিকে এগিয়ে)/i.test(
-      textOnly
-    )
-  ) {
-    picked.push('water_footsteps');
-  } else if (
-    !isMorning &&
-    /(হেঁটে|হাঁটা শুরু|দৌড় দিলাম|দৌড় দিলাম|এক দৌড়|রাস্তা দিয়ে|ছুটতে লাগলাম|পায়ের শব্দ|পায়ের শব্দ|\bfootstep)/i.test(
+    /(পায়ের শব্দ|পায়ের শব্দ|পায়ের আওয়াজ|পায়ের আওয়াজ|পদশব্দ|জুতার শব্দ|\bfootstep)/i.test(
       textOnly
     )
   ) {
@@ -440,10 +419,13 @@ class AmbienceEngine {
   private lastCueTriggerId: string | null = null;
   private lastSpeaker: string | null = null;
   private enabled = true;
+  private sfxLevel: SfxLevelMode = 'low';
+  private isSpeechSpeaking = false;
   private isAudioPlaying = false;
   private isPreviewing = false;
   private userVolume = DEFAULT_AMBIENCE_VOLUME; // Default 15% relative to voice volume
   private voiceVolume = 1;
+  private loopFadeTimer: number | null = null;
   private unlockListenerBound = false;
   private listeners = new Set<(snap: AtmosphereSnapshot) => void>();
 
@@ -488,39 +470,132 @@ class AmbienceEngine {
     this.applyVolumeLevels();
   }
 
-  /**
-   * Exact loop volume: voiceVolume * userVolume (defaults to 15% of voice volume).
-   */
-  private getLoopBedVolume(): number {
-    return Math.max(0, Math.min(1, this.voiceVolume * this.userVolume));
+  public setSfxLevel(level: SfxLevelMode): void {
+    this.sfxLevel = level;
+    if (level === 'off') {
+      this.pauseAllAudio();
+    } else if (this.enabled && this.isAudioPlaying) {
+      this.applyVolumeLevels();
+    }
+    this.emitSnapshot();
+  }
+
+  public getSfxLevel(): SfxLevelMode {
+    return this.sfxLevel;
   }
 
   /**
-   * One-shot cue volume scaled relative to voice & SFX slider so crisp cues
-   * like `message` / `door` stay audible even when the loop bed sits gently at 15%.
+   * Speech ducking: smoothly lowers ambience & active SFX while voice is speaking,
+   * and gently restores them during pauses between dialogue lines.
+   */
+  public setSpeechSpeaking(speaking: boolean): void {
+    if (this.isSpeechSpeaking === speaking) return;
+    this.isSpeechSpeaking = speaking;
+    this.applyVolumeLevels();
+  }
+
+  private getDuckMultiplier(): number {
+    return this.isSpeechSpeaking ? 0.45 : 1;
+  }
+
+  /**
+   * Ambience loop volume: kept subtle beneath voice (max ~20% of voice volume)
+   * and further ducked during active speech.
+   */
+  private getLoopBedVolume(): number {
+    if (this.sfxLevel === 'off') return 0;
+    const base = Math.min(0.2, Math.max(0, this.userVolume));
+    return Math.max(0, Math.min(0.22, this.voiceVolume * base * this.getDuckMultiplier()));
+  }
+
+  /**
+   * One-shot SFX volume strictly capped to 20–30% of voice volume (per Director rules),
+   * and further ducked while speech is actively playing.
    */
   private getOneShotVolume(): number {
-    if (this.userVolume <= 0 || this.voiceVolume <= 0) return 0;
-    const scaled = this.voiceVolume * Math.min(0.85, this.userVolume * 2.2);
-    return Math.max(0, Math.min(1, scaled));
+    if (this.sfxLevel === 'off' || this.userVolume <= 0 || this.voiceVolume <= 0) {
+      return 0;
+    }
+    const levelScale = this.sfxLevel === 'medium' ? 0.28 : 0.22;
+    const sliderFactor = Math.max(0.5, Math.min(1.15, this.userVolume / 0.15));
+    const cappedRatio = Math.max(0.15, Math.min(0.3, levelScale * sliderFactor));
+    return Math.max(
+      0,
+      Math.min(0.3, this.voiceVolume * cappedRatio * this.getDuckMultiplier())
+    );
   }
 
   private getSfxMasterLevel(): number {
     return Math.max(0.0001, this.getOneShotVolume() * 0.65);
   }
 
+  private rampAudioElementVolume(
+    el: HTMLAudioElement,
+    targetVol: number,
+    durationMs: number,
+    onDone?: () => void
+  ): void {
+    const startVol = Math.max(0, Math.min(1, el.volume));
+    const endVol = Math.max(0, Math.min(1, targetVol));
+    if (durationMs <= 16 || Math.abs(endVol - startVol) < 0.005) {
+      try {
+        el.volume = endVol;
+      } catch {
+        // Ignore
+      }
+      onDone?.();
+      return;
+    }
+    const steps = Math.max(4, Math.round(durationMs / 35));
+    let step = 0;
+    const id = window.setInterval(() => {
+      step += 1;
+      const t = Math.min(1, step / steps);
+      try {
+        el.volume = Math.max(0, Math.min(1, startVol + (endVol - startVol) * t));
+      } catch {
+        window.clearInterval(id);
+        onDone?.();
+        return;
+      }
+      if (t >= 1) {
+        window.clearInterval(id);
+        onDone?.();
+      }
+    }, Math.round(durationMs / steps));
+  }
+
   private applyVolumeLevels(): void {
     const loopVol = this.getLoopBedVolume();
-    if (this.loopAudioEl && (this.isAudioPlaying || this.isPreviewing) && this.enabled) {
-      this.loopAudioEl.volume = loopVol;
+    if (
+      this.loopAudioEl &&
+      (this.isAudioPlaying || this.isPreviewing) &&
+      this.enabled &&
+      this.sfxLevel !== 'off'
+    ) {
+      this.rampAudioElementVolume(this.loopAudioEl, loopVol, 220);
     }
-    if (this.seaLoopNodes && this.ctx && (this.isAudioPlaying || this.isPreviewing) && this.enabled) {
-      this.seaLoopNodes.gain.gain.setTargetAtTime(Math.max(0.0001, loopVol * 0.75), this.ctx.currentTime, 0.08);
+    if (
+      this.seaLoopNodes &&
+      this.ctx &&
+      (this.isAudioPlaying || this.isPreviewing) &&
+      this.enabled &&
+      this.sfxLevel !== 'off'
+    ) {
+      this.seaLoopNodes.gain.gain.setTargetAtTime(
+        Math.max(0.0001, loopVol * 0.75),
+        this.ctx.currentTime,
+        0.18
+      );
     }
-    if (this.masterGain && this.ctx && (this.isPreviewing || (this.enabled && this.isAudioPlaying))) {
+    if (
+      this.masterGain &&
+      this.ctx &&
+      (this.isPreviewing || (this.enabled && this.isAudioPlaying && this.sfxLevel !== 'off'))
+    ) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(this.getSfxMasterLevel(), now, 0.05);
+      this.masterGain.gain.setTargetAtTime(this.getSfxMasterLevel(), now, 0.08);
     }
   }
 
@@ -764,47 +839,45 @@ class AmbienceEngine {
       this.applyVolumeLevels();
     }
 
-    if (params.isPlaying && this.enabled && this.lastCueTriggerId !== params.cue.id) {
-      const speakerChanged =
-        this.lastSpeaker !== null && this.lastSpeaker !== params.cue.speaker;
+    if (
+      params.isPlaying &&
+      this.enabled &&
+      this.sfxLevel !== 'off' &&
+      this.lastCueTriggerId !== params.cue.id
+    ) {
       this.lastSpeaker = params.cue.speaker;
       this.lastCueTriggerId = params.cue.id;
 
-      if (params.cue.sfxRef) {
-        this.triggerCustomSfxRef(params.cue.sfxRef);
+      // Only trigger line-start ('before') or unspecified refs at cue entry;
+      // 'after' and 'between' refs fire cleanly in the line boundary pause!
+      const cueRef =
+        params.cue.sfxRef && params.cue.sfxRef.enabled !== false
+          ? params.cue.sfxRef
+          : null;
+      if (cueRef && cueRef.placement !== 'after' && cueRef.placement !== 'between') {
+        this.triggerCustomSfxRef(cueRef);
       }
       const trackCueRef = this.currentTrackSfxRefs.find(
-        (r) => r.cueId && r.cueId === params.cue?.id
+        (r) =>
+          r.enabled !== false &&
+          r.cueId &&
+          r.cueId === params.cue?.id &&
+          r.category !== 'ambience' &&
+          r.placement !== 'after' &&
+          r.placement !== 'between'
       );
-      if (trackCueRef && trackCueRef.id !== params.cue.sfxRef?.id) {
+      if (trackCueRef && trackCueRef.id !== cueRef?.id) {
         this.triggerCustomSfxRef(trackCueRef);
       }
 
-      const sfxList = detectSceneSfxForCue(mood, params.cue.text, params.cue.delivery, {
-        isNarration: params.cue.isNarration,
-        speakerChanged,
-      });
-
-      if (
-        (params.cue.speaker === 'মেসেজ' || params.cue.speaker === 'স্ট্যাটাস') &&
-        !sfxList.includes('message_ding')
-      ) {
-        sfxList.unshift('message_ding');
-      }
-
-      if (sfxList.length > 0 && !params.cue.sfxRef && !trackCueRef) {
-        this.triggerSfx(sfxList[0]);
-        if (sfxList[1]) {
-          const cueId = params.cue.id;
-          if (this.secondSfxTimer !== null) {
-            window.clearTimeout(this.secondSfxTimer);
-          }
-          this.secondSfxTimer = window.setTimeout(() => {
-            this.secondSfxTimer = null;
-            if (this.enabled && this.isAudioPlaying && this.lastCueTriggerId === cueId) {
-              this.triggerSfx(sfxList[1]);
-            }
-          }, 2600);
+      // Skip automatic keyword guessing when the track already has a curated Director SFX list
+      const hasCuratedTrackRefs = this.currentTrackSfxRefs.some(
+        (r) => r.enabled !== false && r.category !== 'ambience'
+      );
+      if (!cueRef && !trackCueRef && !hasCuratedTrackRefs) {
+        const sfxList = detectSceneSfxForCue(mood, params.cue.text, params.cue.delivery);
+        if (sfxList.length > 0) {
+          this.triggerSfx(sfxList[0]);
         }
       }
     }
@@ -833,12 +906,21 @@ class AmbienceEngine {
       window.clearTimeout(this.secondSfxTimer);
       this.secondSfxTimer = null;
     }
+    if (this.loopFadeTimer !== null) {
+      window.clearTimeout(this.loopFadeTimer);
+      this.loopFadeTimer = null;
+    }
     if (this.loopAudioEl && !this.loopAudioEl.paused) {
-      try {
-        this.loopAudioEl.pause();
-      } catch {
-        // Ignore pause errors
-      }
+      const el = this.loopAudioEl;
+      this.rampAudioElementVolume(el, 0, 260, () => {
+        try {
+          if (!this.isAudioPlaying && !this.isPreviewing) {
+            el.pause();
+          }
+        } catch {
+          // Ignore pause errors
+        }
+      });
     }
     if (this.seaLoopNodes && this.ctx) {
       const now = this.ctx.currentTime;
@@ -900,10 +982,43 @@ class AmbienceEngine {
 
   private resolveSfxRefForSlot(slot: string): SfxReference | null {
     const trackMatch = this.currentTrackSfxRefs.find(
-      (r) => r.slot === slot && !r.cueId
+      (r) => r.enabled !== false && r.slot === slot && !r.cueId
     );
     if (trackMatch) return trackMatch;
+    const trackAmb = this.currentTrackSfxRefs.find(
+      (r) => r.enabled !== false && r.category === 'ambience' && r.slot === slot
+    );
+    if (trackAmb) return trackAmb;
     return getSlotBinding(slot);
+  }
+
+  /**
+   * Fires any Director SFX refs bound to the 'after' or 'between' boundary of a cue
+   * (used during the natural pause between spoken lines).
+   */
+  public triggerAfterBoundarySfx(
+    cue: ScriptCue | undefined,
+    trackSfxRefs?: SfxReference[]
+  ): void {
+    if (!cue || !this.enabled || this.sfxLevel === 'off') return;
+    const refs = trackSfxRefs ?? this.currentTrackSfxRefs;
+    const matching = refs.filter(
+      (r) =>
+        r.enabled !== false &&
+        r.cueId === cue.id &&
+        (r.placement === 'after' || r.placement === 'between')
+    );
+    if (matching.length > 0) {
+      this.triggerCustomSfxRef(matching[0]);
+      return;
+    }
+    if (
+      cue.sfxRef &&
+      cue.sfxRef.enabled !== false &&
+      (cue.sfxRef.placement === 'after' || cue.sfxRef.placement === 'between')
+    ) {
+      this.triggerCustomSfxRef(cue.sfxRef);
+    }
   }
 
   private syncLoopBed(targetBed: LoopBedKind | null, shouldPlay: boolean): void {
@@ -1149,23 +1264,69 @@ class AmbienceEngine {
       onFallback();
       return;
     }
-    const vol = this.getOneShotVolume();
-    if (vol <= 0) return;
+    const targetVol = this.getOneShotVolume();
+    if (targetVol <= 0 || this.sfxLevel === 'off') return;
     const el = new Audio(fileUrl);
     el.loop = false;
-    el.volume = vol;
+    el.volume = 0; // Start silent for smooth fade-in
     this.activeOneShotEls.add(el);
+
+    let maxCapTimer: number | null = null;
+    let fadeOutTimer: number | null = null;
+    let cleaned = false;
+
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (maxCapTimer !== null) window.clearTimeout(maxCapTimer);
+      if (fadeOutTimer !== null) window.clearTimeout(fadeOutTimer);
       this.activeOneShotEls.delete(el);
     };
+
+    const scheduleFadeOutAndStop = () => {
+      this.rampAudioElementVolume(el, 0, 350, () => {
+        try {
+          el.pause();
+        } catch {
+          // Ignore
+        }
+        cleanup();
+      });
+    };
+
     el.addEventListener('ended', cleanup, { once: true });
-    el.addEventListener('error', () => {
-      cleanup();
-      onFallback();
-    }, { once: true });
+    el.addEventListener(
+      'error',
+      () => {
+        cleanup();
+        onFallback();
+      },
+      { once: true }
+    );
+
+    // Strict max 5.0 second cap for one-shot SFX with smooth fade-out at the end
+    fadeOutTimer = window.setTimeout(() => {
+      if (!cleaned && !el.paused) {
+        scheduleFadeOutAndStop();
+      }
+    }, 4650);
+    maxCapTimer = window.setTimeout(() => {
+      if (!cleaned) {
+        try {
+          el.pause();
+        } catch {
+          // Ignore
+        }
+        cleanup();
+      }
+    }, 5100);
+
     const p = el.play();
-    if (p && typeof p.catch === 'function') {
-      p.catch(() => {
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        // Smooth 120ms fade-in to 20–30% voice-relative level
+        this.rampAudioElementVolume(el, this.getOneShotVolume(), 120);
+      }).catch(() => {
         cleanup();
         onFallback();
       });

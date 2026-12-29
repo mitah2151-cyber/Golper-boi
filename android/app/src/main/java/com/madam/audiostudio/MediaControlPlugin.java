@@ -1,11 +1,19 @@
 package com.madam.audiostudio;
 
 import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.os.Build;
 
 import androidx.core.app.ActivityCompat;
@@ -27,6 +35,8 @@ import java.util.List;
 @CapacitorPlugin(name = "MediaControl")
 public class MediaControlPlugin extends Plugin {
     private static final int REQ_POST_NOTIFICATIONS = 4104;
+    private static final String BUILD_CHANNEL_ID = "golper_boi_build_progress";
+    private static final int BUILD_NOTIFICATION_ID = 4105;
 
     private BroadcastReceiver actionReceiver;
     private BroadcastReceiver eventReceiver;
@@ -354,6 +364,137 @@ public class MediaControlPlugin extends Plugin {
             getContext().stopService(intent);
         } catch (Exception ignored) {
             // Ignore if already stopped
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void isWifiConnected(PluginCall call) {
+        boolean connected = false;
+        boolean isWifi = false;
+        String type = "none";
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    Network active = cm.getActiveNetwork();
+                    if (active != null) {
+                        NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                        if (caps != null) {
+                            connected = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                                isWifi = true;
+                                type = "wifi";
+                            } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                                type = "cellular";
+                            } else if (connected) {
+                                type = "other";
+                            }
+                        }
+                    }
+                } else {
+                    @SuppressWarnings("deprecation")
+                    NetworkInfo info = cm.getActiveNetworkInfo();
+                    if (info != null && info.isConnected()) {
+                        connected = true;
+                        int netType = info.getType();
+                        if (netType == ConnectivityManager.TYPE_WIFI || netType == ConnectivityManager.TYPE_ETHERNET) {
+                            isWifi = true;
+                            type = "wifi";
+                        } else if (netType == ConnectivityManager.TYPE_MOBILE) {
+                            type = "cellular";
+                        } else {
+                            type = "other";
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Default to unknown/offline safely
+        }
+        JSObject res = new JSObject();
+        res.put("connected", connected);
+        res.put("isWifi", isWifi);
+        res.put("type", type);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void showBuildNotification(PluginCall call) {
+        String title = call.getString("title", "অডিও তৈরি হচ্ছে");
+        String text = call.getString("text", "");
+        int progress = Math.max(0, call.getInt("progress", 0));
+        int max = Math.max(0, call.getInt("max", 0));
+        boolean indeterminate = Boolean.TRUE.equals(call.getBoolean("indeterminate", max <= 0));
+
+        try {
+            NotificationManager manager = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) {
+                call.resolve();
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel channel = new NotificationChannel(
+                        BUILD_CHANNEL_ID,
+                        "অডিও তৈরির অগ্রগতি",
+                        NotificationManager.IMPORTANCE_LOW
+                );
+                channel.setDescription("ব্যাকগ্রাউন্ডে একাধিক গল্পের অডিও তৈরির স্ট্যাটাস");
+                channel.setShowBadge(false);
+                manager.createNotificationChannel(channel);
+            }
+
+            Intent launchIntent = new Intent(getContext(), MainActivity.class);
+            launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent contentIntent = PendingIntent.getActivity(
+                    getContext(),
+                    4105,
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(getContext(), BUILD_CHANNEL_ID)
+                    : new Notification.Builder(getContext());
+
+            builder.setSmallIcon(R.drawable.ic_stat_audio)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setContentIntent(contentIntent)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setProgress(indeterminate ? 0 : max, indeterminate ? 0 : Math.min(progress, max), indeterminate);
+
+            manager.notify(BUILD_NOTIFICATION_ID, builder.build());
+        } catch (Exception ignored) {
+            // Permission may not be granted on Android 13+
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void clearBuildNotification(PluginCall call) {
+        try {
+            NotificationManager manager = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(BUILD_NOTIFICATION_ID);
+            }
+        } catch (Exception ignored) {
+            // Ignore
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void syncWidgetState(PluginCall call) {
+        String title = call.getString("title", "Golper Boi");
+        String subtitle = call.getString("subtitle", "গল্প শুনতে ট্যাপ করুন");
+        boolean isPlaying = Boolean.TRUE.equals(call.getBoolean("isPlaying", false));
+        try {
+            GolperBoiWidgetProvider.saveStateAndUpdate(getContext(), title, subtitle, isPlaying);
+        } catch (Exception ignored) {
+            // Ignore if widget unavailable
         }
         call.resolve();
     }

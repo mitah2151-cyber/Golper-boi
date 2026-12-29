@@ -72,6 +72,24 @@ interface MediaControlPlugin {
   setNextTrack(options: NativeNextTrackOptions): Promise<void>;
   setNextQueue(options: { tracks: NativeNextTrackOptions[] }): Promise<void>;
   getPosition(): Promise<NativePositionSnapshot>;
+  isWifiConnected(): Promise<{
+    connected: boolean;
+    isWifi: boolean;
+    type: 'wifi' | 'cellular' | 'other' | 'none';
+  }>;
+  showBuildNotification(options: {
+    title: string;
+    text: string;
+    progress?: number;
+    max?: number;
+    indeterminate?: boolean;
+  }): Promise<void>;
+  clearBuildNotification(): Promise<void>;
+  syncWidgetState(options: {
+    title: string;
+    subtitle: string;
+    isPlaying: boolean;
+  }): Promise<void>;
   addListener(
     eventName: 'mediaAction',
     listenerFunc: (data: { action: 'play' | 'pause' | 'next' | 'previous' | 'stop' }) => void
@@ -312,5 +330,82 @@ export async function clearLockScreenNotification(): Promise<void> {
     } catch {
       // Ignore
     }
+  }
+}
+
+export interface NetworkWifiStatus {
+  connected: boolean;
+  isWifi: boolean;
+  type: 'wifi' | 'cellular' | 'other' | 'none';
+}
+
+export async function nativeCheckWifiConnected(): Promise<NetworkWifiStatus> {
+  if (!isNativeMediaAvailable()) {
+    const conn =
+      typeof navigator !== 'undefined'
+        ? (
+            navigator as unknown as {
+              connection?: { type?: string; effectiveType?: string };
+            }
+          ).connection
+        : undefined;
+    if (conn?.type === 'cellular') {
+      return { connected: navigator.onLine !== false, isWifi: false, type: 'cellular' };
+    }
+    if (conn?.type === 'wifi' || conn?.type === 'ethernet') {
+      return { connected: navigator.onLine !== false, isWifi: true, type: 'wifi' };
+    }
+    return {
+      connected: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+      isWifi: true,
+      type: 'other',
+    };
+  }
+  try {
+    const res = await MediaControl.isWifiConnected();
+    return {
+      connected: Boolean(res?.connected),
+      isWifi: Boolean(res?.isWifi),
+      type: res?.type ?? 'other',
+    };
+  } catch {
+    return { connected: true, isWifi: true, type: 'other' };
+  }
+}
+
+export async function showBuildProgressNotification(options: {
+  title: string;
+  text: string;
+  progress?: number;
+  max?: number;
+  indeterminate?: boolean;
+}): Promise<void> {
+  if (!isNativeMediaAvailable()) return;
+  try {
+    await MediaControl.showBuildNotification(options);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function clearBuildProgressNotification(): Promise<void> {
+  if (!isNativeMediaAvailable()) return;
+  try {
+    await MediaControl.clearBuildNotification();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function syncAndroidWidgetState(params: {
+  title: string;
+  subtitle: string;
+  isPlaying: boolean;
+}): Promise<void> {
+  if (!isNativeMediaAvailable()) return;
+  try {
+    await MediaControl.syncWidgetState(params);
+  } catch {
+    // Ignore
   }
 }

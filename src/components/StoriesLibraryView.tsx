@@ -2,21 +2,24 @@ import {
   AlertCircle,
   BookOpen,
   Check,
+  CheckCircle2,
   Copy,
   Download,
   FileText,
+  Heart,
   Layers,
   Loader2,
   MoreVertical,
   Play,
   Plus,
   RefreshCw,
+  Save,
   Search,
   Sliders,
   Trash2,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { AppStrings } from '../data/i18n';
 import type { AudioStory } from '../data/madamTypes';
 import { inferStoryDefaultVoice } from '../data/storiesRegistry';
@@ -24,7 +27,7 @@ import {
   type AutoBuildState,
   buildTrackSceneBlocks,
 } from '../hooks/useAudioDramaPlayer';
-import { formatBytesBn } from '../services/audioStorage';
+import { exportMergedTrackWavFile, formatBytesBn } from '../services/audioStorage';
 import {
   buildLocalStoryHtml,
   exportLocalHtmlFile,
@@ -35,6 +38,16 @@ import {
   formatDurationHm,
   type StoryDurationSummary,
 } from '../services/durationCache';
+import {
+  loadFavoriteStoryIds,
+  loadStoryCategories,
+  resolveStoryCategory,
+  setStoryCategory,
+  STORY_FOLDER_CATEGORIES,
+  type StoryFolderCategory,
+  subscribeUserLibrary,
+  toggleFavoriteStory,
+} from '../services/userLibraryService';
 import type { PlaybackHistoryMap } from '../utils/playbackHistory';
 import { getStoryTheme } from '../utils/storyThemes';
 import { BottomSheet } from './BottomSheet';
@@ -101,6 +114,14 @@ export function StoriesLibraryView({
   const [confirmDeleteStory, setConfirmDeleteStory] =
     useState<AudioStory | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeFilter, setActiveFilter] = useState<string>('all');
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() =>
+    loadFavoriteStoryIds()
+  );
+  const [storyCategories, setStoryCategories] = useState<
+    Record<string, StoryFolderCategory>
+  >(() => loadStoryCategories());
+  const [exportingTrackId, setExportingTrackId] = useState<string | null>(null);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -108,6 +129,14 @@ export function StoriesLibraryView({
     text: string;
     retry?: () => void;
   } | null>(null);
+
+  useEffect(() => {
+    const sync = () => {
+      setFavoriteIds(loadFavoriteStoryIds());
+      setStoryCategories(loadStoryCategories());
+    };
+    return subscribeUserLibrary(sync);
+  }, []);
 
   const activeJobsById = useMemo(() => {
     const map = new Map<
@@ -136,8 +165,6 @@ export function StoriesLibraryView({
     [autoBuildState?.queuedStoryIds]
   );
 
-  const concurrencyLimit = autoBuildState?.concurrencyLimit ?? 2;
-
   const toggleSelectStory = (storyId: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -161,19 +188,131 @@ export function StoriesLibraryView({
     setMultiSelectMode(false);
     setSelectedIds(new Set());
     setErrorMsg(null);
-    setStatusMsg(
-      `${targets.length}টি গল্প একসাথে অডিও তৈরির তালিকায় যুক্ত হয়েছে (একসময়ে ${concurrencyLimit}টি করে চলবে)`
-    );
+    setStatusMsg(`${targets.length}টি গল্পের অডিও তৈরি শুরু হয়েছে`);
   };
+
+  const storyOfflineMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { totalBlocks: number; cachedBlocks: number; status: 'full' | 'partial' | 'none' }
+    >();
+    for (const story of stories) {
+      const effectiveVoice = inferStoryDefaultVoice(story);
+      let totalBlocks = 0;
+      let cachedBlocks = 0;
+      for (const tr of story.tracks) {
+        const blkCount = buildTrackSceneBlocks(
+          tr,
+          effectiveVoice,
+          story.characterDirections
+        ).length;
+        totalBlocks += blkCount;
+        if (byTrackId) {
+          cachedBlocks += Math.min(blkCount, byTrackId.get(tr.id) ?? 0);
+        }
+      }
+      const status: 'full' | 'partial' | 'none' =
+        totalBlocks > 0 && cachedBlocks >= totalBlocks
+          ? 'full'
+          : cachedBlocks > 0
+            ? 'partial'
+            : 'none';
+      map.set(story.id, { totalBlocks, cachedBlocks, status });
+    }
+    return map;
+  }, [byTrackId, stories]);
+
+  const storyProgressPctMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const story of stories) {
+      const hist = playbackHistory[story.id];
+      if (!hist || story.tracks.length === 0) continue;
+      if (hist.completed) {
+        map.set(story.id, 100);
+        continue;
+      }
+      const trackRatio = Math.max(0, Math.min(story.tracks.length - 1, hist.trackIndex)) / story.tracks.length;
+      const inTrackRatio =
+        hist.duration > 0 ? Math.min(1, hist.currentTime / hist.duration) : 0;
+      const pct = Math.min(
+        99,
+        Math.round((trackRatio + inTrackRatio / story.tracks.length) * 100)
+      );
+      if (pct > 0) map.set(story.id, pct);
+    }
+    return map;
+  }, [playbackHistory, stories]);
+
+  const resolvedStoryCategoryMap = useMemo(() => {
+    const map = new Map<string, StoryFolderCategory>();
+    for (const story of stories) {
+      map.set(
+        story.id,
+        storyCategories[story.id] ?? resolveStoryCategory(story)
+      );
+    }
+    return map;
+  }, [stories, storyCategories]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let favCount = 0;
+    let listeningCount = 0;
+    let doneCount = 0;
+    let offlineCount = 0;
+    for (const story of stories) {
+      if (favoriteIds.has(story.id)) favCount++;
+      const hist = playbackHistory[story.id];
+      if (hist?.completed) doneCount++;
+      else if (hist) listeningCount++;
+      if (storyOfflineMap.get(story.id)?.status === 'full') offlineCount++;
+      const cat = resolvedStoryCategoryMap.get(story.id) ?? 'other';
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    return { counts, favCount, listeningCount, doneCount, offlineCount };
+  }, [
+    favoriteIds,
+    playbackHistory,
+    resolvedStoryCategoryMap,
+    stories,
+    storyOfflineMap,
+  ]);
 
   const filteredStories = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return stories;
     return stories.filter((story) => {
-      const hay = `${story.title} ${story.author}`.toLowerCase();
-      return hay.includes(q);
+      if (q) {
+        const hay = `${story.title} ${story.author}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (activeFilter === 'fav') {
+        return favoriteIds.has(story.id);
+      }
+      if (activeFilter === 'listening') {
+        const hist = playbackHistory[story.id];
+        return Boolean(hist && !hist.completed);
+      }
+      if (activeFilter === 'done') {
+        return Boolean(playbackHistory[story.id]?.completed);
+      }
+      if (activeFilter === 'offline') {
+        return storyOfflineMap.get(story.id)?.status === 'full';
+      }
+      if (activeFilter.startsWith('cat:')) {
+        const targetCat = activeFilter.slice(4);
+        return (resolvedStoryCategoryMap.get(story.id) ?? 'other') === targetCat;
+      }
+      return true;
     });
-  }, [searchQuery, stories]);
+  }, [
+    activeFilter,
+    favoriteIds,
+    playbackHistory,
+    resolvedStoryCategoryMap,
+    searchQuery,
+    stories,
+    storyOfflineMap,
+  ]);
 
   const storyDurations = useMemo(() => {
     const map: Record<string, StoryDurationSummary> = {};
@@ -212,6 +351,35 @@ export function StoriesLibraryView({
         text: 'HTML এক্সপোর্ট হয়নি',
         retry: () => void handleExportHtml(story),
       });
+    }
+  };
+
+  const handleExportEpisodeFile = async (
+    story: AudioStory,
+    trackId: string,
+    trackTitle: string
+  ) => {
+    if (exportingTrackId) return;
+    setExportingTrackId(trackId);
+    setErrorMsg(null);
+    try {
+      const safeName =
+        `${story.title}_${trackTitle}`
+          .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+          .slice(0, 48) || 'episode';
+      const msg = await exportMergedTrackWavFile({
+        storyId: story.id,
+        trackId,
+        filename: `${safeName}.wav`,
+        shareTitle: `${story.title} — ${trackTitle}`,
+      });
+      setStatusMsg(msg);
+    } catch (err) {
+      setErrorMsg({
+        text: err instanceof Error ? err.message : 'পর্বটি সেভ করা যায়নি',
+      });
+    } finally {
+      setExportingTrackId(null);
     }
   };
 
@@ -303,55 +471,66 @@ export function StoriesLibraryView({
 
         {(onGenerateMultipleStories || onGenerateStoryAudio) &&
           stories.length > 1 && (
-            <div className="flex flex-wrap items-center gap-2">
-              {onChangeAutoBuildConcurrency && (
-                <div
-                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] p-1"
-                  aria-label="একসাথে কয়টি গল্পের অডিও তৈরি হবে"
-                >
-                  <span className="gb-text-meta px-1.5 font-medium text-[var(--gb-text-muted)]">
-                    একসাথে:
-                  </span>
-                  {([1, 2, 3] as const).map((n) => {
-                    const active = concurrencyLimit === n;
-                    const label = n === 1 ? '১টি' : n === 2 ? '২টি' : '৩টি';
-                    return (
-                      <button
-                        key={n}
-                        type="button"
-                        onClick={() => onChangeAutoBuildConcurrency(n)}
-                        className={`gb-text-meta gb-btn-press min-h-[32px] cursor-pointer rounded-lg px-2.5 font-bold ${
-                          active
-                            ? 'bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
-                            : 'text-[var(--gb-text-secondary)] hover:bg-[var(--gb-surface-alt)]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMultiSelectMode((prev) => {
-                    if (prev) setSelectedIds(new Set());
-                    return !prev;
-                  });
-                }}
-                className={`gb-text-meta gb-btn-press inline-flex min-h-[42px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 font-semibold ${
-                  multiSelectMode
-                    ? 'border-[var(--gb-accent)] bg-[var(--gb-accent-soft)] text-[var(--gb-accent)]'
-                    : 'border-[var(--gb-border)] bg-[var(--gb-surface)] text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)]'
-                }`}
-              >
-                <Layers className="h-4 w-4" />
-                <span>{multiSelectMode ? 'বাছাই শেষ' : 'মাল্টি অডিও'}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMultiSelectMode((prev) => {
+                  if (prev) setSelectedIds(new Set());
+                  return !prev;
+                });
+              }}
+              className={`gb-text-meta gb-btn-press inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 font-semibold ${
+                multiSelectMode
+                  ? 'border-[var(--gb-accent)] bg-[var(--gb-accent-soft)] text-[var(--gb-accent)]'
+                  : 'border-[var(--gb-border)] bg-[var(--gb-surface)] text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)]'
+              }`}
+            >
+              <Layers className="h-4 w-4" />
+              <span>{multiSelectMode ? 'বাছাই শেষ' : 'মাল্টি অডিও'}</span>
+            </button>
           )}
+      </div>
+
+      {/* Category, Status & Offline Readiness Filter Chips */}
+      <div className="flex gap-2 overflow-x-auto pb-1">
+        {[
+          { id: 'all', label: `সব (${stories.length})` },
+          ...(categoryCounts.favCount > 0
+            ? [{ id: 'fav', label: `প্রিয় (${categoryCounts.favCount})` }]
+            : [{ id: 'fav', label: 'প্রিয়' }]),
+          ...(categoryCounts.listeningCount > 0
+            ? [{ id: 'listening', label: `শুনছি (${categoryCounts.listeningCount})` }]
+            : [{ id: 'listening', label: 'শুনছি' }]),
+          ...(categoryCounts.doneCount > 0
+            ? [{ id: 'done', label: `শেষ হয়েছে (${categoryCounts.doneCount})` }]
+            : [{ id: 'done', label: 'শেষ হয়েছে' }]),
+          ...(categoryCounts.offlineCount > 0
+            ? [{ id: 'offline', label: `অফলাইন রেডি (${categoryCounts.offlineCount})` }]
+            : [{ id: 'offline', label: 'অফলাইন রেডি' }]),
+          ...STORY_FOLDER_CATEGORIES.map((c) => {
+            const cnt = categoryCounts.counts.get(c.id) ?? 0;
+            return {
+              id: `cat:${c.id}`,
+              label: cnt > 0 ? `${c.label} (${cnt})` : c.label,
+            };
+          }),
+        ].map((chip) => {
+          const active = activeFilter === chip.id;
+          return (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => setActiveFilter(chip.id)}
+              className={`gb-text-meta gb-btn-press min-h-[36px] shrink-0 cursor-pointer whitespace-nowrap rounded-xl border px-3 font-semibold tabular-nums ${
+                active
+                  ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                  : 'border-[var(--gb-border)] bg-[var(--gb-surface)] text-[var(--gb-text-secondary)] hover:border-[var(--gb-border-strong)]'
+              }`}
+            >
+              {chip.label}
+            </button>
+          );
+        })}
       </div>
 
       {/* Multi-Select Batch Action Bar */}
@@ -572,17 +751,44 @@ export function StoriesLibraryView({
                       <AlertCircle className="h-3 w-3" />
                       <span>ব্যর্থ</span>
                     </span>
-                  ) : null}
+                  ) : (() => {
+                    const off = storyOfflineMap.get(story.id);
+                    if (!off || off.status === 'none') return null;
+                    if (off.status === 'full') {
+                      return (
+                        <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-emerald-600/90 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-xs">
+                          <CheckCircle2 className="h-3 w-3" />
+                          <span>অফলাইন</span>
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="absolute top-2 left-2 inline-flex items-center rounded-full bg-black/60 px-2 py-1 text-[10px] font-semibold text-white backdrop-blur-xs tabular-nums">
+                        {off.cachedBlocks}/{off.totalBlocks}
+                      </span>
+                    );
+                  })()}
 
-                  {/* Bottom progress bar overlay while building */}
-                  {activeJob && (
+                  {/* Bottom progress bar overlay while building OR subtle listening % */}
+                  {activeJob ? (
                     <div className="pointer-events-none absolute inset-x-2 bottom-2 h-1.5 overflow-hidden rounded-full bg-black/55 backdrop-blur-xs">
                       <div
                         className="h-full rounded-full bg-[var(--gb-accent)] transition-all duration-300"
                         style={{ width: `${jobPct}%` }}
                       />
                     </div>
-                  )}
+                  ) : (() => {
+                    const pct = storyProgressPctMap.get(story.id);
+                    if (!pct) return null;
+                    return (
+                      <div className="pointer-events-none absolute inset-x-2 bottom-2 h-1 overflow-hidden rounded-full bg-black/45">
+                        <div
+                          className="h-full rounded-full bg-[var(--gb-accent)]"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    );
+                  })()}
 
                   {!multiSelectMode && (
                     <button
@@ -643,23 +849,62 @@ export function StoriesLibraryView({
       >
         {menuStory && (
           <div className="space-y-5">
-            <div className="flex items-center justify-between border-b border-[var(--gb-border)] pb-3">
-              <span className="gb-text-meta text-[var(--gb-text-muted)]">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--gb-border)] pb-3">
+              <span className="gb-text-meta min-w-0 truncate text-[var(--gb-text-muted)]">
                 {menuStory.author || 'অজানা লেখক'}
               </span>
-              <span className="gb-text-meta text-[var(--gb-text-muted)] tabular-nums">
-                {menuStory.tracks.length} {strings?.episodesUnit ?? 'পর্ব'}
-                {storyDurations[menuStory.id] &&
-                storyDurations[menuStory.id].totalSec > 0
-                  ? ` · ${formatDurationHm(
-                      storyDurations[menuStory.id].totalSec,
-                      storyDurations[menuStory.id].isEstimated
-                    )}`
-                  : ''}
-                {menuStoryStats && menuStoryStats.totalBytes > 0
-                  ? ` · ${formatBytesBn(menuStoryStats.totalBytes)}`
-                  : ''}
-              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="gb-text-meta text-[var(--gb-text-muted)] tabular-nums">
+                  {menuStory.tracks.length} {strings?.episodesUnit ?? 'পর্ব'}
+                  {storyDurations[menuStory.id] &&
+                  storyDurations[menuStory.id].totalSec > 0
+                    ? ` · ${formatDurationHm(
+                        storyDurations[menuStory.id].totalSec,
+                        storyDurations[menuStory.id].isEstimated
+                      )}`
+                    : ''}
+                  {menuStoryStats && menuStoryStats.totalBytes > 0
+                    ? ` · ${formatBytesBn(menuStoryStats.totalBytes)}`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => toggleFavoriteStory(menuStory.id)}
+                  aria-label={favoriteIds.has(menuStory.id) ? 'প্রিয় থেকে সরান' : 'প্রিয় তালিকায় রাখুন'}
+                  className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border ${
+                    favoriteIds.has(menuStory.id)
+                      ? 'border-rose-500/40 bg-rose-500/10 text-rose-500'
+                      : 'border-[var(--gb-border)] text-[var(--gb-text-muted)] hover:text-rose-500'
+                  }`}
+                >
+                  <Heart
+                    className={`h-4 w-4 ${favoriteIds.has(menuStory.id) ? 'fill-current' : ''}`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* Folder Category Picker */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {STORY_FOLDER_CATEGORIES.map((cat) => {
+                const currentCat =
+                  resolvedStoryCategoryMap.get(menuStory.id) ?? 'other';
+                const active = currentCat === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setStoryCategory(menuStory.id, cat.id)}
+                    className={`gb-text-meta min-h-[30px] cursor-pointer rounded-lg border px-2.5 font-semibold ${
+                      active
+                        ? 'border-[var(--gb-accent)] bg-[var(--gb-accent-soft)] text-[var(--gb-accent)]'
+                        : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)]/60 text-[var(--gb-text-muted)]'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -772,28 +1017,47 @@ export function StoriesLibraryView({
                     const epLabel = epInfo
                       ? formatDurationHm(epInfo.totalSec, epInfo.isEstimated)
                       : formatClock(tr.estimatedSeconds);
+                    const trCached = (byTrackId?.get(tr.id) ?? 0) > 0;
                     return (
-                      <button
-                        key={tr.id}
-                        type="button"
-                        onClick={() => {
-                          const id = menuStory.id;
-                          setMenuStory(null);
-                          if (onPlayStoryTrack) {
-                            onPlayStoryTrack(id, idx);
-                          } else {
-                            onPlayStory(id);
-                          }
-                        }}
-                        className="flex min-h-[48px] w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-left hover:bg-[var(--gb-surface-alt)]"
-                      >
-                        <span className="gb-text-body min-w-0 flex-1 truncate text-[var(--gb-text)]">
-                          {tr.number}. {tr.title}
-                        </span>
-                        <span className="gb-text-meta shrink-0 text-[var(--gb-text-muted)] tabular-nums">
-                          {epLabel}
-                        </span>
-                      </button>
+                      <div key={tr.id} className="flex items-center hover:bg-[var(--gb-surface-alt)]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const id = menuStory.id;
+                            setMenuStory(null);
+                            if (onPlayStoryTrack) {
+                              onPlayStoryTrack(id, idx);
+                            } else {
+                              onPlayStory(id);
+                            }
+                          }}
+                          className="flex min-h-[48px] min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-left"
+                        >
+                          <span className="gb-text-body min-w-0 flex-1 truncate text-[var(--gb-text)]">
+                            {tr.number}. {tr.title}
+                          </span>
+                          <span className="gb-text-meta shrink-0 text-[var(--gb-text-muted)] tabular-nums">
+                            {epLabel}
+                          </span>
+                        </button>
+                        {trCached && (
+                          <button
+                            type="button"
+                            disabled={exportingTrackId === tr.id}
+                            onClick={() =>
+                              void handleExportEpisodeFile(menuStory, tr.id, tr.title)
+                            }
+                            aria-label={`${tr.title} এক ফাইলে সেভ`}
+                            className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center text-[var(--gb-text-muted)] hover:text-[var(--gb-accent)] disabled:opacity-45"
+                          >
+                            {exportingTrackId === tr.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Save className="h-4 w-4" />
+                            )}
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>

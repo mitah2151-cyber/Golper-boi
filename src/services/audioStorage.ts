@@ -24,6 +24,8 @@ import {
   setBlockDuration,
   setBlockDurationsBatch,
 } from './durationCache';
+import { polishWavBytes } from '../utils/wavPolish';
+import { loadAudioPolishPrefs } from './userLibraryService';
 
 const FORCE_REGEN_BLOCKS_KEY = 'golper_boi_force_regen_blocks_v1';
 
@@ -460,6 +462,29 @@ export async function saveSceneAudioToStorage(params: {
   if (!isValidAudioBytes(rawBytes, mime)) {
     throw new Error('তৈরি হওয়া অডিও ফাইলটি সঠিক নয় বা খালি—সংরক্ষণ করা হয়নি।');
   }
+
+  let finalBytes = rawBytes;
+  let finalBase64 = params.base64Wav;
+  if (mime.toLowerCase().includes('wav')) {
+    try {
+      const prefs = loadAudioPolishPrefs();
+      if (prefs.normalizeVolume || prefs.trimSilence) {
+        const polished = polishWavBytes(rawBytes, {
+          normalizeVolume: prefs.normalizeVolume,
+          trimSilence: prefs.trimSilence,
+        });
+        if (polished !== rawBytes && isValidAudioBytes(polished, mime)) {
+          finalBytes = polished;
+          finalBase64 = uint8ArrayToBase64(polished);
+        }
+      }
+    } catch {
+      // Keep raw bytes safely if WAV polish cannot run on an unusual header
+      finalBytes = rawBytes;
+      finalBase64 = params.base64Wav;
+    }
+  }
+
   const filePath = buildSceneAudioFilePath(
     params.storyId,
     params.trackId,
@@ -468,18 +493,18 @@ export async function saveSceneAudioToStorage(params: {
     params.sceneKey,
     mime
   );
-  const sizeBytes = rawBytes.byteLength || estimateBase64ByteLength(params.base64Wav);
+  const sizeBytes = finalBytes.byteLength || estimateBase64ByteLength(finalBase64);
 
   try {
     if (Capacitor.isNativePlatform()) {
       await Filesystem.writeFile({
         path: filePath,
-        data: params.base64Wav,
+        data: finalBase64,
         directory: Directory.Data,
         recursive: true,
       });
     } else {
-      await saveWebAudioBlob(filePath, params.base64Wav);
+      await saveWebAudioBlob(filePath, finalBase64);
     }
 
     const record: AudioCacheRecord = {
@@ -494,7 +519,7 @@ export async function saveSceneAudioToStorage(params: {
     };
 
     await upsertAudioCacheRecord(record);
-    const wavDur = extractWavDurationSeconds(rawBytes);
+    const wavDur = extractWavDurationSeconds(finalBytes);
     if (wavDur && wavDur > 0.1) {
       setBlockDuration(
         buildBlockIdFromTrackAndIndex(params.trackId, params.blockIndex),
@@ -534,12 +559,9 @@ export async function requestPersistentBrowserStorage(): Promise<boolean> {
   return false;
 }
 
-export async function resolveCachedSceneAudio(
-  sceneKey: string
+async function resolveCachedRecordSource(
+  record: AudioCacheRecord
 ): Promise<ResolvedAudioSource | null> {
-  const record = await getAudioCacheRecord(sceneKey);
-  if (!record) return null;
-
   if (Capacitor.isNativePlatform()) {
     try {
       await Filesystem.stat({
@@ -570,6 +592,14 @@ export async function resolveCachedSceneAudio(
   };
 }
 
+export async function resolveCachedSceneAudio(
+  sceneKey: string
+): Promise<ResolvedAudioSource | null> {
+  const record = await getAudioCacheRecord(sceneKey);
+  if (!record) return null;
+  return resolveCachedRecordSource(record);
+}
+
 /**
  * Checks primary sceneKey first, then alternate mode key (exp <-> lite).
  * Guarantees that any clip already saved in storage (especially Gemini 3.8 WAV)
@@ -596,6 +626,59 @@ export async function resolveAnyModeCachedSceneAudio(
   if (alternateKey && alternateKey !== primaryKey) {
     const alt = await checkKey(alternateKey);
     if (alt) return alt;
+  }
+
+  return null;
+}
+
+/**
+ * Resolves offline-cached audio for a specific block regardless of which TTS engine,
+ * Drama/Lite mode, or cache key suffix originally generated it.
+ * Checks exact primary/alternate keys first, then falls back to any valid
+ * Gemini/Cartesia record saved for the same (storyId, trackId, blockIndex).
+ */
+export async function resolveOfflineAudioForBlock(params: {
+  primaryKey: string;
+  alternateKey?: string;
+  storyId: string;
+  trackId: string;
+  blockIndex: number;
+  preferredLang?: string;
+}): Promise<ResolvedAudioSource | null> {
+  const exact = await resolveAnyModeCachedSceneAudio(
+    params.primaryKey,
+    params.alternateKey
+  );
+  if (exact) return exact;
+
+  try {
+    const allStoryRecords = await listAudioCacheRecords(params.storyId);
+    const matches = allStoryRecords.filter(
+      (rec) =>
+        rec.trackId === params.trackId &&
+        rec.blockIndex === params.blockIndex &&
+        isGeminiOrCartesiaModel(rec.modelUsed)
+    );
+    if (matches.length === 0) return null;
+
+    const langToken = params.preferredLang
+      ? `::${params.preferredLang}`
+      : '';
+    matches.sort((a, b) => {
+      if (langToken) {
+        const aLang = a.sceneKey.includes(langToken) ? 1 : 0;
+        const bLang = b.sceneKey.includes(langToken) ? 1 : 0;
+        if (aLang !== bLang) return bLang - aLang;
+      }
+      return String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? ''));
+    });
+
+    for (const rec of matches) {
+      const resolved = await resolveCachedRecordSource(rec);
+      if (resolved) return resolved;
+    }
+  } catch {
+    // Non-fatal fallback miss
   }
 
   return null;

@@ -20,6 +20,7 @@ import {
   UI_LANGUAGE_OPTIONS,
   type UiLanguageCode,
 } from '../data/languages';
+import type { AudioStory } from '../data/madamTypes';
 import type { VoiceSourcePreference } from '../hooks/useAudioDramaPlayer';
 import {
   type AutoBackupMetadata,
@@ -36,6 +37,16 @@ import {
 } from '../services/autoBackupService';
 import { isAndroidSafAvailable } from '../services/safBackupBridge';
 import type { ServerFreeApiStatus } from '../services/geminiTtsClient';
+import {
+  type AudioPolishPrefs,
+  loadAudioPolishPrefs,
+  type PauseLengthMode,
+  saveAudioPolishPrefs,
+  type SfxLevelMode,
+  subscribeUserLibrary,
+} from '../services/userLibraryService';
+import { PAUSE_LENGTH_PRESETS } from '../services/creditSaver';
+import { collectSfxCreditsFromStories } from '../services/sfxDirector';
 import { OpenverseSfxPicker } from './OpenverseSfxPicker';
 
 export type ThemeMode = 'dark' | 'light';
@@ -62,6 +73,7 @@ interface SettingsViewProps {
   onChangeAmbienceVolume: (volume: number) => void;
   onPreviewAmbience: () => void;
   onToggleAutoAdvance: () => void;
+  stories?: AudioStory[];
   onRestoreComplete?: () => Promise<void>;
 }
 
@@ -148,6 +160,7 @@ export function SettingsView({
   onChangeAmbienceVolume,
   onPreviewAmbience,
   onToggleAutoAdvance,
+  stories = [],
   onRestoreComplete,
 }: SettingsViewProps) {
   // All sections start collapsed by default
@@ -167,6 +180,19 @@ export function SettingsView({
   const [restoreSummary, setRestoreSummary] = useState<string | null>(null);
   const [sfxLibraryOpen, setSfxLibraryOpen] = useState(false);
   const [sfxNoticeText, setSfxNoticeText] = useState<string | null>(null);
+  const [polishPrefs, setPolishPrefs] = useState<AudioPolishPrefs>(() =>
+    loadAudioPolishPrefs()
+  );
+
+  useEffect(() => {
+    return subscribeUserLibrary(() => setPolishPrefs(loadAudioPolishPrefs()));
+  }, []);
+
+  const updatePolishPref = (patch: Partial<AudioPolishPrefs>) => {
+    const next = { ...polishPrefs, ...patch };
+    setPolishPrefs(next);
+    saveAudioPolishPrefs(next);
+  };
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -538,6 +564,85 @@ export function SettingsView({
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <p className="gb-text-body text-[var(--gb-text)]">
+                  SFX মাত্রা
+                </p>
+                <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                  {polishPrefs.sfxLevel === 'off'
+                    ? 'কোনো সাউন্ড ইফেক্ট বাজবে না'
+                    : polishPrefs.sfxLevel === 'medium'
+                      ? 'মাঝারি: প্রতি মিনিটে সর্বোচ্চ ২টি'
+                      : 'কম (ডিফল্ট): প্রতি পর্বে সর্বোচ্চ ৫–৮টি'}
+                </p>
+              </div>
+              <div
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-1"
+                aria-label="SFX মাত্রা"
+              >
+                {(
+                  [
+                    { id: 'off', label: 'বন্ধ' },
+                    { id: 'low', label: 'কম' },
+                    { id: 'medium', label: 'মাঝারি' },
+                  ] as Array<{ id: SfxLevelMode; label: string }>
+                ).map((opt) => {
+                  const active = polishPrefs.sfxLevel === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updatePolishPref({ sfxLevel: opt.id })}
+                      className={`gb-text-meta gb-btn-press min-h-[36px] min-w-[52px] cursor-pointer rounded-lg px-2.5 font-bold transition-colors ${
+                        active
+                          ? 'bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                          : 'text-[var(--gb-text-secondary)] hover:bg-[var(--gb-surface)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <p className="gb-text-body text-[var(--gb-text)]">
+                  বিরতির দৈর্ঘ্য
+                </p>
+                <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                  {PAUSE_LENGTH_PRESETS[polishPrefs.pauseLength].summaryBn} (অ্যাপ নিজে নীরবতা বসায়—কোনো ক্রেডিট খরচ হয় না)
+                </p>
+              </div>
+              <div
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-1"
+                aria-label="বিরতির দৈর্ঘ্য"
+              >
+                {(['short', 'normal', 'large'] as PauseLengthMode[]).map((id) => {
+                  const preset = PAUSE_LENGTH_PRESETS[id];
+                  const active = polishPrefs.pauseLength === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updatePolishPref({ pauseLength: id })}
+                      className={`gb-text-meta gb-btn-press min-h-[36px] min-w-[58px] cursor-pointer rounded-lg px-2.5 font-bold transition-colors ${
+                        active
+                          ? 'bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                          : 'text-[var(--gb-text-secondary)] hover:bg-[var(--gb-surface)]'
+                      }`}
+                    >
+                      {preset.labelBn}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="space-y-3 py-3">
               <div className="flex items-center justify-between gap-3">
                 <span className="gb-text-body text-[var(--gb-text)]">
@@ -580,6 +685,78 @@ export function SettingsView({
                 }`}
               >
                 {autoAdvance ? strings.onText : strings.offText}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <p className="gb-text-body text-[var(--gb-text)]">
+                  ভলিউম সমতা (Gemini ও Cartesia)
+                </p>
+                <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                  নতুন অডিওর আওয়াজ একরকম রাখে
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  updatePolishPref({ normalizeVolume: !polishPrefs.normalizeVolume })
+                }
+                className={`gb-text-meta gb-btn-press min-h-[40px] min-w-[76px] shrink-0 cursor-pointer rounded-xl border px-3 font-bold ${
+                  polishPrefs.normalizeVolume
+                    ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                    : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
+                }`}
+              >
+                {polishPrefs.normalizeVolume ? strings.onText : strings.offText}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <p className="gb-text-body text-[var(--gb-text)]">
+                  অতিরিক্ত নীরবতা কমানো
+                </p>
+                <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                  দুটি অংশের মাঝের বাড়তি ফাঁকা সময় ছাঁটে
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  updatePolishPref({ trimSilence: !polishPrefs.trimSilence })
+                }
+                className={`gb-text-meta gb-btn-press min-h-[40px] min-w-[76px] shrink-0 cursor-pointer rounded-xl border px-3 font-bold ${
+                  polishPrefs.trimSilence
+                    ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                    : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
+                }`}
+              >
+                {polishPrefs.trimSilence ? strings.onText : strings.offText}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <p className="gb-text-body text-[var(--gb-text)]">
+                  শুধু Wi-Fi-তে অডিও তৈরি
+                </p>
+                <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                  বন্ধ থাকলে মোবাইল ডাটাতেও অটো তৈরি হবে; চালু করলেও চাইলে ১ ট্যাপে মোবাইল ডাটা দিয়ে চালাতে পারবেন
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  updatePolishPref({ wifiOnlyBuild: !polishPrefs.wifiOnlyBuild })
+                }
+                className={`gb-text-meta gb-btn-press min-h-[40px] min-w-[76px] shrink-0 cursor-pointer rounded-xl border px-3 font-bold ${
+                  polishPrefs.wifiOnlyBuild
+                    ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                    : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
+                }`}
+              >
+                {polishPrefs.wifiOnlyBuild ? strings.onText : strings.offText}
               </button>
             </div>
           </div>
@@ -848,6 +1025,44 @@ export function SettingsView({
                 </div>
               </div>
             )}
+            {/* SFX Creator Credits */}
+            <div className="space-y-2 border-t border-[var(--gb-border)] pt-4">
+              <p className="gb-text-body font-semibold text-[var(--gb-text)]">
+                ব্যবহৃত SFX ক্রেডিট (Openverse)
+              </p>
+              {(() => {
+                const credits = collectSfxCreditsFromStories(stories);
+                if (credits.length === 0) {
+                  return (
+                    <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                      এখনো কোনো গল্পে Openverse SFX যুক্ত করা হয়নি। যুক্ত করলে এখানে স্রষ্টার নাম ও লাইসেন্স দেখাবে।
+                    </p>
+                  );
+                }
+                return (
+                  <ul className="divide-y divide-[var(--gb-border)] overflow-hidden rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]">
+                    {credits.map((entry) => (
+                      <li key={entry.id} className="space-y-0.5 px-3 py-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="gb-text-meta truncate font-bold text-[var(--gb-text)]">
+                            {entry.title}
+                          </span>
+                          <span className="gb-text-meta shrink-0 font-mono text-[var(--gb-accent)]">
+                            {entry.license}
+                          </span>
+                        </div>
+                        <p className="gb-text-meta text-[var(--gb-text-secondary)]">
+                          স্রষ্টা: {entry.creator}
+                        </p>
+                        <p className="gb-text-meta truncate text-[var(--gb-text-muted)]">
+                          গল্প: {entry.storyTitles.join(', ')}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                );
+              })()}
+            </div>
           </div>
         </AccordionSection>
       </div>

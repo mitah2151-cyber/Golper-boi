@@ -572,6 +572,7 @@ public class MediaPlaybackService extends Service {
         requestAudioFocus();
         promoteToForeground(buildNotification());
         updateSessionState(pendingSeekMs, 0L);
+        GolperBoiWidgetProvider.saveStateAndUpdate(this, currentTitle, currentSubtitle, true);
 
         MediaPlayer mp = new MediaPlayer();
         mediaPlayer = mp;
@@ -646,6 +647,7 @@ public class MediaPlaybackService extends Service {
                 syncWakeLock(true);
                 currentIsPlaying = false;
                 syncStaticSnapshot();
+                GolperBoiWidgetProvider.saveStateAndUpdate(this, currentTitle, currentSubtitle, false);
                 broadcastEvent("nativeAudioEnded", dur, dur, null);
             }
         });
@@ -739,6 +741,7 @@ public class MediaPlaybackService extends Service {
                 manager.notify(NOTIFICATION_ID, notification);
             }
         }
+        GolperBoiWidgetProvider.saveStateAndUpdate(this, currentTitle, currentSubtitle, false);
         broadcastEvent("nativeState", pos, dur, null);
     }
 
@@ -755,6 +758,7 @@ public class MediaPlaybackService extends Service {
         syncStaticSnapshot();
         syncWakeLock(true);
         promoteToForeground(buildNotification());
+        GolperBoiWidgetProvider.saveStateAndUpdate(this, currentTitle, currentSubtitle, true);
         try {
             mediaPlayer.setVolume(currentVolume, currentVolume);
             mediaPlayer.start();
@@ -806,6 +810,7 @@ public class MediaPlaybackService extends Service {
         releaseMediaPlayer();
         abandonAudioFocus();
         syncStaticSnapshot();
+        GolperBoiWidgetProvider.saveStateAndUpdate(this, currentTitle, currentSubtitle, false);
         dispatchMediaAction("stop");
         releaseWakeLock();
         NotificationManager manager = getSystemService(NotificationManager.class);
@@ -970,6 +975,7 @@ public class MediaPlaybackService extends Service {
 
         updateSessionState(sPositionMs, sDurationMs);
         syncWakeLock(currentIsPlaying || keepForeground);
+        GolperBoiWidgetProvider.saveStateAndUpdate(this, currentTitle, currentSubtitle, currentIsPlaying);
 
         Notification notification = buildNotification();
         if (currentIsPlaying || keepForeground) {

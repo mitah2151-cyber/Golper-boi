@@ -1,19 +1,23 @@
 import {
   AlertCircle,
+  Bookmark,
   BookOpen,
   Check,
   Clock,
   Download,
+  FileText,
   Gauge,
   Globe,
   Loader2,
   MoreVertical,
   Pause,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Save,
   Settings,
   SkipBack,
   SkipForward,
@@ -23,7 +27,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppStrings } from '../data/i18n';
 import {
   AUDIO_LANGUAGE_OPTIONS,
@@ -48,6 +52,15 @@ import {
   type SfxNotice,
   subscribeSfxNotice,
 } from '../services/sfxCacheService';
+import { exportMergedTrackWavFile } from '../services/audioStorage';
+import {
+  addBookmark,
+  type BookmarkItem,
+  deleteBookmark,
+  loadBookmarks,
+  subscribeUserLibrary,
+  updateBookmarkNote,
+} from '../services/userLibraryService';
 import type { AtmosphereSnapshot } from '../utils/ambienceEngine';
 import { getStoryTheme } from '../utils/storyThemes';
 import { BottomSheet } from './BottomSheet';
@@ -111,6 +124,7 @@ interface AudioPlayerShellProps {
   onDismissFallbackNotice: () => void;
   onClearError: () => void;
   onRestartStory?: () => void;
+  onJumpToBookmark?: (trackIndex: number, blockIndex: number, timeSec: number) => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
@@ -124,7 +138,7 @@ const SLEEP_OPTIONS: Array<{ value: SleepTimerMode; label: string }> = [
   { value: 'episode_end', label: 'পর্ব শেষ' },
 ];
 
-type ActiveSheet = 'none' | 'speed' | 'sleep' | 'more';
+type ActiveSheet = 'none' | 'speed' | 'sleep' | 'bookmarks' | 'script' | 'more';
 
 function formatClock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
@@ -260,14 +274,40 @@ export function AudioPlayerShell({
   onDeleteTrackAudio,
   onClearError,
   onRestartStory,
+  onJumpToBookmark,
 }: AudioPlayerShellProps) {
   const [openSheet, setOpenSheet] = useState<ActiveSheet>('none');
   const [localMeasuredDurations, setLocalMeasuredDurations] = useState<
     Record<string, number>
   >({});
   const [sfxNotice, setSfxNotice] = useState<SfxNotice | null>(null);
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [bookmarkNoteDraft, setBookmarkNoteDraft] = useState('');
+  const [editingBookmarkId, setEditingBookmarkId] = useState<string | null>(null);
+  const [editingBookmarkText, setEditingBookmarkText] = useState('');
+  const [exportingTrackId, setExportingTrackId] = useState<string | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const activeScriptBlockRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => subscribeSfxNotice(setSfxNotice), []);
+
+  useEffect(() => {
+    const refresh = () => setBookmarks(loadBookmarks(activeStory?.id));
+    refresh();
+    return subscribeUserLibrary(refresh);
+  }, [activeStory?.id]);
+
+  // Smoothly auto-scroll active dialogue block into view whenever script sheet is open
+  useEffect(() => {
+    if (openSheet !== 'script') return;
+    const tid = window.setTimeout(() => {
+      activeScriptBlockRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 80);
+    return () => window.clearTimeout(tid);
+  }, [activeBlockIndex, openSheet]);
 
   const safeDuration =
     duration > 0 && Number.isFinite(duration) ? duration : 0;
@@ -405,6 +445,52 @@ export function AudioPlayerShell({
 
   const sleepActive = sleepTimerMode !== 'off';
   const speedModified = playbackRate !== 1;
+
+  const handleSaveCurrentBookmark = () => {
+    if (!activeStory || !activeTrack) return;
+    const snippet =
+      activeBlock?.cues
+        .map((c) => `${c.speaker}: ${c.text}`)
+        .join(' ')
+        .slice(0, 110) ?? activeTrack.title;
+    addBookmark({
+      storyId: activeStory.id,
+      trackId: activeTrack.id,
+      trackTitle: activeTrack.title,
+      trackIndex,
+      blockIndex: activeBlockIndex,
+      timeSec: Math.max(0, currentTime),
+      episodeTimeSec: Math.max(0, episodeTimeline.elapsedSec),
+      note: bookmarkNoteDraft,
+      snippet,
+    });
+    setBookmarkNoteDraft('');
+  };
+
+  const handleExportEpisode = async (targetTrack: StoryTrack) => {
+    if (!activeStory || exportingTrackId) return;
+    setExportingTrackId(targetTrack.id);
+    setExportFeedback(null);
+    try {
+      const safeName =
+        `${activeStory.title}_${targetTrack.title}`
+          .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+          .slice(0, 48) || 'episode';
+      const msg = await exportMergedTrackWavFile({
+        storyId: activeStory.id,
+        trackId: targetTrack.id,
+        filename: `${safeName}.wav`,
+        shareTitle: `${activeStory.title} — ${targetTrack.title}`,
+      });
+      setExportFeedback(msg);
+    } catch (err) {
+      setExportFeedback(
+        err instanceof Error ? err.message : 'পর্বটি এক্সপোর্ট করা যায়নি।'
+      );
+    } finally {
+      setExportingTrackId(null);
+    }
+  };
 
   return (
     <>
@@ -559,20 +645,20 @@ export function AudioPlayerShell({
           </button>
         </div>
 
-        {/* 6. Three Minimal Bottom Icon Controls: Speed, Sleep Timer, More */}
-        <div className="flex w-full shrink-0 items-center justify-around pt-0.5">
+        {/* 6. Minimal Bottom Icon Controls: Speed, Timer, Bookmark, Script, More */}
+        <div className="flex w-full shrink-0 items-center justify-between px-1 pt-0.5">
           <button
             type="button"
             onClick={() => setOpenSheet('speed')}
             aria-label="গতি"
-            className={`gb-btn-press flex min-h-[44px] min-w-[68px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1 ${
+            className={`gb-btn-press flex min-h-[44px] min-w-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 ${
               speedModified
                 ? 'text-[var(--gb-accent)]'
                 : 'text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]'
             }`}
           >
             <Gauge className="h-5 w-5" />
-            <span className="gb-text-meta font-semibold tabular-nums">
+            <span className="text-[11px] font-semibold tabular-nums">
               {speedModified ? `${playbackRate}x` : 'গতি'}
             </span>
           </button>
@@ -581,14 +667,14 @@ export function AudioPlayerShell({
             type="button"
             onClick={() => setOpenSheet('sleep')}
             aria-label="স্লিপ টাইমার"
-            className={`gb-btn-press flex min-h-[44px] min-w-[68px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1 ${
+            className={`gb-btn-press flex min-h-[44px] min-w-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 ${
               sleepActive
                 ? 'text-[var(--gb-accent)]'
                 : 'text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]'
             }`}
           >
             <Clock className="h-5 w-5" />
-            <span className="gb-text-meta font-semibold tabular-nums">
+            <span className="text-[11px] font-semibold tabular-nums">
               {sleepTimerRemainingSec !== null
                 ? formatClock(sleepTimerRemainingSec)
                 : sleepTimerMode === 'episode_end'
@@ -599,12 +685,38 @@ export function AudioPlayerShell({
 
           <button
             type="button"
+            onClick={() => setOpenSheet('bookmarks')}
+            aria-label="বুকমার্ক ও নোট"
+            className={`gb-btn-press relative flex min-h-[44px] min-w-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 ${
+              bookmarks.length > 0
+                ? 'text-[var(--gb-accent)]'
+                : 'text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]'
+            }`}
+          >
+            <Bookmark className={`h-5 w-5 ${bookmarks.length > 0 ? 'fill-current/20' : ''}`} />
+            <span className="text-[11px] font-semibold tabular-nums">
+              {bookmarks.length > 0 ? `নোট (${bookmarks.length})` : 'বুকমার্ক'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOpenSheet('script')}
+            aria-label="চলমান স্ক্রিপ্ট"
+            className="gb-btn-press flex min-h-[44px] min-w-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
+          >
+            <FileText className="h-5 w-5" />
+            <span className="text-[11px] font-semibold">স্ক্রিপ্ট</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setOpenSheet('more')}
             aria-label="আরও"
-            className="gb-btn-press flex min-h-[44px] min-w-[68px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1 text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
+            className="gb-btn-press flex min-h-[44px] min-w-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
           >
             <MoreVertical className="h-5 w-5" />
-            <span className="gb-text-meta font-semibold">আরও</span>
+            <span className="text-[11px] font-semibold">আরও</span>
           </button>
         </div>
 
@@ -727,6 +839,219 @@ export function AudioPlayerShell({
         </div>
       </BottomSheet>
 
+      {/* Bottom Sheet: Bookmarks & Notes */}
+      <BottomSheet
+        open={openSheet === 'bookmarks'}
+        title="বুকমার্ক ও নোট"
+        onClose={() => setOpenSheet('none')}
+        maxHeightClass="max-h-[82dvh]"
+      >
+        <div className="space-y-4">
+          {activeStory && activeTrack && (
+            <div className="space-y-2.5 rounded-2xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]/60 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="gb-text-meta font-semibold text-[var(--gb-text)]">
+                  {activeTrack.title} · {formatPlaybackClock(episodeTimeline.elapsedSec)}
+                </span>
+                {trackBlocks.length > 1 && (
+                  <span className="gb-text-meta text-[var(--gb-text-muted)] tabular-nums">
+                    অংশ {activeBlockIndex + 1}
+                  </span>
+                )}
+              </div>
+              <input
+                type="text"
+                value={bookmarkNoteDraft}
+                onChange={(e) => setBookmarkNoteDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveCurrentBookmark();
+                }}
+                placeholder="ছোট নোট লিখুন (ঐচ্ছিক)"
+                className="gb-text-meta min-h-[42px] w-full rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] px-3 text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] focus:border-[var(--gb-accent)] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSaveCurrentBookmark}
+                className="gb-text-meta gb-btn-press inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--gb-accent)] font-bold text-[var(--gb-accent-fg)]"
+              >
+                <Bookmark className="h-4 w-4" />
+                <span>এই মুহূর্তটি সেভ করুন</span>
+              </button>
+            </div>
+          )}
+
+          {bookmarks.length === 0 ? (
+            <p className="gb-text-meta py-6 text-center text-[var(--gb-text-muted)]">
+              এখনো কোনো বুকমার্ক নেই। প্রিয় সংলাপে ট্যাপ করে সেভ করুন।
+            </p>
+          ) : (
+            <div className="divide-y divide-[var(--gb-border)] overflow-hidden rounded-2xl border border-[var(--gb-border)]">
+              {bookmarks.map((bm) => {
+                const isEditing = editingBookmarkId === bm.id;
+                return (
+                  <div key={bm.id} className="space-y-2 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenSheet('none');
+                          if (onJumpToBookmark) {
+                            onJumpToBookmark(bm.trackIndex, bm.blockIndex, bm.timeSec);
+                          } else {
+                            if (bm.trackIndex !== trackIndex) {
+                              onSelectTrack(bm.trackIndex);
+                            }
+                            onSeekToBlock?.(bm.blockIndex, bm.timeSec);
+                          }
+                        }}
+                        className="min-w-0 flex-1 cursor-pointer text-left"
+                      >
+                        <p className="gb-text-meta font-bold text-[var(--gb-accent)] tabular-nums">
+                          {bm.trackTitle} · {formatPlaybackClock(bm.episodeTimeSec)}
+                        </p>
+                        {bm.note && !isEditing && (
+                          <p className="gb-text-body mt-0.5 font-medium text-[var(--gb-text)]">
+                            {bm.note}
+                          </p>
+                        )}
+                        <p className="gb-text-meta mt-0.5 line-clamp-2 text-[var(--gb-text-muted)]">
+                          {bm.snippet}
+                        </p>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isEditing) {
+                              updateBookmarkNote(bm.id, editingBookmarkText);
+                              setEditingBookmarkId(null);
+                            } else {
+                              setEditingBookmarkId(bm.id);
+                              setEditingBookmarkText(bm.note);
+                            }
+                          }}
+                          aria-label={isEditing ? 'নোট সেভ করুন' : 'নোট এডিট করুন'}
+                          className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-accent)]"
+                        >
+                          {isEditing ? (
+                            <Check className="h-4 w-4 text-[var(--gb-accent)]" />
+                          ) : (
+                            <Pencil className="h-4 w-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteBookmark(bm.id)}
+                          aria-label="বুকমার্ক মুছুন"
+                          className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-[var(--gb-text-muted)] hover:bg-[var(--gb-danger-soft)] hover:text-[var(--gb-danger)]"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isEditing && (
+                      <input
+                        type="text"
+                        value={editingBookmarkText}
+                        onChange={(e) => setEditingBookmarkText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            updateBookmarkNote(bm.id, editingBookmarkText);
+                            setEditingBookmarkId(null);
+                          }
+                        }}
+                        autoFocus
+                        placeholder="নোট লিখুন..."
+                        className="gb-text-meta min-h-[38px] w-full rounded-lg border border-[var(--gb-accent)] bg-[var(--gb-surface-alt)] px-3 text-[var(--gb-text)] focus:outline-none"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </BottomSheet>
+
+      {/* Bottom Sheet: Live Synced Script */}
+      <BottomSheet
+        open={openSheet === 'script'}
+        title={activeTrack?.title ?? 'চলমান স্ক্রিপ্ট'}
+        onClose={() => setOpenSheet('none')}
+        maxHeightClass="max-h-[84dvh]"
+      >
+        <div className="space-y-3">
+          {trackBlocks.length === 0 ? (
+            <p className="gb-text-meta py-6 text-center text-[var(--gb-text-muted)]">
+              এই পর্বের স্ক্রিপ্ট পাওয়া যায়নি।
+            </p>
+          ) : (
+            <>
+              <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                চলমান অংশটি হাইলাইট হচ্ছে। যেকোনো অংশে ট্যাপ করে সরাসরি শুনুন।
+              </p>
+              <div className="space-y-2.5">
+                {trackBlocks.map((blk, idx) => {
+                  const isActive = idx === activeBlockIndex;
+                  return (
+                    <button
+                      key={blk.id}
+                      ref={isActive ? activeScriptBlockRef : null}
+                      type="button"
+                      onClick={() => {
+                        if (onSeekToBlock) {
+                          onSeekToBlock(idx, 0);
+                        }
+                      }}
+                      className={`w-full cursor-pointer rounded-2xl border p-3.5 text-left transition-colors ${
+                        isActive
+                          ? 'border-[var(--gb-accent)] bg-[var(--gb-accent-soft)]'
+                          : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)]/50 hover:border-[var(--gb-border-strong)]'
+                      }`}
+                    >
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <span
+                          className={`gb-text-meta font-bold tabular-nums ${
+                            isActive
+                              ? 'text-[var(--gb-accent)]'
+                              : 'text-[var(--gb-text-muted)]'
+                          }`}
+                        >
+                          অংশ {idx + 1}/{trackBlocks.length}
+                          {isActive ? ' · এখন চলছে' : ''}
+                        </span>
+                        <span className="gb-text-meta text-[var(--gb-text-muted)] tabular-nums">
+                          {formatPlaybackClock(episodeTimeline.offsets[idx] ?? 0)}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {blk.cues.map((cue) => (
+                          <p
+                            key={cue.id}
+                            className={`gb-text-body leading-relaxed ${
+                              isActive
+                                ? 'font-medium text-[var(--gb-text)]'
+                                : 'text-[var(--gb-text-secondary)]'
+                            }`}
+                          >
+                            <span className="font-semibold text-[var(--gb-accent)]">
+                              {cue.speaker}:{' '}
+                            </span>
+                            {cue.text}
+                          </p>
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      </BottomSheet>
+
       {/* Bottom Sheet: More (⋮) — All metadata, episodes, studio, audio controls */}
       <BottomSheet
         open={openSheet === 'more'}
@@ -823,6 +1148,28 @@ export function AudioPlayerShell({
               <Settings className="h-4 w-4 text-[var(--gb-accent)]" />
               <span>সেটিংস</span>
             </button>
+
+            {activeTrack && activeTrackCachedCount > 0 && (
+              <button
+                type="button"
+                disabled={exportingTrackId === activeTrack.id}
+                onClick={() => void handleExportEpisode(activeTrack)}
+                className="gb-text-body gb-btn-press col-span-2 inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-accent)]/50 bg-[var(--gb-accent-soft)] px-3 font-bold text-[var(--gb-accent)] disabled:opacity-50"
+              >
+                {exportingTrackId === activeTrack.id ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4" />
+                )}
+                <span>এই পর্ব এক ফাইলে সেভ করুন (WAV/MP3)</span>
+              </button>
+            )}
+
+            {exportFeedback && (
+              <p className="gb-text-meta col-span-2 text-center font-medium text-[var(--gb-accent)]">
+                {exportFeedback}
+              </p>
+            )}
 
             {activeStory && onRestartStory && (
               <button
@@ -1049,6 +1396,22 @@ export function AudioPlayerShell({
                             <RefreshCw className="h-4 w-4" />
                           ) : (
                             <Download className="h-4 w-4" />
+                          )}
+                        </button>
+                      )}
+
+                      {cachedCount > 0 && (
+                        <button
+                          type="button"
+                          disabled={exportingTrackId === track.id}
+                          onClick={() => void handleExportEpisode(track)}
+                          aria-label={`${track.title} এক ফাইলে সেভ`}
+                          className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center text-[var(--gb-text-muted)] hover:text-[var(--gb-accent)] disabled:opacity-45"
+                        >
+                          {exportingTrackId === track.id ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Save className="h-4 w-4" />
                           )}
                         </button>
                       )}
