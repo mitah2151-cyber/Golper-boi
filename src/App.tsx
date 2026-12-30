@@ -22,10 +22,12 @@ import { MiniPlayer } from './components/MiniPlayer';
 import { PreBuildConfirmSheet } from './components/PreBuildConfirmSheet';
 import { SettingsView, type ThemeMode } from './components/SettingsView';
 import { StoriesLibraryView } from './components/StoriesLibraryView';
+import { getAppTokenHeaders } from './services/appToken';
 import {
   estimateAudioGeneration,
   type GenerationEstimate,
   getEngineDisplayLabel,
+  getNextTtsProviderOption,
 } from './services/creditSaver';
 import { getAppStrings } from './data/i18n';
 import type { UiLanguageCode } from './data/languages';
@@ -74,7 +76,10 @@ import {
   ensureStoryVoiceLocks,
   removeStoryVoiceLocks,
 } from './services/voiceLockService';
-import { deleteBookmarksForStory } from './services/userLibraryService';
+import {
+  deleteBookmarksForStory,
+  loadAudioPolishPrefs,
+} from './services/userLibraryService';
 
 type AppTab = 'player' | 'library' | 'backup' | 'settings';
 
@@ -358,7 +363,10 @@ export default function App() {
             freedBytes: 0,
           }));
           try {
-            await fetch('/api/audio-cache/purge-other', { method: 'POST' });
+            await fetch('/api/audio-cache/purge-other', {
+              method: 'POST',
+              headers: getAppTokenHeaders(),
+            });
           } catch {
             // Ignore when offline or running pure local APK
           }
@@ -490,6 +498,7 @@ export default function App() {
         player.voiceSourcePreference === 'device'
           ? 'auto'
           : player.voiceSourcePreference;
+      const polishPrefs = loadAudioPolishPrefs();
       const estimate = estimateAudioGeneration({
         story,
         trackIds: options?.trackIds,
@@ -497,6 +506,8 @@ export default function App() {
         engine: activeEngine,
         lang: player.audioLanguage,
         forceRegenerate: options?.forceRegenerate,
+        geminiMergeEnabled: polishPrefs.geminiMergeEnabled,
+        geminiChunkMaxChars: polishPrefs.geminiChunkMaxChars,
       });
       const runAction =
         options?.run ??
@@ -519,11 +530,15 @@ export default function App() {
         player.voiceSourcePreference === 'device'
           ? 'auto'
           : player.voiceSourcePreference;
+      const polishPrefs = loadAudioPolishPrefs();
       let totalLines = 0;
       let cachedLines = 0;
       let pendingLines = 0;
       let pendingChars = 0;
       let trackCount = 0;
+      let geminiRequestCount = 0;
+      let totalGeminiChunks = 0;
+      let cachedGeminiChunks = 0;
       const trackTitles: string[] = [];
       for (const s of selectedStories) {
         const est = estimateAudioGeneration({
@@ -531,12 +546,17 @@ export default function App() {
           cachedBlockCountByTrackId: byTrackId,
           engine: activeEngine,
           lang: player.audioLanguage,
+          geminiMergeEnabled: polishPrefs.geminiMergeEnabled,
+          geminiChunkMaxChars: polishPrefs.geminiChunkMaxChars,
         });
         totalLines += est.totalLines;
         cachedLines += est.cachedLines;
         pendingLines += est.pendingLines;
         pendingChars += est.pendingChars;
         trackCount += est.trackCount;
+        geminiRequestCount += est.geminiRequestCount;
+        totalGeminiChunks += est.totalGeminiChunks;
+        cachedGeminiChunks += est.cachedGeminiChunks;
         trackTitles.push(...est.trackTitles);
       }
       setPendingBuild({
@@ -553,6 +573,11 @@ export default function App() {
           pendingChars,
           estimatedGeminiMinutes:
             pendingChars > 0 ? Math.max(0.1, Number((pendingChars / 850).toFixed(1))) : 0,
+          geminiRequestCount,
+          totalGeminiChunks,
+          cachedGeminiChunks,
+          geminiMergeEnabled: polishPrefs.geminiMergeEnabled,
+          geminiChunkMaxChars: polishPrefs.geminiChunkMaxChars,
           engineLabel: getEngineDisplayLabel(activeEngine),
           forceRegenerate: false,
         },
@@ -963,40 +988,66 @@ export default function App() {
                           errorMessage: player.autoBuildState.errorMessage,
                         },
                       ]
-                  ).map((job) => (
-                    <div
-                      key={job.storyId}
-                      className="flex items-center justify-between gap-2"
-                    >
-                      <div className="flex min-w-0 flex-1 items-center gap-2">
-                        <X className="h-4 w-4 shrink-0 text-[var(--gb-danger)]" />
-                        <span className="gb-text-meta truncate font-medium text-[var(--gb-danger)]">
-                          {job.storyTitle}: অডিও তৈরি হয়নি
-                        </span>
+                  ).map((job) => {
+                    const isQuotaExhausted = Boolean(
+                      job.errorMessage?.includes('কোটা শেষ')
+                    );
+                    const nextModel = isQuotaExhausted
+                      ? getNextTtsProviderOption(player.voiceSourcePreference)
+                      : null;
+                    return (
+                      <div
+                        key={job.storyId}
+                        className="flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <X className="h-4 w-4 shrink-0 text-[var(--gb-danger)]" />
+                          <span className="gb-text-meta min-w-0 flex-1 font-medium text-[var(--gb-danger)]">
+                            {job.errorMessage
+                              ? `${job.storyTitle}: ${job.errorMessage}`
+                              : `${job.storyTitle}: অডিও তৈরি হয়নি`}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          {nextModel && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                player.setVoiceSourcePreference(nextModel.id);
+                                player.retryAutoBuild(
+                                  job.storyId === 'err'
+                                    ? undefined
+                                    : job.storyId
+                                );
+                              }}
+                              className="gb-text-meta gb-btn-press inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--gb-warning,#b45309)] px-2.5 py-1 font-bold text-white"
+                            >
+                              <span>পরের মডেলে যান ({nextModel.labelBn})</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              player.retryAutoBuild(
+                                job.storyId === 'err' ? undefined : job.storyId
+                              )
+                            }
+                            className="gb-text-meta gb-btn-press inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 font-bold text-[var(--gb-accent-fg)]"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            <span>আবার চেষ্টা</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => player.dismissAutoBuildNotice()}
+                            className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-text-muted)]"
+                          >
+                            বন্ধ
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            player.retryAutoBuild(
-                              job.storyId === 'err' ? undefined : job.storyId
-                            )
-                          }
-                          className="gb-text-meta gb-btn-press inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 font-bold text-[var(--gb-accent-fg)]"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                          <span>আবার চেষ্টা</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => player.dismissAutoBuildNotice()}
-                          className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-text-muted)]"
-                        >
-                          বন্ধ
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : player.autoBuildState.waitingForWifi ? (
                 <div className="flex flex-wrap items-center justify-between gap-2">

@@ -45,7 +45,11 @@ import {
   type SfxLevelMode,
   subscribeUserLibrary,
 } from '../services/userLibraryService';
-import { PAUSE_LENGTH_PRESETS } from '../services/creditSaver';
+import {
+  formatBengaliDigits,
+  GEMINI_CHUNK_CHAR_PRESETS,
+  PAUSE_LENGTH_PRESETS,
+} from '../services/creditSaver';
 import { collectSfxCreditsFromStories } from '../services/sfxDirector';
 import { OpenverseSfxPicker } from './OpenverseSfxPicker';
 
@@ -637,6 +641,74 @@ export function SettingsView({
                       }`}
                     >
                       {preset.labelBn}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <p className="gb-text-body text-[var(--gb-text)]">
+                  Gemini মার্জ মোড
+                </p>
+                <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                  {polishPrefs.geminiMergeEnabled
+                    ? 'চালু: পাশাপাশি লাইনগুলো মার্জ করে কম রিকোয়েস্টে পাঠাবে (প্রতি লাইনের আবেগ আলাদা থাকবে)'
+                    : 'বন্ধ: আগের মতো প্রতিটি লাইন আলাদা রিকোয়েস্টে তৈরি হবে'}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-pressed={polishPrefs.geminiMergeEnabled}
+                onClick={() =>
+                  updatePolishPref({
+                    geminiMergeEnabled: !polishPrefs.geminiMergeEnabled,
+                  })
+                }
+                className={`gb-text-meta gb-btn-press min-h-[40px] min-w-[76px] shrink-0 cursor-pointer rounded-xl border px-3 font-bold ${
+                  polishPrefs.geminiMergeEnabled
+                    ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                    : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
+                }`}
+              >
+                {polishPrefs.geminiMergeEnabled ? strings.onText : strings.offText}
+              </button>
+            </div>
+
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 py-3 transition-opacity ${
+                polishPrefs.geminiMergeEnabled ? '' : 'opacity-50'
+              }`}
+            >
+              <div className="min-w-0">
+                <p className="gb-text-body text-[var(--gb-text)]">
+                  Gemini চাঙ্ক আকার (সর্বোচ্চ অক্ষর)
+                </p>
+                <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                  সর্বোচ্চ ২ স্পিকার · ~{formatBengaliDigits(polishPrefs.geminiChunkMaxChars)} অক্ষর (ডিফল্ট ১৫০০; তীব্র আবেগের লাইন নতুন চাঙ্কের শুরুতে থাকবে)
+                </p>
+              </div>
+              <div
+                className="inline-flex shrink-0 flex-wrap items-center gap-1 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-1"
+                aria-label="Gemini চাঙ্ক আকার"
+              >
+                {GEMINI_CHUNK_CHAR_PRESETS.map((size) => {
+                  const active = polishPrefs.geminiChunkMaxChars === size;
+                  return (
+                    <button
+                      key={size}
+                      type="button"
+                      disabled={!polishPrefs.geminiMergeEnabled}
+                      aria-pressed={active}
+                      onClick={() => updatePolishPref({ geminiChunkMaxChars: size })}
+                      className={`gb-text-meta gb-btn-press min-h-[34px] cursor-pointer rounded-lg px-2 font-bold tabular-nums transition-colors disabled:cursor-not-allowed ${
+                        active
+                          ? 'bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                          : 'text-[var(--gb-text-secondary)] hover:bg-[var(--gb-surface)]'
+                      }`}
+                    >
+                      {formatBengaliDigits(size)}
                     </button>
                   );
                 })}

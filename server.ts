@@ -1681,24 +1681,40 @@ async function synthesizeWithGemini25Preview(params: {
     return wavBuf.toString('base64');
   };
 
-  // Multi-speaker mode (2 speakers, safe length under 1800 chars)
-  if (uniqueSpeakers.length === 2 && totalChars <= 1800) {
+  const buildInlineEmotionCue = (p: TtsPartInput): string => {
+    const pieces: string[] = [];
+    const rawStyle = (p.style || '').trim();
+    const rawEmotion = (p.emotion || '').trim();
+    if (rawStyle) {
+      pieces.push(rawStyle);
+    } else if (rawEmotion) {
+      pieces.push(rawEmotion);
+    }
+    if (rawEmotion && rawStyle && !rawStyle.includes(rawEmotion)) {
+      pieces.push(rawEmotion);
+    }
+    if (p.intensity === 'high') {
+      pieces.push('তীব্র আবেগে');
+    } else if (p.intensity === 'low') {
+      pieces.push('নরম স্বরে');
+    }
+    if (p.pace === 'fast') {
+      pieces.push('দ্রুত');
+    } else if (p.pace === 'slow') {
+      pieces.push('ধীরে');
+    }
+    return pieces.join(', ').trim();
+  };
+
+  // Multi-speaker mode (2 speakers, safe length under 5500 chars)
+  if (uniqueSpeakers.length === 2 && totalChars <= 5500) {
     const transcript = sanitizedParts
-      .map((p) => `${p.speakerTag}: ${p.text}`)
+      .map((p) => {
+        const cue = buildInlineEmotionCue(p);
+        return cue ? `${p.speakerTag}: ${cue}: ${p.text}` : `${p.speakerTag}: ${p.text}`;
+      })
       .join('\n');
-    const styleHints = Array.from(
-      new Map(
-        sanitizedParts
-          .filter((p) => (p.style || '').trim())
-          .map((p) => [p.speakerTag, (p.style || '').trim()])
-      ).entries()
-    )
-      .map(([sp, st]) => `${sp}: ${st}`)
-      .join('; ');
-    const styleGuide = styleHints
-      ? `Character performance notes (do NOT read aloud): ${styleHints}. `
-      : '';
-    const promptText = `${langPrefix}${styleGuide}Read the following Bengali audio drama dialogue naturally with expressive emotion and pauses. Only speak the dialogue lines.\n\n${transcript}`;
+    const promptText = `${langPrefix}Perform the following Bengali audio drama dialogue naturally. Each line may include an emotion/delivery cue directly before the dialogue (e.g. "ফিসফিস করে: ..."). Switch tone immediately to match each line's own cue — NEVER combine styles, and NEVER read the speaker name, emotion cue, or colons aloud. Only speak the actual Bengali dialogue words after the cue. Do not add break tags or extra pauses.\n\n${transcript}`;
     const response = await ttsAi.models.generateContent({
       model,
       contents: [{ role: 'user', parts: [{ text: promptText }] }],
@@ -1721,47 +1737,43 @@ async function synthesizeWithGemini25Preview(params: {
     return extractWavFromResponse(response);
   }
 
-  // Single-speaker or long-text chunking mode: preserve speaker and emotional style shifts
-  const groups: TtsPartInput[] = [];
-  for (const p of sanitizedParts) {
-    const prev = groups[groups.length - 1];
-    if (
-      prev &&
-      prev.speakerTag === p.speakerTag &&
-      prev.voiceName === p.voiceName &&
-      (prev.style || '').trim() === (p.style || '').trim()
-    ) {
-      prev.text = `${prev.text} ${p.text}`;
-    } else {
-      groups.push({ ...p });
-    }
-  }
-
+  // Single-speaker mode: keep each line's emotion right BEFORE that line (never flatten all line styles into one generic style)
+  const primary = sanitizedParts[0];
+  const g = resolvePartGender(primary);
+  const genderCue =
+    g === 'female' ? 'Female character voice. ' : 'Male character voice. ';
+  const isSingleLine = sanitizedParts.length === 1;
+  const mergedText = sanitizedParts
+    .map((p) => {
+      const cue = buildInlineEmotionCue(p);
+      return cue ? `${cue}: ${p.text}` : p.text;
+    })
+    .join('\n');
+  const singleLineStyle =
+    isSingleLine && buildInlineEmotionCue(primary)
+      ? `Delivery cue: ${buildInlineEmotionCue(primary)}. `
+      : '';
+  const safeChunks = splitTextIntoSafeChunks(mergedText, 5500);
   const wavChunks: string[] = [];
-  for (const grp of groups) {
-    const g = resolvePartGender(grp);
-    const genderCue =
-      g === 'female' ? 'Female character voice. ' : 'Male character voice. ';
-    const styleCue = grp.style ? `${grp.style}. ` : '';
-    const safeChunks = splitTextIntoSafeChunks(grp.text, 1500);
-    for (const chunkText of safeChunks) {
-      const promptText = `${langPrefix}${genderCue}${styleCue}Read ONLY the following text aloud naturally with expressive storytelling tone:\n\n${chunkText}`;
-      const response = await ttsAi.models.generateContent({
-        model,
-        contents: [{ role: 'user', parts: [{ text: promptText }] }],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: grp.voiceName,
-              },
+  for (const chunkText of safeChunks) {
+    const promptText = isSingleLine
+      ? `${langPrefix}${genderCue}${singleLineStyle}Read ONLY the exact Bengali dialogue text aloud naturally with expressive emotion matching the cue before the colon. NEVER read the cue, label, colon, or break tags aloud:\n\n${chunkText}`
+      : `${langPrefix}${genderCue}Perform this Bengali audio drama narration naturally. Each line may begin with its own emotion/delivery cue before a colon (e.g. "ফিসফিস করে: ..."). Shift emotion immediately per line to match that line's cue — NEVER read any cue, label, or colon aloud, and do not add break tags or extra pauses. Speak ONLY the exact Bengali dialogue words:\n\n${chunkText}`;
+    const response = await ttsAi.models.generateContent({
+      model,
+      contents: [{ role: 'user', parts: [{ text: promptText }] }],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: primary.voiceName,
             },
           },
         },
-      });
-      wavChunks.push(extractWavFromResponse(response));
-    }
+      },
+    });
+    wavChunks.push(extractWavFromResponse(response));
   }
 
   return mergeWavBase64Server(wavChunks);
@@ -1839,7 +1851,32 @@ async function synthesizeWithGeminiModel(params: {
     }
     const actingSegment =
       stylePieces.length > 0 ? `Acting & emotion: ${stylePieces.join(', ')}. ` : '';
-    return `${langPrefix}${genderCue}Deliver natural, expressive Bengali audio drama emotion strictly matching the script's mood and words. ${actingSegment}Keep Bengali pronunciation crystal clear and verbatim. Read ONLY the exact spoken dialogue text naturally. Never read any speaker name, bracketed tag, break tag, label, or stage direction aloud.`;
+    return `${langPrefix}${genderCue}Deliver natural, expressive Bengali audio drama emotion strictly matching this line's mood and words. ${actingSegment}If the text begins with an emotion cue before a colon (e.g. "ফিসফিস করে: ..."), act in that tone and NEVER read the cue, colon, speaker name, bracketed tag, break tag, or stage direction aloud. Keep Bengali pronunciation crystal clear and verbatim. Read ONLY the exact spoken dialogue text.`;
+  };
+
+  const buildInlineCueForLine = (p: TtsPartInput): string => {
+    const pieces: string[] = [];
+    const rawStyle = (p.style || '').trim();
+    const rawEmotion = (p.emotion || '').trim();
+    if (rawStyle) {
+      pieces.push(rawStyle);
+    } else if (rawEmotion) {
+      pieces.push(rawEmotion);
+    }
+    if (rawEmotion && rawStyle && !rawStyle.includes(rawEmotion)) {
+      pieces.push(rawEmotion);
+    }
+    if (p.intensity === 'high') {
+      pieces.push('তীব্র আবেগে');
+    } else if (p.intensity === 'low') {
+      pieces.push('নরম স্বরে');
+    }
+    if (p.pace === 'fast') {
+      pieces.push('দ্রুত');
+    } else if (p.pace === 'slow') {
+      pieces.push('ধীরে');
+    }
+    return pieces.join(', ').trim();
   };
 
   const formatSpokenTextWithTags = (p: TtsPartInput, cleaned: string): string => {
@@ -1938,17 +1975,22 @@ async function synthesizeWithGeminiModel(params: {
     const interaction = await runInteractionWithTimeout(
       ttsAi.interactions.create({
         model,
-        input: sanitizedParts.map((p) => ({
-          type: 'text' as const,
-          text: `${p.speakerTag}: ${p.text}`,
-          annotations: [
-            {
-              type: 'speech_metadata' as const,
-              speaker: p.speakerTag,
-              style: formatStyle(p),
-            },
-          ],
-        })),
+        input: sanitizedParts.map((p) => {
+          const inlineCue = buildInlineCueForLine(p);
+          return {
+            type: 'text' as const,
+            text: inlineCue
+              ? `${p.speakerTag}: ${inlineCue}: ${p.text}`
+              : `${p.speakerTag}: ${p.text}`,
+            annotations: [
+              {
+                type: 'speech_metadata' as const,
+                speaker: p.speakerTag,
+                style: formatStyle(p),
+              },
+            ],
+          };
+        }),
         response_format: { type: 'audio' },
         generation_config: {
           speech_config: {
@@ -1979,72 +2021,52 @@ async function synthesizeWithGeminiModel(params: {
     return audioBase64;
   }
 
-  // Single-speaker TTS (or lite model fallback): preserve speaker and emotional style shifts
-  const groups: TtsPartInput[] = [];
-  for (const p of sanitizedParts) {
-    const prev = groups[groups.length - 1];
-    if (
-      prev &&
-      prev.speakerTag === p.speakerTag &&
-      prev.voiceName === p.voiceName &&
-      (prev.style || '').trim() === (p.style || '').trim() &&
-      (prev.emotion || '') === (p.emotion || '') &&
-      (prev.intensity || '') === (p.intensity || '') &&
-      (prev.pace || '') === (p.pace || '')
-    ) {
-      prev.text = `${prev.text} ${p.text}`;
-    } else {
-      groups.push({ ...p });
-    }
-  }
-
-  const wavChunks: string[] = [];
-  for (const grp of groups) {
-    const interaction = await runInteractionWithTimeout(
-      ttsAi.interactions.create({
-        model,
-        input: [
-          {
-            type: 'text' as const,
-            text: grp.text,
-            annotations: [
-              {
-                type: 'speech_metadata' as const,
-                style: formatStyle(grp),
-              },
-            ],
-          },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [
+  // Single-speaker Gemini 3.8 TTS: send per-line text items with each line's own inline cue
+  // and individual speech_metadata.style (NEVER flatten all line styles into one generic style).
+  const firstPart = sanitizedParts[0];
+  const singleInteraction = await runInteractionWithTimeout(
+    ttsAi.interactions.create({
+      model,
+      input: sanitizedParts.map((p) => {
+        const inlineCue = buildInlineCueForLine(p);
+        return {
+          type: 'text' as const,
+          text: inlineCue ? `${inlineCue}: ${p.text}` : p.text,
+          annotations: [
             {
-              language: normalizedLang,
-              voice: grp.voiceName,
+              type: 'speech_metadata' as const,
+              style: formatStyle(p),
             },
           ],
-        },
-        store: false,
-      })
-    );
-    const chunkBase64 = interaction?.output_audio?.data;
-    if (!chunkBase64) {
-      throw Object.assign(new Error(`No audio data returned from ${model}`), {
-        status: 502,
-        errorCode: 'invalid_audio_response',
-      });
-    }
-    const decoded = Buffer.from(chunkBase64, 'base64');
-    if (!isValidAudioBuffer(decoded, 'audio/wav')) {
-      throw Object.assign(new Error(`Invalid WAV audio returned from ${model}`), {
-        status: 502,
-        errorCode: 'invalid_audio_response',
-      });
-    }
-    wavChunks.push(chunkBase64);
+        };
+      }),
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: normalizedLang,
+            voice: firstPart.voiceName,
+          },
+        ],
+      },
+      store: false,
+    })
+  );
+  const singleChunkBase64 = singleInteraction?.output_audio?.data;
+  if (!singleChunkBase64) {
+    throw Object.assign(new Error(`No audio data returned from ${model}`), {
+      status: 502,
+      errorCode: 'invalid_audio_response',
+    });
   }
-
-  return mergeWavBase64Server(wavChunks);
+  const singleDecoded = Buffer.from(singleChunkBase64, 'base64');
+  if (!isValidAudioBuffer(singleDecoded, 'audio/wav')) {
+    throw Object.assign(new Error(`Invalid WAV audio returned from ${model}`), {
+      status: 502,
+      errorCode: 'invalid_audio_response',
+    });
+  }
+  return singleChunkBase64;
 }
 
 const geminiModelCooldownUntil = new Map<string, number>();
@@ -2500,22 +2522,95 @@ async function synthesizeSceneCore(
 
 async function createApp() {
   const app = express();
-  // Allow mobile/Capacitor WebView origins (https://localhost, capacitor://localhost, etc.)
+  app.set('trust proxy', 1);
+
+  const ALLOWED_CORS_ORIGINS = new Set<string>([
+    'https://localhost',
+    'capacitor://localhost',
+    'http://localhost',
+    'https://mitah2151-cyber.github.io',
+  ]);
+  const configuredAppUrl = (process.env.APP_URL || '').trim();
+  if (configuredAppUrl) {
+    try {
+      const parsed = new URL(configuredAppUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        ALLOWED_CORS_ORIGINS.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+
+  // Restrict CORS to known app/WebView origins and allow x-app-token header
   app.use((req: Request, res: Response, next) => {
     const origin = req.headers.origin;
-    if (origin) {
+    const isAllowedOrigin = typeof origin === 'string' && ALLOWED_CORS_ORIGINS.has(origin);
+    if (isAllowedOrigin && origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-app-token');
     }
     if (req.method === 'OPTIONS') {
+      if (origin && !isAllowedOrigin) {
+        res.status(403).json({ error: 'Origin not allowed.' });
+        return;
+      }
       res.status(204).end();
       return;
     }
     next();
   });
   app.use(express.json({ limit: '25mb' }));
+
+  // Constant-time app access token check (never hardcoded; read from APP_ACCESS_TOKEN)
+  const getExpectedAppToken = (): string => (process.env.APP_ACCESS_TOKEN || '').trim();
+  const isValidAppToken = (req: Request, expected: string): boolean => {
+    const rawHeader = req.headers['x-app-token'];
+    const provided = (typeof rawHeader === 'string' ? rawHeader : '').trim();
+    if (!expected || !provided) return false;
+    const expectedDigest = crypto.createHash('sha256').update(expected).digest();
+    const providedDigest = crypto.createHash('sha256').update(provided).digest();
+    return crypto.timingSafeEqual(expectedDigest, providedDigest);
+  };
+
+  const PROTECTED_API_REGEX =
+    /^\/api\/(?:tts-|director-analyze(?:\/|$)|translate-scene(?:\/|$)|openverse(?:\/|$)|audio-cache(?:\/|$))/;
+
+  const requireAppTokenIfConfigured = (req: Request, res: Response, next: () => void) => {
+    if (!PROTECTED_API_REGEX.test(req.path)) {
+      next();
+      return;
+    }
+    const expected = getExpectedAppToken();
+    if (!expected) {
+      next();
+      return;
+    }
+    if (!isValidAppToken(req, expected)) {
+      res.status(401).json({
+        error: 'অননুমোদিত অনুরোধ। সঠিক x-app-token হেডার প্রয়োজন।',
+        errorCode: 'unauthorized',
+      });
+      return;
+    }
+    next();
+  };
+
+  const requireAppTokenAlways = (req: Request, res: Response, next: () => void) => {
+    const expected = getExpectedAppToken();
+    if (!expected || !isValidAppToken(req, expected)) {
+      res.status(401).json({
+        error: 'এই অ্যাকশনের জন্য সার্ভারে APP_ACCESS_TOKEN সেট ও সঠিক x-app-token হেডার প্রয়োজন।',
+        errorCode: 'unauthorized',
+      });
+      return;
+    }
+    next();
+  };
+
+  app.use(requireAppTokenIfConfigured);
 
   // Simple in-memory IP rate limiter (60 requests per IP per minute, no extra packages)
   const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -2532,14 +2627,7 @@ async function createApp() {
       }
     }
 
-    const forwarded = req.headers['x-forwarded-for'];
-    const rawIp =
-      typeof forwarded === 'string' && forwarded.trim()
-        ? forwarded.split(',')[0].trim()
-        : Array.isArray(forwarded) && forwarded[0]
-          ? forwarded[0].trim()
-          : req.ip || req.socket.remoteAddress || 'unknown';
-    const ip = rawIp || 'unknown';
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
 
     let bucket = rateLimitBuckets.get(ip);
     if (!bucket || bucket.resetAt <= now) {
@@ -3363,7 +3451,7 @@ STRICT RULES:
   });
 
 
-  app.post('/api/audio-cache/purge-other', (_req: Request, res: Response) => {
+  app.post('/api/audio-cache/purge-other', requireAppTokenAlways, (_req: Request, res: Response) => {
     const result = purgeNonGeminiCartesiaServerCache();
     res.json(result);
   });
@@ -3401,7 +3489,7 @@ STRICT RULES:
     res.json({ deletedCount, freedBytes });
   });
 
-  app.post('/api/audio-cache/clear', (_req: Request, res: Response) => {
+  app.post('/api/audio-cache/clear', requireAppTokenAlways, (_req: Request, res: Response) => {
     const result = clearAllServerAudioCache();
     res.json(result);
   });

@@ -1,5 +1,6 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { SfxReference } from '../data/madamTypes';
+import { getAppTokenHeaders } from './appToken';
 
 export const OPENVERSE_AUDIO_ENDPOINT = 'https://api.openverse.org/v1/audio/';
 
@@ -266,7 +267,7 @@ export async function searchOpenverseSfx(
     proxyUrl.searchParams.set('page_size', params.page_size);
 
     const res = await fetch(proxyUrl.toString(), {
-      headers: { Accept: 'application/json' },
+      headers: getAppTokenHeaders({ Accept: 'application/json' }),
     });
     if (res.status === 429) {
       throw resolveRateLimitError();

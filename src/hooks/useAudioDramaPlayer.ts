@@ -97,7 +97,9 @@ import {
 } from '../services/voiceLockService';
 import {
   computeCueSilenceMs,
+  computeGeminiChunkHash,
   computeLineAudioHash,
+  markGeminiChunkHashCached,
   markLineHashesCached,
 } from '../services/creditSaver';
 import {
@@ -389,15 +391,33 @@ export interface SceneBlock {
   totalChars: number;
 }
 
-const MAX_BLOCK_CHARS = 2600;
-const MAX_BLOCK_CUES = 22;
+const DEFAULT_MAX_BLOCK_CHARS = 1500;
+const MAX_BLOCK_CUES = 120;
 
 export function buildTrackSceneBlocks(
   track: StoryTrack | undefined,
   defaultVoice: PrebuiltVoiceName,
-  storyDirections?: ScriptCharacterDirection[]
+  storyDirections?: ScriptCharacterDirection[],
+  maxBlockCharsOverride?: number,
+  mergeEnabledOverride?: boolean
 ): SceneBlock[] {
   if (!track || track.cues.length === 0) return [];
+  const savedPrefs = (() => {
+    try {
+      return loadAudioPolishPrefs();
+    } catch {
+      return null;
+    }
+  })();
+  const mergeEnabled =
+    typeof mergeEnabledOverride === 'boolean'
+      ? mergeEnabledOverride
+      : (savedPrefs?.geminiMergeEnabled ?? true);
+  const rawMax =
+    typeof maxBlockCharsOverride === 'number' && Number.isFinite(maxBlockCharsOverride)
+      ? maxBlockCharsOverride
+      : (savedPrefs?.geminiChunkMaxChars ?? DEFAULT_MAX_BLOCK_CHARS);
+  const maxBlockChars = Math.min(6000, Math.max(500, Math.round(rawMax)));
   const cues = track.cues;
   const blocks: SceneBlock[] = [];
 
@@ -432,6 +452,16 @@ export function buildTrackSceneBlocks(
     ).prebuiltVoice;
     const cueLen = cue.text.length;
 
+    if (!mergeEnabled) {
+      // Merge mode OFF: preserve exact line-by-line behavior (1 cue per block)
+      currentCues.push(cue);
+      currentSpeakers.set(cue.speaker, voice);
+      currentChars += cueLen;
+      flush(i);
+      blockStartIndex = i + 1;
+      continue;
+    }
+
     const alreadyHasSpeaker = currentSpeakers.has(cue.speaker);
     const voiceUsedByAnotherSpeaker = Array.from(currentSpeakers.entries()).some(
       ([sp, v]) => sp !== cue.speaker && v === voice
@@ -440,11 +470,16 @@ export function buildTrackSceneBlocks(
     const wouldExceedLimits =
       currentCues.length > 0 &&
       (currentCues.length >= MAX_BLOCK_CUES ||
-        currentChars + cueLen > MAX_BLOCK_CHARS);
+        currentChars + cueLen > maxBlockChars);
+    const isHighIntensityStart =
+      currentCues.length > 0 && cue.intensity === 'high';
 
     if (
       currentCues.length > 0 &&
-      (wouldExceedSpeakers || voiceUsedByAnotherSpeaker || wouldExceedLimits)
+      (wouldExceedSpeakers ||
+        voiceUsedByAnotherSpeaker ||
+        wouldExceedLimits ||
+        isHighIntensityStart)
     ) {
       flush(i - 1);
       blockStartIndex = i;
@@ -458,7 +493,7 @@ export function buildTrackSceneBlocks(
   flush(cues.length - 1);
 
   // Avoid tiny orphan trailing blocks (e.g. a 3-char "না।" reply) when the preceding lead-in cue fits cleanly
-  if (blocks.length >= 2) {
+  if (mergeEnabled && blocks.length >= 2) {
     const last = blocks[blocks.length - 1];
     const prev = blocks[blocks.length - 2];
     if (
@@ -466,7 +501,9 @@ export function buildTrackSceneBlocks(
       prev &&
       last.cues.length === 1 &&
       last.totalChars < 15 &&
-      prev.cues.length > 1
+      last.cues[0].intensity !== 'high' &&
+      prev.cues.length > 1 &&
+      prev.cues[prev.cues.length - 1].intensity !== 'high'
     ) {
       const movedCue = prev.cues[prev.cues.length - 1];
       if (movedCue.speaker !== last.cues[0].speaker) {
@@ -838,6 +875,11 @@ export function useAudioDramaPlayer(
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [voiceSourcePreference, setVoiceSourcePreferenceState] =
     useState<VoiceSourcePreference>(() => loadVoiceSourcePref());
+  const voiceSourcePrefRef = useRef<VoiceSourcePreference>(
+    voiceSourcePreference
+  );
+  const [polishPrefsVersion, setPolishPrefsVersion] = useState(0);
+  useEffect(() => subscribeUserLibrary(() => setPolishPrefsVersion((v) => v + 1)), []);
   const [audioLanguage, setAudioLanguageState] = useState<AudioLanguageCode>(
     () => loadAudioLanguagePref()
   );
@@ -898,6 +940,7 @@ export function useAudioDramaPlayer(
   const autoBuildStoryMapRef = useRef<Map<string, AudioStory>>(new Map());
   const autoBuildBootedRef = useRef(false);
   const autoBuildResumeTimersRef = useRef<Map<string, number>>(new Map());
+  const autoBuild429RetryCountRef = useRef<Map<string, number>>(new Map());
   const autoBuildServerCheckPromiseRef = useRef<Promise<boolean> | null>(null);
   const autoBuildServerCheckedAtRef = useRef(0);
   const autoBuildServerReachableRef = useRef(true);
@@ -1077,6 +1120,7 @@ export function useAudioDramaPlayer(
 
   const setVoiceSourcePreference = useCallback(
     (pref: VoiceSourcePreference) => {
+      voiceSourcePrefRef.current = pref;
       setVoiceSourcePreferenceState(pref);
       try {
         localStorage.setItem(VOICE_SOURCE_PREF_KEY, pref);
@@ -1109,7 +1153,12 @@ export function useAudioDramaPlayer(
         effectiveDefaultVoice,
         activeStory?.characterDirections
       ),
-    [activeStory?.characterDirections, activeTrack, effectiveDefaultVoice]
+    [
+      activeStory?.characterDirections,
+      activeTrack,
+      effectiveDefaultVoice,
+      polishPrefsVersion,
+    ]
   );
 
   const activeBlock = trackBlocks[activeBlockIndex] ?? trackBlocks[0] ?? null;
@@ -1133,7 +1182,7 @@ export function useAudioDramaPlayer(
             playingStory.characterDirections
           )
         : [],
-    [playingStory, playingTrack]
+    [playingStory, playingTrack, polishPrefsVersion]
   );
 
   const isViewingPlayingTrack = Boolean(
@@ -1555,26 +1604,50 @@ export function useAudioDramaPlayer(
             mimeType,
           });
           clearBlockFreshRegenerate(block.id);
-          // Track per-line content hashes so pre-build estimates and editor know these lines are cached/free
-          markLineHashesCached(
-            block.cues
-              .filter((c) => (c.text || '').trim().length > 0)
-              .map((c) =>
-                computeLineAudioHash({
-                  text: c.text,
-                  style: c.delivery ?? '',
-                  emotion: c.emotion,
-                  intensity: c.intensity,
-                  pace: c.pace,
-                  inlineTags: c.inlineTags,
-                  voiceName:
-                    story.characterDirections?.find((ch) => ch.speaker === c.speaker)
-                      ?.prebuiltVoice ?? story.defaultVoice,
-                  engine: preferredProvider,
-                  lang: targetLang,
-                })
-              )
-          );
+          // Cartesia (or Gemini merge OFF) uses line-level hash cache; Gemini merge ON uses chunk-level hash cache
+          const mergeEnabled = loadAudioPolishPrefs().geminiMergeEnabled;
+          if (preferredProvider === 'cartesia' || !mergeEnabled) {
+            markLineHashesCached(
+              block.cues
+                .filter((c) => (c.text || '').trim().length > 0)
+                .map((c) =>
+                  computeLineAudioHash({
+                    text: c.text,
+                    style: c.delivery ?? '',
+                    emotion: c.emotion,
+                    intensity: c.intensity,
+                    pace: c.pace,
+                    inlineTags: c.inlineTags,
+                    voiceName:
+                      story.characterDirections?.find((ch) => ch.speaker === c.speaker)
+                        ?.prebuiltVoice ?? story.defaultVoice,
+                    engine: preferredProvider,
+                    lang: targetLang,
+                  })
+                )
+            );
+          } else {
+            markGeminiChunkHashCached(
+              computeGeminiChunkHash({
+                parts: block.cues
+                  .filter((c) => (c.text || '').trim().length > 0)
+                  .map((c) => ({
+                    speakerTag: c.speaker,
+                    voiceName:
+                      story.characterDirections?.find((ch) => ch.speaker === c.speaker)
+                        ?.prebuiltVoice ?? story.defaultVoice,
+                    style: c.delivery ?? '',
+                    emotion: c.emotion,
+                    intensity: c.intensity,
+                    pace: c.pace,
+                    inlineTags: c.inlineTags,
+                    text: c.text,
+                  })),
+                engine: preferredProvider,
+                lang: targetLang,
+              })
+            );
+          }
           onStorageMutated?.();
           scheduleIncrementalAutoBackup('audio_saved');
           enqueueAutoUploadClipToDrive(savedRecord, story, base64Wav, mimeType);
@@ -4296,8 +4369,10 @@ export function useAudioDramaPlayer(
         });
         syncAutoBuildState();
 
-        // Background automatic generation strictly uses Gemini / Cartesia auto order
-        const preferredProvider: ServerTtsProviderMode = 'auto';
+        // Honor the user's selected TTS model (falls back to auto when device is chosen)
+        const currentPref = voiceSourcePrefRef.current;
+        const preferredProvider: ServerTtsProviderMode =
+          currentPref === 'device' ? 'auto' : currentPref;
 
         for (const job of allJobs) {
           if (
@@ -4443,7 +4518,10 @@ export function useAudioDramaPlayer(
             }
 
             if (err instanceof GeminiQuotaError) {
-              if (err.quotaType === 'RPM' && err.retryAfterSeconds <= 70) {
+              const retryKey = `${storyId}::${job.block.id}`;
+              const prevRetries = autoBuild429RetryCountRef.current.get(retryKey) ?? 0;
+              if (prevRetries < 2 && err.retryAfterSeconds <= 120) {
+                autoBuild429RetryCountRef.current.set(retryKey, prevRetries + 1);
                 pausedForRetry = true;
                 autoBuildPausedStoryIdsRef.current.add(storyId);
                 const waitSecs = Math.max(5, err.retryAfterSeconds);
@@ -4455,7 +4533,7 @@ export function useAudioDramaPlayer(
                   currentTrackTitle: job.track.title,
                   currentProvider: lastProvider,
                   failedSegments: [...failedSegments],
-                  statusMessage: `প্রতি মিনিটের কোটা (429): ${waitSecs} সেকেন্ড পর বাকি অংশ নিজেই চালু হবে—বানানো অডিও সেভ আছে।`,
+                  statusMessage: `429 কোটা সীমা — ${waitSecs} সেকেন্ড পর আবার চেষ্টা হচ্ছে (${prevRetries + 1}/2)...`,
                   errorMessage: null,
                   pausedForRetry: true,
                 });
@@ -4472,11 +4550,9 @@ export function useAudioDramaPlayer(
                 autoBuildPausedStoryIdsRef.current.add(storyId);
                 break;
               }
+              autoBuild429RetryCountRef.current.delete(retryKey);
               erroredOut = true;
-              const quotaStopMsg =
-                err.quotaType === 'RPD'
-                  ? `আজকের দৈনিক কোটা শেষ হয়েছে (429)। ইতিমধ্যে ${completedCount}/${allJobs.length}টি অংশ সেভ রাখা হয়েছে—পরে "বাকি অংশ চালু করুন" চাপলেই বাকি থেকে চলবে।`
-                  : `কোটা সীমা পূর্ণ হয়েছে (429)। ইতিমধ্যে ${completedCount}/${allJobs.length}টি অংশ সেভ রাখা হয়েছে—পরে বাকি থেকে চালু করুন।`;
+              const quotaStopMsg = `আজকের কোটা শেষ (429)। ইতিমধ্যে ${completedCount}/${allJobs.length}টি চাঙ্ক সেভ রাখা হয়েছে—পরের মডেলে যান বা পরে বাকি থেকে চালু করুন।`;
               failedSegments.push({
                 blockId: job.block.id,
                 trackId: job.track.id,
@@ -4925,10 +5001,16 @@ export function useAudioDramaPlayer(
         clearAutoBuildResumeTimer(targetStoryId);
         autoBuildErrorJobsRef.current.delete(targetStoryId);
         autoBuildCancelledStoryIdsRef.current.delete(targetStoryId);
+        for (const key of Array.from(autoBuild429RetryCountRef.current.keys())) {
+          if (key.startsWith(`${targetStoryId}::`)) {
+            autoBuild429RetryCountRef.current.delete(key);
+          }
+        }
       } else {
         clearAutoBuildResumeTimer();
         autoBuildErrorJobsRef.current.clear();
         autoBuildCancelledStoryIdsRef.current.clear();
+        autoBuild429RetryCountRef.current.clear();
       }
       autoBuildServerCheckedAtRef.current = 0;
       pumpAutoBuildWorkers();

@@ -91,6 +91,25 @@ export function PreBuildConfirmSheet({
             </span>
           </div>
           <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--gb-text-secondary)]">Gemini রিকোয়েস্ট</span>
+            <span className="font-extrabold text-[var(--gb-accent)] tabular-nums">
+              {formatBengaliDigits(estimate.geminiRequestCount)} টি
+              {estimate.cachedGeminiChunks > 0 && (
+                <span className="ml-1 font-medium text-[var(--gb-text-muted)]">
+                  (ক্যাশড {formatBengaliDigits(estimate.cachedGeminiChunks)}টি বাদে)
+                </span>
+              )}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--gb-text-secondary)]">Gemini মার্জ মোড</span>
+            <span className="font-semibold text-[var(--gb-text)] tabular-nums">
+              {estimate.geminiMergeEnabled
+                ? `চালু · সর্বোচ্চ ২ স্পিকার · ~${formatBengaliDigits(estimate.geminiChunkMaxChars)} অক্ষর`
+                : 'বন্ধ (লাইন-ভিত্তিক মোড)'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
             <span className="text-[var(--gb-text-secondary)]">মোট লাইন</span>
             <span className="font-semibold text-[var(--gb-text)] tabular-nums">
               {formatBengaliDigits(estimate.totalLines)}টি

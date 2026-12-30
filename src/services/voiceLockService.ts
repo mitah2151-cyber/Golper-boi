@@ -11,6 +11,7 @@ import {
   isFemaleVoiceName,
   resolveVoiceForSpeaker,
 } from '../data/storiesRegistry';
+import { getAppTokenHeaders } from './appToken';
 
 export type VoiceLockEngine =
   | 'gemini'
@@ -506,6 +507,7 @@ export async function fetchAvailableCartesiaVoices(
     const controller = new AbortController();
     const tid = window.setTimeout(() => controller.abort(), 8000);
     const res = await fetch(`${apiBase}/api/tts-voices`, {
+      headers: getAppTokenHeaders(),
       signal: controller.signal,
     });
     window.clearTimeout(tid);

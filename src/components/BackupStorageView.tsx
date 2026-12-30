@@ -47,6 +47,7 @@ import {
   inspectBackupZipFile,
   type BackupInspection,
 } from '../services/backupService';
+import { getAppTokenHeaders } from '../services/appToken';
 import { isAndroidSafAvailable } from '../services/safBackupBridge';
 import {
   getListeningSummary,
@@ -591,7 +592,10 @@ export function BackupStorageView({
     setErrorState(null);
     const localRes = await deleteNonGeminiCartesiaAudio();
     try {
-      await fetch('/api/audio-cache/purge-other', { method: 'POST' });
+      await fetch('/api/audio-cache/purge-other', {
+        method: 'POST',
+        headers: getAppTokenHeaders(),
+      });
     } catch {
       // Ignore offline
     }

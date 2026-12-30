@@ -4,6 +4,7 @@ import {
   detectTextLanguageCode,
   getAudioLanguageOption,
 } from '../data/languages';
+import { getAppTokenHeaders } from './appToken';
 
 export interface SceneSynthesisPart {
   speakerTag: string;
@@ -235,6 +236,7 @@ export async function fetchServerFreeApiStatus(
     const controller = new AbortController();
     const tid = window.setTimeout(() => controller.abort(), 8000);
     const res = await fetch(`${apiBase}/api/tts-status`, {
+      headers: getAppTokenHeaders(),
       signal: controller.signal,
     });
     window.clearTimeout(tid);
@@ -274,7 +276,20 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const tid = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const incomingHeaders =
+      init.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
+        ? (init.headers as Record<string, string>)
+        : {};
+    const mergedHeaders =
+      init.headers instanceof Headers
+        ? (() => {
+            const h = new Headers(init.headers);
+            const tok = getAppTokenHeaders()['x-app-token'];
+            if (tok && !h.has('x-app-token')) h.set('x-app-token', tok);
+            return h;
+          })()
+        : getAppTokenHeaders(incomingHeaders);
+    return await fetch(url, { ...init, headers: mergedHeaders, signal: controller.signal });
   } finally {
     window.clearTimeout(tid);
   }
@@ -557,7 +572,7 @@ export async function deleteServerCachedScenes(
   try {
     const res = await fetch(`${apiBase}/api/audio-cache/delete-scenes`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAppTokenHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ scenes }),
     });
     if (!res.ok) return { deletedCount: 0, freedBytes: 0 };
@@ -585,6 +600,7 @@ export async function clearServerAudioCache(): Promise<{
   try {
     const res = await fetch(`${apiBase}/api/audio-cache/clear`, {
       method: 'POST',
+      headers: getAppTokenHeaders(),
     });
     if (!res.ok) return { deletedCount: 0, freedBytes: 0 };
     const data = (await res.json()) as {

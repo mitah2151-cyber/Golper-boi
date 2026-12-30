@@ -61,6 +61,10 @@ export interface AudioPolishPrefs {
   wifiOnlyBuild: boolean;
   sfxLevel: SfxLevelMode;
   pauseLength: PauseLengthMode;
+  /** Enable merging adjacent Gemini TTS lines (default true; off = line-by-line). */
+  geminiMergeEnabled: boolean;
+  /** Max characters per merged Gemini TTS request chunk (default 1500). */
+  geminiChunkMaxChars: number;
 }
 
 const BOOKMARKS_KEY = 'golper_boi_bookmarks_v1';
@@ -446,6 +450,12 @@ export function loadAudioPolishPrefs(): AudioPolishPrefs {
     raw?.pauseLength === 'normal'
       ? raw.pauseLength
       : 'normal';
+  const geminiMergeEnabled =
+    typeof raw?.geminiMergeEnabled === 'boolean' ? raw.geminiMergeEnabled : true;
+  const rawChunkChars = Number(raw?.geminiChunkMaxChars);
+  const geminiChunkMaxChars = Number.isFinite(rawChunkChars)
+    ? Math.min(6000, Math.max(500, Math.round(rawChunkChars)))
+    : 1500;
   return {
     normalizeVolume:
       typeof raw?.normalizeVolume === 'boolean' ? raw.normalizeVolume : true,
@@ -454,6 +464,8 @@ export function loadAudioPolishPrefs(): AudioPolishPrefs {
       typeof raw?.wifiOnlyBuild === 'boolean' ? raw.wifiOnlyBuild : false,
     sfxLevel,
     pauseLength,
+    geminiMergeEnabled,
+    geminiChunkMaxChars,
   };
 }
 

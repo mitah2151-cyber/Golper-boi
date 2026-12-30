@@ -10,6 +10,8 @@ export interface PausePresetConfig {
   summaryBn: string;
 }
 
+export const GEMINI_CHUNK_CHAR_PRESETS = [1000, 1500, 2000, 3000, 4000] as const;
+
 export const PAUSE_LENGTH_PRESETS: Record<PauseLengthMode, PausePresetConfig> = {
   short: {
     id: 'short',
@@ -187,6 +189,69 @@ export function markLineHashesCached(hashes: string[]): void {
 }
 
 // ---------------------------------------------------------------------------
+// Gemini merged-chunk cache index (distinct from Cartesia line-level cache)
+// ---------------------------------------------------------------------------
+
+const GEMINI_CHUNK_HASH_INDEX_KEY = 'golper_boi_gemini_chunk_hash_v1';
+
+export function computeGeminiChunkHash(input: {
+  parts: Array<{
+    speakerTag: string;
+    voiceName: string;
+    style?: string;
+    emotion?: string;
+    intensity?: string;
+    pace?: string;
+    inlineTags?: string[];
+    text: string;
+  }>;
+  engine: string;
+  lang?: string;
+}): string {
+  const canonical = JSON.stringify({
+    e: (input.engine || 'auto').trim(),
+    l: (input.lang || 'bn-BD').trim(),
+    p: input.parts.map((pt) => ({
+      s: pt.speakerTag,
+      v: pt.voiceName,
+      st: (pt.style || '').trim(),
+      em: (pt.emotion || '').trim(),
+      in: (pt.intensity || '').trim(),
+      pa: (pt.pace || '').trim(),
+      it: Array.isArray(pt.inlineTags) ? [...pt.inlineTags].sort() : [],
+      t: (pt.text || '').replace(/\s+/g, ' ').trim(),
+    })),
+  });
+  return `gchk_${computeDeterministicHash(canonical)}`;
+}
+
+export function loadCachedGeminiChunkHashes(): Set<string> {
+  try {
+    const raw = localStorage.getItem(GEMINI_CHUNK_HASH_INDEX_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return new Set();
+    return new Set(arr.filter((x): x is string => typeof x === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+export function markGeminiChunkHashCached(hash: string): void {
+  if (!hash) return;
+  try {
+    const current = loadCachedGeminiChunkHashes();
+    if (current.has(hash)) return;
+    current.add(hash);
+    const arr = Array.from(current);
+    const trimmed = arr.length > 4000 ? arr.slice(arr.length - 4000) : arr;
+    localStorage.setItem(GEMINI_CHUNK_HASH_INDEX_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Permanent Once-Per-Episode Director Cache
 // ---------------------------------------------------------------------------
 
@@ -256,8 +321,36 @@ export interface GenerationEstimate {
   pendingChars: number;
   /** Estimated Gemini audio duration in minutes (~850 Bengali chars per min). */
   estimatedGeminiMinutes: number;
+  /** Number of merged Gemini TTS requests needed (max 2 speakers & max N chars each). */
+  geminiRequestCount: number;
+  /** Total merged chunks across selected tracks. */
+  totalGeminiChunks: number;
+  /** Already-cached merged chunks skipped at zero cost. */
+  cachedGeminiChunks: number;
+  /** Whether Gemini merge mode is enabled (false = line-by-line). */
+  geminiMergeEnabled: boolean;
+  /** Configured max characters per merged Gemini request. */
+  geminiChunkMaxChars: number;
   engineLabel: string;
   forceRegenerate: boolean;
+}
+
+export function getNextTtsProviderOption(current: string): {
+  id: 'gemini_25_flash' | 'gemini_25_pro' | 'cartesia' | 'google_free';
+  labelBn: string;
+} {
+  switch (current) {
+    case 'gemini':
+      return { id: 'gemini_25_flash', labelBn: 'Gemini 2.5 Flash' };
+    case 'gemini_25_flash':
+      return { id: 'gemini_25_pro', labelBn: 'Gemini 2.5 Pro' };
+    case 'gemini_25_pro':
+      return { id: 'cartesia', labelBn: 'Cartesia Sonic' };
+    case 'cartesia':
+      return { id: 'google_free', labelBn: 'Google Free TTS' };
+    default:
+      return { id: 'cartesia', labelBn: 'Cartesia Sonic' };
+  }
 }
 
 const CHARS_PER_MINUTE_BENGALI = 850;
@@ -290,6 +383,8 @@ export function estimateAudioGeneration(params: {
   engine: string;
   lang: string;
   forceRegenerate?: boolean;
+  geminiMergeEnabled?: boolean;
+  geminiChunkMaxChars?: number;
 }): GenerationEstimate {
   const {
     story,
@@ -298,7 +393,10 @@ export function estimateAudioGeneration(params: {
     engine,
     lang,
     forceRegenerate = false,
+    geminiMergeEnabled = true,
+    geminiChunkMaxChars = 1500,
   } = params;
+  const maxChunkChars = Math.min(6000, Math.max(500, Math.round(geminiChunkMaxChars)));
   const targetTracks =
     trackIds && trackIds.length > 0
       ? story.tracks.filter((t) => trackIds.includes(t.id))
@@ -307,19 +405,81 @@ export function estimateAudioGeneration(params: {
   const cachedLineHashes = forceRegenerate
     ? new Set<string>()
     : loadCachedLineHashes();
+  const cachedChunkHashes = forceRegenerate
+    ? new Set<string>()
+    : loadCachedGeminiChunkHashes();
 
   let totalLines = 0;
   let cachedLines = 0;
   let pendingLines = 0;
   let pendingChars = 0;
+  let totalGeminiChunks = 0;
+  let cachedGeminiChunks = 0;
+  let geminiRequestCount = 0;
 
   for (const track of targetTracks) {
     const trackHasCachedBlocks =
       !forceRegenerate && (cachedBlockCountByTrackId?.get(track.id) ?? 0) > 0;
+
+    // Group cues into merged Gemini chunks (max 2 speakers, max N chars)
+    let chunkCues: ScriptCue[] = [];
+    let chunkSpeakers = new Map<string, string>();
+    let chunkChars = 0;
+
+    const flushChunk = () => {
+      if (chunkCues.length === 0) return;
+      totalGeminiChunks++;
+      const chunkHash = computeGeminiChunkHash({
+        parts: chunkCues.map((c) => ({
+          speakerTag: c.speaker,
+          voiceName:
+            story.characterDirections?.find((ch) => ch.speaker === c.speaker)
+              ?.prebuiltVoice ?? story.defaultVoice,
+          style: c.delivery ?? '',
+          emotion: c.emotion,
+          intensity: c.intensity,
+          pace: c.pace,
+          inlineTags: c.inlineTags,
+          text: c.text,
+        })),
+        engine,
+        lang,
+      });
+      const allLinesAlreadyCached =
+        !forceRegenerate &&
+        chunkCues.every((c) => {
+          const lh = computeLineAudioHash({
+            text: (c.text || '').trim(),
+            style: c.delivery ?? '',
+            emotion: c.emotion,
+            intensity: c.intensity,
+            pace: c.pace,
+            inlineTags: c.inlineTags,
+            voiceName:
+              story.characterDirections?.find((ch) => ch.speaker === c.speaker)
+                ?.prebuiltVoice ?? story.defaultVoice,
+            engine,
+            lang,
+          });
+          return cachedLineHashes.has(lh);
+        });
+      if (!forceRegenerate && (cachedChunkHashes.has(chunkHash) || allLinesAlreadyCached)) {
+        cachedGeminiChunks++;
+      } else {
+        geminiRequestCount++;
+      }
+      chunkCues = [];
+      chunkSpeakers = new Map();
+      chunkChars = 0;
+    };
+
     for (const cue of track.cues) {
       const clean = (cue.text || '').trim();
       if (!clean) continue;
       totalLines++;
+      const voice =
+        story.characterDirections?.find((c) => c.speaker === cue.speaker)
+          ?.prebuiltVoice ?? story.defaultVoice;
       const hash = computeLineAudioHash({
         text: clean,
         style: cue.delivery ?? '',
@@ -327,22 +487,54 @@ export function estimateAudioGeneration(params: {
         intensity: cue.intensity,
         pace: cue.pace,
         inlineTags: cue.inlineTags,
-        voiceName:
-          story.characterDirections?.find((c) => c.speaker === cue.speaker)
-            ?.prebuiltVoice ?? story.defaultVoice,
+        voiceName: voice,
         engine,
         lang,
       });
       if (!forceRegenerate && (cachedLineHashes.has(hash) || trackHasCachedBlocks)) {
-        // Note: if track has cached audio blocks and line wasn't individually edited/invalidated, treat as cached only if hash matches or fallback count applies
         if (cachedLineHashes.has(hash)) {
           cachedLines++;
-          continue;
+        } else {
+          pendingLines++;
+          pendingChars += clean.length;
         }
+      } else {
+        pendingLines++;
+        pendingChars += clean.length;
       }
-      pendingLines++;
-      pendingChars += clean.length;
+
+      if (!geminiMergeEnabled) {
+        // Line-by-line mode: every cue is its own request
+        chunkCues.push(cue);
+        chunkSpeakers.set(cue.speaker, voice);
+        chunkChars += clean.length;
+        flushChunk();
+        continue;
+      }
+
+      const alreadyHasSpeaker = chunkSpeakers.has(cue.speaker);
+      const voiceConflict = Array.from(chunkSpeakers.entries()).some(
+        ([sp, v]) => sp !== cue.speaker && v === voice
+      );
+      const wouldExceedSpeakers = !alreadyHasSpeaker && chunkSpeakers.size >= 2;
+      const wouldExceedChars =
+        chunkCues.length > 0 && chunkChars + clean.length > maxChunkChars;
+      const isHighIntensityStart =
+        chunkCues.length > 0 && cue.intensity === 'high';
+      if (
+        chunkCues.length > 0 &&
+        (wouldExceedSpeakers ||
+          voiceConflict ||
+          wouldExceedChars ||
+          isHighIntensityStart)
+      ) {
+        flushChunk();
+      }
+      chunkCues.push(cue);
+      chunkSpeakers.set(cue.speaker, voice);
+      chunkChars += clean.length;
     }
+    flushChunk();
   }
 
   const estimatedGeminiMinutes =
@@ -359,6 +551,11 @@ export function estimateAudioGeneration(params: {
     pendingLines,
     pendingChars,
     estimatedGeminiMinutes,
+    geminiRequestCount,
+    totalGeminiChunks,
+    cachedGeminiChunks,
+    geminiMergeEnabled,
+    geminiChunkMaxChars: maxChunkChars,
     engineLabel: getEngineDisplayLabel(engine),
     forceRegenerate,
   };

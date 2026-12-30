@@ -3,6 +3,7 @@ import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Preferences } from '@capacitor/preferences';
 import type { SfxReference } from '../data/madamTypes';
 import { uint8ArrayToBase64 } from './audioStorage';
+import { getAppTokenHeaders } from './appToken';
 import {
   isValidHttpsAudioUrl,
   OpenverseError,
@@ -521,7 +522,9 @@ async function downloadAndCacheSfx(ref: SfxReference): Promise<string> {
   // Web: download via safe server proxy first, then fallback to direct fetch
   let res: Response;
   try {
-    res = await fetch(`/api/openverse/audio?url=${encodeURIComponent(ref.url)}`);
+    res = await fetch(`/api/openverse/audio?url=${encodeURIComponent(ref.url)}`, {
+      headers: getAppTokenHeaders(),
+    });
     if (res.status === 404) {
       res = await fetch(ref.url);
     }
