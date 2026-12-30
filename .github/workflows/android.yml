@@ -78,6 +78,7 @@ jobs:
       - name: Build web app and sync Android
         env:
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
+          VITE_APP_TOKEN: ${{ secrets.VITE_APP_TOKEN }}
         run: npm run cap:sync
 
       - name: Build APK
