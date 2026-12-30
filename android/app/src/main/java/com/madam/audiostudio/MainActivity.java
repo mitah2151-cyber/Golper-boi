@@ -20,6 +20,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DeviceTtsPlugin.class);
         registerPlugin(BackupFolderPlugin.class);
         super.onCreate(savedInstanceState);
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+        }
         ensureNotificationPermission();
     }
 

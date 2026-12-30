@@ -20,8 +20,10 @@ import {
   clearGoogleAccessToken,
   getGoogleAccessToken,
   initGoogleAuth,
+  isAndroidNativeWebView,
   signInWithGoogleDrive,
   signOutGoogleDrive,
+  WEB_APP_DRIVE_URL,
 } from '../services/googleAuthService';
 import {
   DEFAULT_SHARED_DRIVE_FOLDER_ID,
@@ -509,11 +511,28 @@ export function GoogleDriveSyncCard({
               <span>{errorText}</span>
             </p>
           )}
-          <OfficialGoogleSignInButton
-            loading={isSigningIn}
-            label={needsReauth ? 'আবার Sign in with Google' : 'Sign in with Google'}
-            onClick={() => void handleSignIn()}
-          />
+          {isAndroidNativeWebView() ? (
+            <div className="space-y-2.5">
+              <p className="gb-text-meta rounded-lg border border-[var(--gb-border)] bg-[var(--gb-surface)] px-3 py-2 text-[var(--gb-text-secondary)]">
+                নিরাপত্তার কারণে Android APK-এর ভেতরের WebView-তে Google পপ-আপ লগইন কাজ করে না। নিচের বাটনে চাপ দিয়ে Chrome ব্রাউজারে খুলে সরাসরি লগইন ও ড্রাইভ সিঙ্ক করতে পারবেন।
+              </p>
+              <a
+                href={WEB_APP_DRIVE_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="gb-btn-press inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--gb-accent)] px-4 py-2.5 text-sm font-bold text-[var(--gb-accent-fg)]"
+              >
+                <ExternalLink className="h-4 w-4 shrink-0" />
+                <span>Chrome ব্রাউজারে খুলুন (Drive লগইন)</span>
+              </a>
+            </div>
+          ) : (
+            <OfficialGoogleSignInButton
+              loading={isSigningIn}
+              label={needsReauth ? 'আবার Sign in with Google' : 'Sign in with Google'}
+              onClick={() => void handleSignIn()}
+            />
+          )}
         </div>
       ) : (
         <div className="space-y-4">

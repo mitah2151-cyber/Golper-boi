@@ -1483,12 +1483,16 @@ export function useAudioDramaPlayer(
       const mustForceRegen =
         forceRegenerate || shouldForceRegenerateBlock(block.id);
 
-      // 1. Offline local cache first (only Gemini + Gemini 2.5 + Cartesia clips are ever saved offline)
+      // 1. Offline local cache first (check exact key AND same story block across modes/engines)
       if (!mustForceRegen && !isOnlineOnlyProvider) {
-        const localCached = await resolveAnyModeCachedSceneAudio(
-          sceneKey,
-          altSceneKey
-        );
+        const localCached = await resolveOfflineAudioForBlock({
+          primaryKey: sceneKey,
+          alternateKey: altSceneKey,
+          storyId: story.id,
+          trackId: track.id,
+          blockIndex: block.blockIndex,
+          preferredLang: targetLang,
+        });
 
         if (localCached) {
           return {
@@ -1593,6 +1597,7 @@ export function useAudioDramaPlayer(
         }
 
         try {
+          let duplicateSkipped = false;
           const savedRecord = await saveSceneAudioToStorage({
             sceneKey,
             storyId: story.id,
@@ -1602,6 +1607,10 @@ export function useAudioDramaPlayer(
             modelUsed,
             base64Wav,
             mimeType,
+            overwrite: mustForceRegen,
+            onDuplicateSkipped: () => {
+              duplicateSkipped = true;
+            },
           });
           clearBlockFreshRegenerate(block.id);
           // Cartesia (or Gemini merge OFF) uses line-level hash cache; Gemini merge ON uses chunk-level hash cache
@@ -1648,9 +1657,11 @@ export function useAudioDramaPlayer(
               })
             );
           }
-          onStorageMutated?.();
-          scheduleIncrementalAutoBackup('audio_saved');
-          enqueueAutoUploadClipToDrive(savedRecord, story, base64Wav, mimeType);
+          if (!duplicateSkipped) {
+            onStorageMutated?.();
+            scheduleIncrementalAutoBackup('audio_saved');
+            enqueueAutoUploadClipToDrive(savedRecord, story, base64Wav, mimeType);
+          }
         } catch {
           // If phone storage is full/restricted (e.g. private mode or WebView quota),
           // still play the freshly generated audio in-memory instead of failing or hanging.
@@ -4400,10 +4411,14 @@ export function useAudioDramaPlayer(
             shouldForceRegenerateBlock(job.block.id);
 
           if (!mustForceJobRegen) {
-            const existing = await resolveAnyModeCachedSceneAudio(
-              sceneKey,
-              altSceneKey
-            );
+            const existing = await resolveOfflineAudioForBlock({
+              primaryKey: sceneKey,
+              alternateKey: altSceneKey,
+              storyId: story.id,
+              trackId: job.track.id,
+              blockIndex: job.block.blockIndex,
+              preferredLang: audioLanguage,
+            });
             if (existing) {
               if (existing.isObjectUrl) URL.revokeObjectURL(existing.url);
               completedCount += 1;

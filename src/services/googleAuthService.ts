@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
@@ -13,6 +14,8 @@ export const GOOGLE_DRIVE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
   'https://www.googleapis.com/auth/drive.readonly',
 ] as const;
+
+export const WEB_APP_DRIVE_URL = 'https://mitah2151-cyber.github.io/Golper-boi/';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -30,6 +33,10 @@ let isSigningIn = false;
 export interface GoogleAuthSnapshot {
   user: User | null;
   accessToken: string | null;
+}
+
+export function isAndroidNativeWebView(): boolean {
+  return Capacitor.isNativePlatform();
 }
 
 export function initGoogleAuth(
@@ -52,6 +59,11 @@ export function initGoogleAuth(
 }
 
 export async function signInWithGoogleDrive(): Promise<GoogleAuthSnapshot> {
+  if (isAndroidNativeWebView()) {
+    throw new Error(
+      'নিরাপত্তার কারণে Android APK-এর ভেতরে Google পপ-আপ লগইন বন্ধ থাকে। নিচের বাটনে চাপ দিয়ে Chrome ব্রাউজারে খুলে লগইন করুন।'
+    );
+  }
   isSigningIn = true;
   try {
     const result = await signInWithPopup(auth, provider);
@@ -74,6 +86,9 @@ export async function signInWithGoogleDrive(): Promise<GoogleAuthSnapshot> {
     }
     if (code === 'auth/popup-blocked') {
       throw new Error('পপ-আপ ব্লক হয়েছে। ব্রাউজারে পপ-আপ চালু করে আবার চেষ্টা করুন।');
+    }
+    if (code === 'auth/operation-not-supported-in-this-environment') {
+      throw new Error('এই ব্রাউজার/অ্যাপে পপ-আপ লগইন সাপোর্ট নেই। Chrome ব্রাউজারে খুলে চেষ্টা করুন।');
     }
     if (code === 'auth/unauthorized-domain') {
       throw new Error('এই ডোমেইনটি Google সাইন-ইনের জন্য অনুমোদিত নয়।');

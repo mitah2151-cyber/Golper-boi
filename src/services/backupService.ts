@@ -12,7 +12,7 @@ import {
 import {
   isGeminiOrCartesiaModel,
   readSceneAudioBase64ForBackup,
-  resolveAnyModeCachedSceneAudio,
+  resolveOfflineAudioForBlock,
   restoreSceneAudioFromBackup,
   saveSceneAudioToStorage,
   uint8ArrayToBase64,
@@ -244,7 +244,14 @@ export async function downloadStoryAudioOfflineBatch(params: {
 
     if (!forceRegenerate) {
       const altKey = buildSceneCacheKey(item.blockId, !expressive, audioLanguage);
-      const cached = await resolveAnyModeCachedSceneAudio(item.sceneKey, altKey);
+      const cached = await resolveOfflineAudioForBlock({
+        primaryKey: item.sceneKey,
+        alternateKey: altKey,
+        storyId: story.id,
+        trackId: item.trackId,
+        blockIndex: item.blockIndex,
+        preferredLang: audioLanguage,
+      });
       if (cached) {
         if (cached.isObjectUrl) URL.revokeObjectURL(cached.url);
         skippedCached++;
@@ -277,6 +284,7 @@ export async function downloadStoryAudioOfflineBatch(params: {
     ) {
       continue;
     }
+    let duplicateSkipped = false;
     await saveSceneAudioToStorage({
       sceneKey: item.sceneKey,
       storyId: story.id,
@@ -286,9 +294,17 @@ export async function downloadStoryAudioOfflineBatch(params: {
       modelUsed,
       base64Wav,
       mimeType,
+      overwrite: forceRegenerate,
+      onDuplicateSkipped: () => {
+        duplicateSkipped = true;
+      },
     });
-    downloaded++;
-    scheduleIncrementalAutoBackup('audio_saved');
+    if (duplicateSkipped) {
+      skippedCached++;
+    } else {
+      downloaded++;
+      scheduleIncrementalAutoBackup('audio_saved');
+    }
   }
 
   return { downloaded, skippedCached, totalScenes };

@@ -517,9 +517,24 @@ export async function uploadLocalAudioToDrive(
     ? allLocalRecords.filter((r) => r.storyId === options.onlyStoryId)
     : allLocalRecords;
 
-  const toUpload = targetRecords.filter(
-    (rec) => !existingByName.has(makeDriveClipFileName(rec))
+  const remoteBlockKeySet = new Set(
+    remoteAudioIndex.map((r) => makeBlockIdentityKey(r.storyId, r.trackId, r.blockIndex))
   );
+  const seenBatchBlockKeys = new Set<string>();
+  const toUpload: AudioCacheRecord[] = [];
+  for (const rec of targetRecords) {
+    const fileName = makeDriveClipFileName(rec);
+    const blockKey = makeBlockIdentityKey(rec.storyId, rec.trackId, rec.blockIndex);
+    if (
+      existingByName.has(fileName) ||
+      remoteBlockKeySet.has(blockKey) ||
+      seenBatchBlockKeys.has(blockKey)
+    ) {
+      continue;
+    }
+    seenBatchBlockKeys.add(blockKey);
+    toUpload.push(rec);
+  }
   const skippedClips = targetRecords.length - toUpload.length;
 
   let uploadedClips = 0;
@@ -542,6 +557,7 @@ export async function uploadLocalAudioToDrive(
       contentBlob: blob,
     });
     newlyUploadedRecords.push(rec);
+    recordUploadedInDriveCache(folderId, rec);
     uploadedClips += 1;
   }
 
@@ -627,6 +643,9 @@ export async function downloadRemoteAudioFromDrive(
   const localStoryIdSet = new Set(localStories.map((s) => s.id));
   const localRecords = await listAudioCacheRecords();
   const localKeySet = new Set(localRecords.map((r) => r.sceneKey));
+  const localBlockKeySet = new Set(
+    localRecords.map((r) => makeBlockIdentityKey(r.storyId, r.trackId, r.blockIndex))
+  );
   const filesByName = new Map(snapshot.files.map((f) => [f.name, f]));
 
   let restoredStories = 0;
@@ -648,7 +667,8 @@ export async function downloadRemoteAudioFromDrive(
   const toDownload: Array<{ record: AudioCacheRecord; file: DriveFileMeta }> = [];
 
   for (const rec of candidateRecords) {
-    if (localKeySet.has(rec.sceneKey)) {
+    const blockKey = makeBlockIdentityKey(rec.storyId, rec.trackId, rec.blockIndex);
+    if (localKeySet.has(rec.sceneKey) || localBlockKeySet.has(blockKey)) {
       skippedClips += 1;
       continue;
     }
@@ -657,6 +677,7 @@ export async function downloadRemoteAudioFromDrive(
       missingFiles += 1;
       continue;
     }
+    localBlockKeySet.add(blockKey);
     toDownload.push({ record: rec, file });
   }
 
@@ -727,9 +748,84 @@ interface PendingAutoUploadItem {
   mimeType: string;
 }
 
+const DRIVE_UPLOADED_INDEX_KEY = 'golper_boi_gdrive_uploaded_keys_v1';
+
+function makeBlockIdentityKey(
+  storyId: string,
+  trackId: string,
+  blockIndex: number
+): string {
+  return `${storyId}::${trackId}::${blockIndex}`;
+}
+
+function getActiveFolderKeyForDedup(): string | null {
+  const prefs = loadGoogleDrivePrefs();
+  if (prefs.activeSource === 'shared' && prefs.sharedFolderId) {
+    return prefs.sharedFolderId;
+  }
+  return prefs.ownFolderId;
+}
+
+function readUploadedIndexMap(): Record<
+  string,
+  { sceneKeys: string[]; blockKeys: string[] }
+> {
+  try {
+    const raw = localStorage.getItem(DRIVE_UPLOADED_INDEX_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function isAlreadyUploadedInLocalCache(
+  folderId: string | null,
+  record: AudioCacheRecord
+): boolean {
+  if (!folderId) return false;
+  const entry = readUploadedIndexMap()[folderId];
+  if (!entry) return false;
+  const blockKey = makeBlockIdentityKey(
+    record.storyId,
+    record.trackId,
+    record.blockIndex
+  );
+  return (
+    (Array.isArray(entry.sceneKeys) && entry.sceneKeys.includes(record.sceneKey)) ||
+    (Array.isArray(entry.blockKeys) && entry.blockKeys.includes(blockKey))
+  );
+}
+
+function recordUploadedInDriveCache(
+  folderId: string,
+  record: AudioCacheRecord
+): void {
+  try {
+    const map = readUploadedIndexMap();
+    const prev = map[folderId] ?? { sceneKeys: [], blockKeys: [] };
+    const sceneSet = new Set(Array.isArray(prev.sceneKeys) ? prev.sceneKeys : []);
+    const blockSet = new Set(Array.isArray(prev.blockKeys) ? prev.blockKeys : []);
+    sceneSet.add(record.sceneKey);
+    blockSet.add(
+      makeBlockIdentityKey(record.storyId, record.trackId, record.blockIndex)
+    );
+    map[folderId] = {
+      sceneKeys: Array.from(sceneSet).slice(-2000),
+      blockKeys: Array.from(blockSet).slice(-2000),
+    };
+    localStorage.setItem(DRIVE_UPLOADED_INDEX_KEY, JSON.stringify(map));
+  } catch {
+    // Non-fatal cache write failure
+  }
+}
+
 const autoUploadQueue: PendingAutoUploadItem[] = [];
 const queuedKeys = new Set<string>();
+const queuedBlockKeys = new Set<string>();
 const knownRemoteFileNamesByFolder = new Map<string, Set<string>>();
+const knownRemoteBlockKeysByFolder = new Map<string, Set<string>>();
 const pendingManifestRecordsByFolder = new Map<
   string,
   { stories: Map<string, AudioStory>; records: Map<string, AudioCacheRecord> }
@@ -884,6 +980,7 @@ async function processAutoUploadQueue(): Promise<void> {
       if (!prefs.autoUploadEnabled) {
         autoUploadQueue.length = 0;
         queuedKeys.clear();
+        queuedBlockKeys.clear();
         break;
       }
 
@@ -892,24 +989,62 @@ async function processAutoUploadQueue(): Promise<void> {
         // Not signed in in this session — silently keep local offline copy only
         autoUploadQueue.length = 0;
         queuedKeys.clear();
+        queuedBlockKeys.clear();
         break;
       }
 
       const item = autoUploadQueue.shift()!;
+      const blockKey = makeBlockIdentityKey(
+        item.record.storyId,
+        item.record.trackId,
+        item.record.blockIndex
+      );
       queuedKeys.delete(item.record.sceneKey);
+      queuedBlockKeys.delete(blockKey);
       emitAutoUploadStatus();
 
       try {
         const folderId = await resolveAutoUploadTargetFolderId(token);
         let knownFiles = knownRemoteFileNamesByFolder.get(folderId);
-        if (!knownFiles) {
+        let knownBlocks = knownRemoteBlockKeysByFolder.get(folderId);
+        if (!knownFiles || !knownBlocks) {
           const remoteFiles = await listDriveFolderFiles(token, folderId);
           knownFiles = new Set(remoteFiles.map((f) => f.name));
           knownRemoteFileNamesByFolder.set(folderId, knownFiles);
+
+          knownBlocks = new Set<string>();
+          const manifestFile =
+            remoteFiles.find((f) => f.name === DRIVE_MANIFEST_FILENAME) ?? null;
+          if (manifestFile) {
+            try {
+              const mRes = await driveFetch(
+                `${DRIVE_API_BASE}/files/${encodeURIComponent(
+                  manifestFile.id
+                )}?alt=media&supportsAllDrives=true`,
+                token
+              );
+              const parsed = (await mRes.json()) as Partial<DriveManifestPayload>;
+              if (Array.isArray(parsed.audioIndex)) {
+                for (const r of parsed.audioIndex) {
+                  knownBlocks.add(
+                    makeBlockIdentityKey(r.storyId, r.trackId, r.blockIndex)
+                  );
+                }
+              }
+            } catch {
+              // Fall back cleanly to filename matching
+            }
+          }
+          knownRemoteBlockKeysByFolder.set(folderId, knownBlocks);
         }
 
         const targetName = makeDriveClipFileName(item.record);
-        if (!knownFiles.has(targetName)) {
+        const alreadyExistsRemotely =
+          knownFiles.has(targetName) ||
+          knownBlocks.has(blockKey) ||
+          isAlreadyUploadedInLocalCache(folderId, item.record);
+
+        if (!alreadyExistsRemotely) {
           const storedBase64 = await readSceneAudioBase64ForBackup(
             item.record.filePath
           );
@@ -922,19 +1057,24 @@ async function processAutoUploadQueue(): Promise<void> {
             contentBlob: base64ToBlob(base64ToSend, mime),
           });
           knownFiles.add(targetName);
+          knownBlocks.add(blockKey);
+          recordUploadedInDriveCache(folderId, item.record);
           autoUploadUploadedCount += 1;
           autoUploadLastAt = new Date().toISOString();
           autoUploadLastError = null;
-        }
 
-        let bucket = pendingManifestRecordsByFolder.get(folderId);
-        if (!bucket) {
-          bucket = { stories: new Map(), records: new Map() };
-          pendingManifestRecordsByFolder.set(folderId, bucket);
+          let bucket = pendingManifestRecordsByFolder.get(folderId);
+          if (!bucket) {
+            bucket = { stories: new Map(), records: new Map() };
+            pendingManifestRecordsByFolder.set(folderId, bucket);
+          }
+          bucket.stories.set(item.story.id, item.story);
+          bucket.records.set(item.record.sceneKey, item.record);
+          scheduleManifestFlush(folderId);
+        } else {
+          // Ensure local cache stays aligned without re-uploading or duplicating manifest entries
+          recordUploadedInDriveCache(folderId, item.record);
         }
-        bucket.stories.set(item.story.id, item.story);
-        bucket.records.set(item.record.sceneKey, item.record);
-        scheduleManifestFlush(folderId);
       } catch (err) {
         if (err instanceof DriveApiError && err.status === 401) {
           clearGoogleAccessToken();
@@ -942,6 +1082,7 @@ async function processAutoUploadQueue(): Promise<void> {
             'Google Drive সেশনের মেয়াদ শেষ। অটো আপলোডের জন্য আবার সাইন-ইন করুন।';
           autoUploadQueue.length = 0;
           queuedKeys.clear();
+          queuedBlockKeys.clear();
           break;
         }
         if (err instanceof DriveApiError && err.status === 403) {
@@ -949,6 +1090,7 @@ async function processAutoUploadQueue(): Promise<void> {
             'এই শেয়ার্ড ফোল্ডারে অটো আপলোডের অনুমতি নেই (শুধু ডাউনলোড মোড)।';
           autoUploadQueue.length = 0;
           queuedKeys.clear();
+          queuedBlockKeys.clear();
           break;
         }
         autoUploadLastError =
@@ -976,9 +1118,17 @@ export function enqueueAutoUploadClipToDrive(
     const prefs = loadGoogleDrivePrefs();
     if (!prefs.autoUploadEnabled) return;
     if (!getGoogleAccessToken()) return;
-    if (queuedKeys.has(record.sceneKey)) return;
+    const blockKey = makeBlockIdentityKey(
+      record.storyId,
+      record.trackId,
+      record.blockIndex
+    );
+    if (queuedKeys.has(record.sceneKey) || queuedBlockKeys.has(blockKey)) return;
+    const folderId = getActiveFolderKeyForDedup();
+    if (isAlreadyUploadedInLocalCache(folderId, record)) return;
 
     queuedKeys.add(record.sceneKey);
+    queuedBlockKeys.add(blockKey);
     autoUploadQueue.push({ record, story, fallbackBase64, mimeType });
     emitAutoUploadStatus();
     void processAutoUploadQueue();

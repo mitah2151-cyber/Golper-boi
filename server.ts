@@ -187,7 +187,8 @@ function isValidAudioBuffer(buf: Buffer, mimeType = 'audio/wav'): boolean {
 function writeServerAudioCache(
   namespace: 'gemini' | 'cartesia',
   hash: string,
-  entry: CachedAudioDiskEntry
+  entry: CachedAudioDiskEntry,
+  overwrite = false
 ): void {
   // Strict provider isolation: only Gemini 3.8, Cartesia Sonic, and Gemini 2.5 audio may be cached on disk
   if (
@@ -197,6 +198,9 @@ function writeServerAudioCache(
     return;
   }
   try {
+    if (!overwrite && readServerAudioCache(namespace, hash)) {
+      return;
+    }
     const decoded = Buffer.from(entry.audioBase64, 'base64');
     if (!isValidAudioBuffer(decoded, entry.mimeType)) {
       return;
@@ -1681,22 +1685,50 @@ async function synthesizeWithGemini25Preview(params: {
     return wavBuf.toString('base64');
   };
 
+  const NEUTRAL_CUE_SET = new Set([
+    'normal',
+    'neutral',
+    'natural',
+    'স্বাভাবিক',
+    'সাধারণ',
+  ]);
+
   const buildInlineEmotionCue = (p: TtsPartInput): string => {
     const pieces: string[] = [];
-    const rawStyle = (p.style || '').trim();
+    let rawStyle = (p.style || '').trim();
+    if (rawStyle.includes('Delivery:')) {
+      rawStyle = rawStyle.slice(rawStyle.indexOf('Delivery:') + 'Delivery:'.length).trim();
+    } else if (/^[A-Za-z0-9 ,.'"\-()]+$/.test(rawStyle) && rawStyle.length > 28) {
+      // Drop verbose English voice-profile boilerplate so it never pollutes the Bengali transcript
+      rawStyle = '';
+    }
     const rawEmotion = (p.emotion || '').trim();
-    if (rawStyle) {
-      pieces.push(rawStyle);
-    } else if (rawEmotion) {
+    const cleanedStyleParts = rawStyle
+      .split(',')
+      .map((s) => s.trim())
+      .filter(
+        (s) =>
+          s &&
+          !NEUTRAL_CUE_SET.has(s.toLowerCase()) &&
+          !(/^[A-Za-z0-9 ,.'"\-()]+$/.test(s) && s.length > 24)
+      );
+    const shortStyle = cleanedStyleParts.slice(0, 2).join(', ');
+    if (shortStyle) {
+      pieces.push(shortStyle);
+    } else if (rawEmotion && !NEUTRAL_CUE_SET.has(rawEmotion.toLowerCase())) {
       pieces.push(rawEmotion);
     }
-    if (rawEmotion && rawStyle && !rawStyle.includes(rawEmotion)) {
+    if (
+      rawEmotion &&
+      !NEUTRAL_CUE_SET.has(rawEmotion.toLowerCase()) &&
+      !pieces.some((x) => x.includes(rawEmotion))
+    ) {
       pieces.push(rawEmotion);
     }
     if (p.intensity === 'high') {
       pieces.push('তীব্র আবেগে');
     } else if (p.intensity === 'low') {
-      pieces.push('নরম স্বরে');
+      pieces.push('খুব নরম স্বরে');
     }
     if (p.pace === 'fast') {
       pieces.push('দ্রুত');
@@ -1711,10 +1743,10 @@ async function synthesizeWithGemini25Preview(params: {
     const transcript = sanitizedParts
       .map((p) => {
         const cue = buildInlineEmotionCue(p);
-        return cue ? `${p.speakerTag}: ${cue}: ${p.text}` : `${p.speakerTag}: ${p.text}`;
+        return cue ? `${p.speakerTag}: (${cue}) ${p.text}` : `${p.speakerTag}: ${p.text}`;
       })
       .join('\n');
-    const promptText = `${langPrefix}Perform the following Bengali audio drama dialogue naturally. Each line may include an emotion/delivery cue directly before the dialogue (e.g. "ফিসফিস করে: ..."). Switch tone immediately to match each line's own cue — NEVER combine styles, and NEVER read the speaker name, emotion cue, or colons aloud. Only speak the actual Bengali dialogue words after the cue. Do not add break tags or extra pauses.\n\n${transcript}`;
+    const promptText = `${langPrefix}Perform this Bengali Sunday-Suspense style audio drama with vivid, deeply expressive human emotion. Stage directions in parentheses like (ফিসফিস করে) show how to act that exact line — shift tone, pitch, breath, and energy immediately per line! NEVER read speaker names or parenthetical directions aloud; speak ONLY the Bengali dialogue.\n\n${transcript}`;
     const response = await ttsAi.models.generateContent({
       model,
       contents: [{ role: 'user', parts: [{ text: promptText }] }],
@@ -1737,28 +1769,25 @@ async function synthesizeWithGemini25Preview(params: {
     return extractWavFromResponse(response);
   }
 
-  // Single-speaker mode: keep each line's emotion right BEFORE that line (never flatten all line styles into one generic style)
+  // Single-speaker mode: vivid short Bengali emotion cue per line (never English boilerplate)
   const primary = sanitizedParts[0];
   const g = resolvePartGender(primary);
   const genderCue =
     g === 'female' ? 'Female character voice. ' : 'Male character voice. ';
   const isSingleLine = sanitizedParts.length === 1;
+  const primaryCue = buildInlineEmotionCue(primary);
   const mergedText = sanitizedParts
     .map((p) => {
       const cue = buildInlineEmotionCue(p);
-      return cue ? `${cue}: ${p.text}` : p.text;
+      return cue ? `(${cue}) ${p.text}` : p.text;
     })
     .join('\n');
-  const singleLineStyle =
-    isSingleLine && buildInlineEmotionCue(primary)
-      ? `Delivery cue: ${buildInlineEmotionCue(primary)}. `
-      : '';
   const safeChunks = splitTextIntoSafeChunks(mergedText, 5500);
   const wavChunks: string[] = [];
   for (const chunkText of safeChunks) {
     const promptText = isSingleLine
-      ? `${langPrefix}${genderCue}${singleLineStyle}Read ONLY the exact Bengali dialogue text aloud naturally with expressive emotion matching the cue before the colon. NEVER read the cue, label, colon, or break tags aloud:\n\n${chunkText}`
-      : `${langPrefix}${genderCue}Perform this Bengali audio drama narration naturally. Each line may begin with its own emotion/delivery cue before a colon (e.g. "ফিসফিস করে: ..."). Shift emotion immediately per line to match that line's cue — NEVER read any cue, label, or colon aloud, and do not add break tags or extra pauses. Speak ONLY the exact Bengali dialogue words:\n\n${chunkText}`;
+      ? `${langPrefix}${genderCue}${primaryCue ? `Emotion & acting: ${primaryCue}. ` : ''}Perform this Bengali audio drama line with rich, natural, deeply expressive emotion matching the mood and words. Speak ONLY the Bengali dialogue — NEVER read parenthetical directions or break tags aloud:\n\n${chunkText}`
+      : `${langPrefix}${genderCue}Perform this Bengali Sunday-Suspense style narration with rich, expressive human emotion. Switch tone, breath, warmth, fear, anger, humor, or sadness immediately to match each line's parenthetical cue like (ফিসফিস করে) — NEVER read the parentheses/cues or break tags aloud. Speak ONLY the exact Bengali dialogue:\n\n${chunkText}`;
     const response = await ttsAi.models.generateContent({
       model,
       contents: [{ role: 'user', parts: [{ text: promptText }] }],
@@ -1850,33 +1879,8 @@ async function synthesizeWithGeminiModel(params: {
       stylePieces.push(`vocal cue: ${validTags.join(', ')}`);
     }
     const actingSegment =
-      stylePieces.length > 0 ? `Acting & emotion: ${stylePieces.join(', ')}. ` : '';
-    return `${langPrefix}${genderCue}Deliver natural, expressive Bengali audio drama emotion strictly matching this line's mood and words. ${actingSegment}If the text begins with an emotion cue before a colon (e.g. "ফিসফিস করে: ..."), act in that tone and NEVER read the cue, colon, speaker name, bracketed tag, break tag, or stage direction aloud. Keep Bengali pronunciation crystal clear and verbatim. Read ONLY the exact spoken dialogue text.`;
-  };
-
-  const buildInlineCueForLine = (p: TtsPartInput): string => {
-    const pieces: string[] = [];
-    const rawStyle = (p.style || '').trim();
-    const rawEmotion = (p.emotion || '').trim();
-    if (rawStyle) {
-      pieces.push(rawStyle);
-    } else if (rawEmotion) {
-      pieces.push(rawEmotion);
-    }
-    if (rawEmotion && rawStyle && !rawStyle.includes(rawEmotion)) {
-      pieces.push(rawEmotion);
-    }
-    if (p.intensity === 'high') {
-      pieces.push('তীব্র আবেগে');
-    } else if (p.intensity === 'low') {
-      pieces.push('নরম স্বরে');
-    }
-    if (p.pace === 'fast') {
-      pieces.push('দ্রুত');
-    } else if (p.pace === 'slow') {
-      pieces.push('ধীরে');
-    }
-    return pieces.join(', ').trim();
+      stylePieces.length > 0 ? `Emotion & acting direction: ${stylePieces.join(', ')}. ` : '';
+    return `${langPrefix}${genderCue}Perform this Bengali audio drama line like an expressive Sunday Suspense voice actor — rich vocal dynamics, real human warmth, tension, humor, whisper, anger, or sorrow strictly matching the words and emotion direction. Never sound flat or robotic. ${actingSegment}Keep Bengali pronunciation crystal clear and verbatim. Speak ONLY the exact dialogue text (never read speaker names, stage directions, or break tags aloud).`;
   };
 
   const formatSpokenTextWithTags = (p: TtsPartInput, cleaned: string): string => {
@@ -1975,22 +1979,17 @@ async function synthesizeWithGeminiModel(params: {
     const interaction = await runInteractionWithTimeout(
       ttsAi.interactions.create({
         model,
-        input: sanitizedParts.map((p) => {
-          const inlineCue = buildInlineCueForLine(p);
-          return {
-            type: 'text' as const,
-            text: inlineCue
-              ? `${p.speakerTag}: ${inlineCue}: ${p.text}`
-              : `${p.speakerTag}: ${p.text}`,
-            annotations: [
-              {
-                type: 'speech_metadata' as const,
-                speaker: p.speakerTag,
-                style: formatStyle(p),
-              },
-            ],
-          };
-        }),
+        input: sanitizedParts.map((p) => ({
+          type: 'text' as const,
+          text: `${p.speakerTag}: ${p.text}`,
+          annotations: [
+            {
+              type: 'speech_metadata' as const,
+              speaker: p.speakerTag,
+              style: formatStyle(p),
+            },
+          ],
+        })),
         response_format: { type: 'audio' },
         generation_config: {
           speech_config: {
@@ -2021,25 +2020,22 @@ async function synthesizeWithGeminiModel(params: {
     return audioBase64;
   }
 
-  // Single-speaker Gemini 3.8 TTS: send per-line text items with each line's own inline cue
-  // and individual speech_metadata.style (NEVER flatten all line styles into one generic style).
+  // Single-speaker Gemini 3.8 TTS: keep spoken Bengali text 100% pure inside input[].text
+  // and deliver rich, distinct emotion per line via individual speech_metadata.style annotations.
   const firstPart = sanitizedParts[0];
   const singleInteraction = await runInteractionWithTimeout(
     ttsAi.interactions.create({
       model,
-      input: sanitizedParts.map((p) => {
-        const inlineCue = buildInlineCueForLine(p);
-        return {
-          type: 'text' as const,
-          text: inlineCue ? `${inlineCue}: ${p.text}` : p.text,
-          annotations: [
-            {
-              type: 'speech_metadata' as const,
-              style: formatStyle(p),
-            },
-          ],
-        };
-      }),
+      input: sanitizedParts.map((p) => ({
+        type: 'text' as const,
+        text: p.text,
+        annotations: [
+          {
+            type: 'speech_metadata' as const,
+            style: formatStyle(p),
+          },
+        ],
+      })),
       response_format: { type: 'audio' },
       generation_config: {
         speech_config: [
@@ -2152,7 +2148,7 @@ async function synthesizeSceneCore(
       mimeType: cartesiaRes.mimeType,
       providerUsed: 'cartesia-sonic',
       createdAt: new Date().toISOString(),
-    });
+    }, forceRegenerate);
     return {
       ...cartesiaRes,
       providerUsed: 'cartesia-sonic',
@@ -2339,7 +2335,7 @@ async function synthesizeSceneCore(
           mimeType: 'audio/wav',
           providerUsed: model,
           createdAt: new Date().toISOString(),
-        });
+        }, forceRegenerate);
         return {
           audioBase64,
           modelUsed: model,
@@ -2407,7 +2403,7 @@ async function synthesizeSceneCore(
         mimeType: cartesiaRes.mimeType,
         providerUsed: 'cartesia-sonic',
         createdAt: new Date().toISOString(),
-      });
+      }, forceRegenerate);
       return {
         ...cartesiaRes,
         providerUsed: 'cartesia-sonic',
@@ -2457,7 +2453,7 @@ async function synthesizeSceneCore(
           mimeType: 'audio/wav',
           providerUsed: candidate.model,
           createdAt: new Date().toISOString(),
-        });
+        }, forceRegenerate);
         return {
           audioBase64,
           modelUsed: candidate.model,

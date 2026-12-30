@@ -444,6 +444,63 @@ export function isValidAudioBytes(bytes: Uint8Array, mimeType = 'audio/wav'): bo
   return bytes.length >= 128;
 }
 
+async function hasStoredAudioFile(filePath: string): Promise<boolean> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const stat = await Filesystem.stat({
+        path: filePath,
+        directory: Directory.Data,
+      });
+      return Number(stat.size ?? 0) >= 64;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const base64 = await loadWebAudioBlob(filePath);
+    return Boolean(base64 && base64.length >= 96);
+  } catch {
+    return false;
+  }
+}
+
+export async function findExistingValidAudioRecord(params: {
+  sceneKey: string;
+  storyId: string;
+  trackId: string;
+  blockIndex: number;
+}): Promise<AudioCacheRecord | null> {
+  const exact = await getAudioCacheRecord(params.sceneKey);
+  if (
+    exact &&
+    isGeminiOrCartesiaModel(exact.modelUsed) &&
+    (await hasStoredAudioFile(exact.filePath))
+  ) {
+    return exact;
+  }
+  try {
+    const storyRecords = await listAudioCacheRecords(params.storyId);
+    const sameBlock = storyRecords
+      .filter(
+        (rec) =>
+          rec.trackId === params.trackId &&
+          rec.blockIndex === params.blockIndex &&
+          isGeminiOrCartesiaModel(rec.modelUsed)
+      )
+      .sort((a, b) =>
+        String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? ''))
+      );
+    for (const rec of sameBlock) {
+      if (await hasStoredAudioFile(rec.filePath)) {
+        return rec;
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  return null;
+}
+
 export async function saveSceneAudioToStorage(params: {
   sceneKey: string;
   storyId: string;
@@ -453,9 +510,24 @@ export async function saveSceneAudioToStorage(params: {
   modelUsed: string;
   base64Wav: string;
   mimeType?: string;
+  overwrite?: boolean;
+  onDuplicateSkipped?: () => void;
 }): Promise<AudioCacheRecord> {
   if (!isGeminiOrCartesiaModel(params.modelUsed)) {
     throw new Error('শুধু Gemini 3.8, Cartesia এবং Gemini 2.5 ভয়েস অফলাইনে সংরক্ষণ করা হয়।');
+  }
+  // Never save a second copy for the same story block unless overwrite is explicitly requested
+  if (!params.overwrite) {
+    const existing = await findExistingValidAudioRecord({
+      sceneKey: params.sceneKey,
+      storyId: params.storyId,
+      trackId: params.trackId,
+      blockIndex: params.blockIndex,
+    });
+    if (existing) {
+      params.onDuplicateSkipped?.();
+      return existing;
+    }
   }
   const mime = params.mimeType ?? 'audio/wav';
   const rawBytes = base64ToUint8Array(params.base64Wav);
@@ -703,11 +775,23 @@ export async function readSceneAudioBase64ForBackup(
 
 export async function restoreSceneAudioFromBackup(
   record: AudioCacheRecord,
-  base64Wav: string
+  base64Wav: string,
+  options?: { overwrite?: boolean }
 ): Promise<boolean> {
   // Enforce strict Gemini/Cartesia-only offline policy on backup restore as well
   if (!isGeminiOrCartesiaModel(record.modelUsed)) {
     return false;
+  }
+  if (!options?.overwrite) {
+    const existing = await findExistingValidAudioRecord({
+      sceneKey: record.sceneKey,
+      storyId: record.storyId,
+      trackId: record.trackId,
+      blockIndex: record.blockIndex,
+    });
+    if (existing) {
+      return false;
+    }
   }
   if (Capacitor.isNativePlatform()) {
     await Filesystem.writeFile({
