@@ -398,7 +398,8 @@ export function AddStoryModal({
             sp,
             effectiveVoice,
             undefined,
-            editingStory.characterDirections
+            editingStory.characterDirections,
+            editingStory.id
           );
           const g =
             locked?.gender ??

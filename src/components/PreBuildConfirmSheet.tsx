@@ -1,8 +1,6 @@
 import { AlertCircle, CheckCircle2, Clock, FileText, Sparkles, X } from 'lucide-react';
-import {
-  formatBengaliDigits,
-  type GenerationEstimate,
-} from '../services/creditSaver';
+import { useUiText } from '../data/i18n';
+import { type GenerationEstimate } from '../services/creditSaver';
 
 interface PreBuildConfirmSheetProps {
   estimate: GenerationEstimate | null;
@@ -15,6 +13,7 @@ export function PreBuildConfirmSheet({
   onConfirm,
   onCancel,
 }: PreBuildConfirmSheetProps) {
+  const { isEn, t, fmtNum } = useUiText();
   if (!estimate) return null;
 
   const hasNothingNew = estimate.pendingLines === 0 && !estimate.forceRegenerate;
@@ -37,16 +36,16 @@ export function PreBuildConfirmSheet({
               id="prebuild-confirm-title"
               className="text-base font-bold text-[var(--gb-text)]"
             >
-              অডিও তৈরির অনুমান
+              {t('অডিও তৈরির অনুমান', 'Audio Generation Estimate')}
             </h2>
             <p className="mt-0.5 truncate text-xs text-[var(--gb-text-muted)]">
-              {estimate.storyTitle} · {formatBengaliDigits(estimate.trackCount)}টি পর্ব
+              {estimate.storyTitle} · {fmtNum(estimate.trackCount)}{isEn ? ' episodes' : 'টি পর্ব'}
             </p>
           </div>
           <button
             type="button"
             onClick={onCancel}
-            aria-label="বাতিল করুন"
+            aria-label={t('বাতিল করুন', 'Cancel')}
             className="inline-flex min-h-[36px] min-w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
           >
             <X className="h-4 w-4" />
@@ -58,26 +57,28 @@ export function PreBuildConfirmSheet({
           <div className="rounded-2xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-3">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--gb-text-muted)]">
               <FileText className="h-3.5 w-3.5 text-[var(--gb-accent)]" />
-              <span>Cartesia ক্রেডিট</span>
+              <span>{t('Cartesia ক্রেডিট', 'Cartesia Credits')}</span>
             </div>
             <p className="mt-1.5 text-lg font-extrabold text-[var(--gb-text)] tabular-nums">
-              {formatBengaliDigits(estimate.pendingChars)} অক্ষর
+              {fmtNum(estimate.pendingChars)} {t('অক্ষর', 'chars')}
             </p>
             <p className="mt-0.5 text-[11px] text-[var(--gb-text-muted)]">
-              নতুন {formatBengaliDigits(estimate.pendingLines)}টি লাইন
+              {isEn
+                ? `${fmtNum(estimate.pendingLines)} new lines`
+                : `নতুন ${fmtNum(estimate.pendingLines)}টি লাইন`}
             </p>
           </div>
 
           <div className="rounded-2xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-3">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--gb-text-muted)]">
               <Clock className="h-3.5 w-3.5 text-[var(--gb-accent)]" />
-              <span>Gemini অনুমান</span>
+              <span>{t('Gemini অনুমান', 'Gemini Estimate')}</span>
             </div>
             <p className="mt-1.5 text-lg font-extrabold text-[var(--gb-text)] tabular-nums">
-              ~{formatBengaliDigits(estimate.estimatedGeminiMinutes)} মিনিট
+              ~{fmtNum(estimate.estimatedGeminiMinutes)} {t('মিনিট', 'min')}
             </p>
             <p className="mt-0.5 text-[11px] text-[var(--gb-text-muted)]">
-              স্বাভাবিক বাংলা গতিতে
+              {t('স্বাভাবিক বাংলা গতিতে', 'At natural narration pace')}
             </p>
           </div>
         </div>
@@ -85,44 +86,48 @@ export function PreBuildConfirmSheet({
         {/* Cache & Engine Info */}
         <div className="mt-3 space-y-2 rounded-2xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3.5 py-2.5 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--gb-text-secondary)]">ইঞ্জিন</span>
+            <span className="text-[var(--gb-text-secondary)]">{t('ইঞ্জিন', 'Engine')}</span>
             <span className="font-bold text-[var(--gb-text)]">
               {estimate.engineLabel}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--gb-text-secondary)]">Gemini রিকোয়েস্ট</span>
+            <span className="text-[var(--gb-text-secondary)]">{t('Gemini রিকোয়েস্ট', 'Gemini Requests')}</span>
             <span className="font-extrabold text-[var(--gb-accent)] tabular-nums">
-              {formatBengaliDigits(estimate.geminiRequestCount)} টি
+              {fmtNum(estimate.geminiRequestCount)}{isEn ? '' : ' টি'}
               {estimate.cachedGeminiChunks > 0 && (
                 <span className="ml-1 font-medium text-[var(--gb-text-muted)]">
-                  (ক্যাশড {formatBengaliDigits(estimate.cachedGeminiChunks)}টি বাদে)
+                  {isEn
+                    ? `(${fmtNum(estimate.cachedGeminiChunks)} cached skipped)`
+                    : `(ক্যাশড ${fmtNum(estimate.cachedGeminiChunks)}টি বাদে)`}
                 </span>
               )}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--gb-text-secondary)]">Gemini মার্জ মোড</span>
+            <span className="text-[var(--gb-text-secondary)]">{t('Gemini মার্জ মোড', 'Gemini Merge Mode')}</span>
             <span className="font-semibold text-[var(--gb-text)] tabular-nums">
               {estimate.geminiMergeEnabled
-                ? `চালু · সর্বোচ্চ ২ স্পিকার · ~${formatBengaliDigits(estimate.geminiChunkMaxChars)} অক্ষর`
-                : 'বন্ধ (লাইন-ভিত্তিক মোড)'}
+                ? isEn
+                  ? `On · max 2 speakers · ~${fmtNum(estimate.geminiChunkMaxChars)} chars`
+                  : `চালু · সর্বোচ্চ ২ স্পিকার · ~${fmtNum(estimate.geminiChunkMaxChars)} অক্ষর`
+                : t('বন্ধ (লাইন-ভিত্তিক মোড)', 'Off (line-by-line mode)')}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--gb-text-secondary)]">মোট লাইন</span>
+            <span className="text-[var(--gb-text-secondary)]">{t('মোট লাইন', 'Total lines')}</span>
             <span className="font-semibold text-[var(--gb-text)] tabular-nums">
-              {formatBengaliDigits(estimate.totalLines)}টি
+              {fmtNum(estimate.totalLines)}{isEn ? '' : 'টি'}
             </span>
           </div>
           {estimate.cachedLines > 0 && (
             <div className="flex items-center justify-between gap-2 text-[var(--gb-success)]">
               <span className="inline-flex items-center gap-1">
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                আগেই সেভ থাকা (ফ্রি)
+                {t('আগেই সেভ থাকা (ফ্রি)', 'Already cached (free)')}
               </span>
               <span className="font-bold tabular-nums">
-                {formatBengaliDigits(estimate.cachedLines)}টি লাইন
+                {fmtNum(estimate.cachedLines)}{isEn ? ' lines' : 'টি লাইন'}
               </span>
             </div>
           )}
@@ -132,14 +137,25 @@ export function PreBuildConfirmSheet({
           <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--gb-success)]/30 bg-[var(--gb-success)]/10 px-3 py-2 text-xs text-[var(--gb-success)]">
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              সব লাইন আগেই ক্যাশ করা আছে। নতুন কোনো ক্রেডিট খরচ হবে না।
+              {t(
+                'সব লাইন আগেই ক্যাশ করা আছে। নতুন কোনো ক্রেডিট খরচ হবে না।',
+                'All lines are already cached. No new credits will be used.'
+              )}
             </span>
           </div>
         ) : (
           <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 py-2 text-[11px] leading-relaxed text-[var(--gb-text-secondary)]">
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--gb-accent)]" />
             <span>
-              বিরতির নীরবতা অ্যাপ নিজেই বসাবে। আপনি <strong>বানাও</strong> না চাপা পর্যন্ত কোনো TTS কল যাবে না।
+              {isEn ? (
+                <>
+                  Silence pauses are inserted by the app. No TTS call is made until you tap <strong>Generate</strong>.
+                </>
+              ) : (
+                <>
+                  বিরতির নীরবতা অ্যাপ নিজেই বসাবে। আপনি <strong>বানাও</strong> না চাপা পর্যন্ত কোনো TTS কল যাবে না।
+                </>
+              )}
             </span>
           </div>
         )}
@@ -150,7 +166,7 @@ export function PreBuildConfirmSheet({
             onClick={onCancel}
             className="gb-btn-press min-h-[42px] flex-1 cursor-pointer rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-4 text-xs font-bold text-[var(--gb-text)]"
           >
-            বাতিল
+            {t('বাতিল', 'Cancel')}
           </button>
           <button
             type="button"
@@ -158,7 +174,11 @@ export function PreBuildConfirmSheet({
             className="gb-btn-press inline-flex min-h-[42px] flex-[1.4] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-4 text-xs font-bold text-[var(--gb-accent-fg)]"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            <span>{hasNothingNew ? 'ক্যাশ থেকে চালাও' : 'বানাও'}</span>
+            <span>
+              {hasNothingNew
+                ? t('ক্যাশ থেকে চালাও', 'Play from cache')
+                : t('বানাও', 'Generate')}
+            </span>
           </button>
         </div>
       </div>

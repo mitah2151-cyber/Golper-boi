@@ -29,7 +29,7 @@ import {
   getEngineDisplayLabel,
   getNextTtsProviderOption,
 } from './services/creditSaver';
-import { getAppStrings } from './data/i18n';
+import { getAppStrings, UiLanguageContext } from './data/i18n';
 import type { UiLanguageCode } from './data/languages';
 import type { AudioStory } from './data/madamTypes';
 import {
@@ -240,6 +240,13 @@ export default function App() {
   } | null>(null);
 
   const strings = useMemo(() => getAppStrings(uiLanguage), [uiLanguage]);
+  const isEn = uiLanguage === 'en';
+  const t = useCallback((bn: string, en: string) => (isEn ? en : bn), [isEn]);
+
+  // Keep <html lang> in sync with selected UI language
+  useEffect(() => {
+    document.documentElement.lang = uiLanguage === 'en' ? 'en' : 'bn';
+  }, [uiLanguage]);
 
   // Keep <html class="dark"> and theme-color meta tag in sync
   useEffect(() => {
@@ -815,6 +822,7 @@ export default function App() {
   const isPlayerTab = activeTab === 'player';
 
   return (
+    <UiLanguageContext.Provider value={uiLanguage}>
     <div
       className={`flex w-full flex-col bg-[var(--gb-bg)] text-[var(--gb-text)] ${
         isPlayerTab ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
@@ -852,7 +860,7 @@ export default function App() {
 
           {/* Center: Desktop inline navigation links */}
           <nav
-            aria-label="প্রধান নেভিগেশন"
+            aria-label={t('প্রধান নেভিগেশন', 'Main navigation')}
             className="hidden items-center gap-1 lg:flex"
           >
             {navItems.map(({ id, label, Icon }) => {
@@ -879,8 +887,16 @@ export default function App() {
           <button
             type="button"
             onClick={handleToggleTheme}
-            title={theme === 'dark' ? 'লাইট থিম' : 'ডার্ক থিম'}
-            aria-label={theme === 'dark' ? 'লাইট থিম চালু করুন' : 'ডার্ক থিম চালু করুন'}
+            title={
+              theme === 'dark'
+                ? t('লাইট থিম', 'Light theme')
+                : t('ডার্ক থিম', 'Dark theme')
+            }
+            aria-label={
+              theme === 'dark'
+                ? t('লাইট থিম চালু করুন', 'Switch to light theme')
+                : t('ডার্ক থিম চালু করুন', 'Switch to dark theme')
+            }
             className="gb-btn-press inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
           >
             {theme === 'dark' ? (
@@ -904,9 +920,13 @@ export default function App() {
                   {player.autoBuildState.activeJobs.length > 1 && (
                     <div className="flex items-center justify-between gap-2">
                       <span className="gb-text-meta font-semibold text-[var(--gb-text-secondary)] tabular-nums">
-                        একসাথে {player.autoBuildState.activeJobs.length}টি গল্পের অডিও তৈরি হচ্ছে
+                        {isEn
+                          ? `Generating audio for ${player.autoBuildState.activeJobs.length} stories`
+                          : `একসাথে ${player.autoBuildState.activeJobs.length}টি গল্পের অডিও তৈরি হচ্ছে`}
                         {player.autoBuildState.queuedStories > 0
-                          ? ` · লাইনে ${player.autoBuildState.queuedStories}টি`
+                          ? isEn
+                            ? ` · ${player.autoBuildState.queuedStories} queued`
+                            : ` · লাইনে ${player.autoBuildState.queuedStories}টি`
                           : ''}
                       </span>
                       <button
@@ -914,7 +934,7 @@ export default function App() {
                         onClick={() => player.cancelAutoBuild()}
                         className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-danger)]"
                       >
-                        সব বাতিল
+                        {t('সব বাতিল', 'Cancel all')}
                       </button>
                     </div>
                   )}
@@ -942,7 +962,9 @@ export default function App() {
                                 : `${job.storyTitle} (${job.completedBlocks}/${job.totalBlocks})`}
                               {singleRow &&
                               player.autoBuildState.queuedStories > 0
-                                ? ` · লাইনে ${player.autoBuildState.queuedStories}টি`
+                                ? isEn
+                                  ? ` · ${player.autoBuildState.queuedStories} queued`
+                                  : ` · লাইনে ${player.autoBuildState.queuedStories}টি`
                                 : ''}
                             </span>
                           </div>
@@ -954,10 +976,10 @@ export default function App() {
                                 ? player.cancelAutoBuild()
                                 : player.cancelAutoBuild(job.storyId)
                             }
-                            aria-label={`${job.storyTitle} বাতিল`}
+                            aria-label={`${job.storyTitle} ${t('বাতিল', 'cancel')}`}
                             className="gb-text-meta shrink-0 cursor-pointer font-semibold text-[var(--gb-danger)]"
                           >
-                            বাতিল
+                            {t('বাতিল', 'Cancel')}
                           </button>
                         </div>
                         {job.totalBlocks > 0 && (
@@ -1005,7 +1027,7 @@ export default function App() {
                           <span className="gb-text-meta min-w-0 flex-1 font-medium text-[var(--gb-danger)]">
                             {job.errorMessage
                               ? `${job.storyTitle}: ${job.errorMessage}`
-                              : `${job.storyTitle}: অডিও তৈরি হয়নি`}
+                              : `${job.storyTitle}: ${t('অডিও তৈরি হয়নি', 'Audio generation failed')}`}
                           </span>
                         </div>
                         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -1022,7 +1044,11 @@ export default function App() {
                               }}
                               className="gb-text-meta gb-btn-press inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--gb-warning,#b45309)] px-2.5 py-1 font-bold text-white"
                             >
-                              <span>পরের মডেলে যান ({nextModel.labelBn})</span>
+                              <span>
+                                {isEn
+                                  ? `Switch model (${nextModel.labelBn})`
+                                  : `পরের মডেলে যান (${nextModel.labelBn})`}
+                              </span>
                             </button>
                           )}
                           <button
@@ -1035,14 +1061,14 @@ export default function App() {
                             className="gb-text-meta gb-btn-press inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 font-bold text-[var(--gb-accent-fg)]"
                           >
                             <RefreshCw className="h-3 w-3" />
-                            <span>আবার চেষ্টা</span>
+                            <span>{t('আবার চেষ্টা', 'Retry')}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => player.dismissAutoBuildNotice()}
                             className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-text-muted)]"
                           >
-                            বন্ধ
+                            {t('বন্ধ', 'Close')}
                           </button>
                         </div>
                       </div>
@@ -1052,7 +1078,9 @@ export default function App() {
               ) : player.autoBuildState.waitingForWifi ? (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="gb-text-meta min-w-0 flex-1 font-medium text-[var(--gb-text)]">
-                    শুধু Wi-Fi চালু থাকায় {player.autoBuildState.queuedStories}টি গল্পের অডিও তৈরি অপেক্ষায় আছে
+                    {isEn
+                      ? `${player.autoBuildState.queuedStories} story builds waiting for Wi-Fi`
+                      : `শুধু Wi-Fi চালু থাকায় ${player.autoBuildState.queuedStories}টি গল্পের অডিও তৈরি অপেক্ষায় আছে`}
                   </span>
                   <div className="flex shrink-0 items-center gap-2">
                     <button
@@ -1060,14 +1088,14 @@ export default function App() {
                       onClick={() => player.continueBuildOnMobileData()}
                       className="gb-text-meta gb-btn-press cursor-pointer rounded-lg bg-[var(--gb-accent)] px-2.5 py-1 font-bold text-[var(--gb-accent-fg)]"
                     >
-                      মোবাইল ডাটাতেই চালান
+                      {t('মোবাইল ডাটাতেই চালান', 'Use mobile data')}
                     </button>
                     <button
                       type="button"
                       onClick={() => player.cancelAutoBuild()}
                       className="gb-text-meta cursor-pointer font-semibold text-[var(--gb-danger)]"
                     >
-                      বাতিল
+                      {t('বাতিল', 'Cancel')}
                     </button>
                   </div>
                 </div>
@@ -1084,7 +1112,7 @@ export default function App() {
                     onClick={() => player.dismissAutoBuildNotice()}
                     className="gb-text-meta shrink-0 cursor-pointer font-semibold text-[var(--gb-text-muted)]"
                   >
-                    বন্ধ
+                    {t('বন্ধ', 'Close')}
                   </button>
                 </div>
               ) : null}
@@ -1117,7 +1145,7 @@ export default function App() {
               onClick={() => setCleanupNotice(null)}
               className="gb-text-meta shrink-0 cursor-pointer font-bold text-[var(--gb-accent)]"
             >
-              বন্ধ
+              {t('বন্ধ', 'Close')}
             </button>
           </div>
         )}
@@ -1342,7 +1370,7 @@ export default function App() {
 
       {/* Mobile Bottom Navigation Bar (hidden on lg+ desktop) */}
       <nav
-        aria-label="প্রধান নেভিগেশন"
+        aria-label={t('প্রধান নেভিগেশন', 'Main navigation')}
         className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--gb-border)] bg-[var(--gb-bg)]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
       >
         <div className="mx-auto grid max-w-lg grid-cols-4">
@@ -1401,5 +1429,6 @@ export default function App() {
         }}
       />
     </div>
+    </UiLanguageContext.Provider>
   );
 }

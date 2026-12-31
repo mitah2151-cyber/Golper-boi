@@ -1,5 +1,6 @@
 import type { AudioStory } from '../data/madamTypes';
 import {
+  extractAudioLangBucket,
   readSceneAudioBase64ForBackup,
   restoreSceneAudioFromBackup,
   uint8ArrayToBase64,
@@ -518,13 +519,20 @@ export async function uploadLocalAudioToDrive(
     : allLocalRecords;
 
   const remoteBlockKeySet = new Set(
-    remoteAudioIndex.map((r) => makeBlockIdentityKey(r.storyId, r.trackId, r.blockIndex))
+    remoteAudioIndex.map((r) =>
+      makeBlockIdentityKey(r.storyId, r.trackId, r.blockIndex, r.sceneKey)
+    )
   );
   const seenBatchBlockKeys = new Set<string>();
   const toUpload: AudioCacheRecord[] = [];
   for (const rec of targetRecords) {
     const fileName = makeDriveClipFileName(rec);
-    const blockKey = makeBlockIdentityKey(rec.storyId, rec.trackId, rec.blockIndex);
+    const blockKey = makeBlockIdentityKey(
+      rec.storyId,
+      rec.trackId,
+      rec.blockIndex,
+      rec.sceneKey
+    );
     if (
       existingByName.has(fileName) ||
       remoteBlockKeySet.has(blockKey) ||
@@ -644,7 +652,9 @@ export async function downloadRemoteAudioFromDrive(
   const localRecords = await listAudioCacheRecords();
   const localKeySet = new Set(localRecords.map((r) => r.sceneKey));
   const localBlockKeySet = new Set(
-    localRecords.map((r) => makeBlockIdentityKey(r.storyId, r.trackId, r.blockIndex))
+    localRecords.map((r) =>
+      makeBlockIdentityKey(r.storyId, r.trackId, r.blockIndex, r.sceneKey)
+    )
   );
   const filesByName = new Map(snapshot.files.map((f) => [f.name, f]));
 
@@ -667,7 +677,12 @@ export async function downloadRemoteAudioFromDrive(
   const toDownload: Array<{ record: AudioCacheRecord; file: DriveFileMeta }> = [];
 
   for (const rec of candidateRecords) {
-    const blockKey = makeBlockIdentityKey(rec.storyId, rec.trackId, rec.blockIndex);
+    const blockKey = makeBlockIdentityKey(
+      rec.storyId,
+      rec.trackId,
+      rec.blockIndex,
+      rec.sceneKey
+    );
     if (localKeySet.has(rec.sceneKey) || localBlockKeySet.has(blockKey)) {
       skippedClips += 1;
       continue;
@@ -753,9 +768,10 @@ const DRIVE_UPLOADED_INDEX_KEY = 'golper_boi_gdrive_uploaded_keys_v1';
 function makeBlockIdentityKey(
   storyId: string,
   trackId: string,
-  blockIndex: number
+  blockIndex: number,
+  sceneKey?: string
 ): string {
-  return `${storyId}::${trackId}::${blockIndex}`;
+  return `${storyId}::${trackId}::${blockIndex}::${extractAudioLangBucket(sceneKey)}`;
 }
 
 function getActiveFolderKeyForDedup(): string | null {
@@ -790,7 +806,8 @@ function isAlreadyUploadedInLocalCache(
   const blockKey = makeBlockIdentityKey(
     record.storyId,
     record.trackId,
-    record.blockIndex
+    record.blockIndex,
+    record.sceneKey
   );
   return (
     (Array.isArray(entry.sceneKeys) && entry.sceneKeys.includes(record.sceneKey)) ||
@@ -809,7 +826,12 @@ function recordUploadedInDriveCache(
     const blockSet = new Set(Array.isArray(prev.blockKeys) ? prev.blockKeys : []);
     sceneSet.add(record.sceneKey);
     blockSet.add(
-      makeBlockIdentityKey(record.storyId, record.trackId, record.blockIndex)
+      makeBlockIdentityKey(
+        record.storyId,
+        record.trackId,
+        record.blockIndex,
+        record.sceneKey
+      )
     );
     map[folderId] = {
       sceneKeys: Array.from(sceneSet).slice(-2000),
@@ -997,7 +1019,8 @@ async function processAutoUploadQueue(): Promise<void> {
       const blockKey = makeBlockIdentityKey(
         item.record.storyId,
         item.record.trackId,
-        item.record.blockIndex
+        item.record.blockIndex,
+        item.record.sceneKey
       );
       queuedKeys.delete(item.record.sceneKey);
       queuedBlockKeys.delete(blockKey);
@@ -1027,7 +1050,12 @@ async function processAutoUploadQueue(): Promise<void> {
               if (Array.isArray(parsed.audioIndex)) {
                 for (const r of parsed.audioIndex) {
                   knownBlocks.add(
-                    makeBlockIdentityKey(r.storyId, r.trackId, r.blockIndex)
+                    makeBlockIdentityKey(
+                      r.storyId,
+                      r.trackId,
+                      r.blockIndex,
+                      r.sceneKey
+                    )
                   );
                 }
               }
@@ -1121,7 +1149,8 @@ export function enqueueAutoUploadClipToDrive(
     const blockKey = makeBlockIdentityKey(
       record.storyId,
       record.trackId,
-      record.blockIndex
+      record.blockIndex,
+      record.sceneKey
     );
     if (queuedKeys.has(record.sceneKey) || queuedBlockKeys.has(blockKey)) return;
     const folderId = getActiveFolderKeyForDedup();

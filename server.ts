@@ -792,8 +792,28 @@ function resolvePartGender(part: TtsPartInput): 'male' | 'female' {
   }
   const v = (part.voiceName || '').trim();
   if (v === 'Kore' || v === 'Zephyr') return 'female';
+  if (v === 'Puck' || v === 'Charon' || v === 'Fenrir') {
+    // Only trust voiceName as male if style/speakerTag doesn't clearly declare female
+    const styleCheck = (part.style || '').toLowerCase();
+    const tagCheck = (part.speakerTag || '').toLowerCase();
+    const styleSaysFemale =
+      /\b(female|woman|girl|lady|madam|heroine)\b/.test(styleCheck) ||
+      /(?:নারী|তরুণী|যুবতী|মহিলা|মেয়ে|মেয়ে|নায়িকা|নায়িকা|ম্যাডাম)/.test(styleCheck);
+    const tagSaysMaleSuffix = /(?:father|dad|brother|husband|son|boy|man|sir)$/.test(tagCheck);
+    const tagSaysFemale =
+      !tagSaysMaleSuffix &&
+      /(?:madam|heroine|mother|mom|sister|wife|daughter|girl|woman|lady|maid|petni|aina|liza|hridi|priya|nabila|kulsum|lover|tuli|sumu)/.test(
+        tagCheck
+      );
+    if (!styleSaysFemale && !tagSaysFemale) return 'male';
+    return 'female';
+  }
   const styleLower = (part.style || '').toLowerCase();
-  if (styleLower.includes('female') || styleLower.includes('woman')) {
+  if (
+    styleLower.includes('female') ||
+    styleLower.includes('woman') ||
+    /(?:নারী|তরুণী|মহিলা|মেয়ে|মেয়ে|নায়িকা|নায়িকা)/.test(styleLower)
+  ) {
     return 'female';
   }
   return 'male';
@@ -1088,16 +1108,19 @@ function detectSourceIso(text: string): string {
 }
 
 const SERVER_ACTING_CUE_REGEX =
-  /(?:ফিসফিস|রাগী|রাগান্বিত|রাগে|শান্ত|নরম|কোমল|কঠোর|গম্ভীর|উত্তেজিত|ভীতু|ভয়ে|ভয়ে|আতঙ্কিত|অবাক|বিস্মিত|দুঃখী|দুঃখে|বেদনা|কাতর|কান্না|কাঁদতে|কাঁদা|হেসে|হাসতে|হাসি|মুচকি|দীর্ঘশ্বাস|চিৎকার|চেঁচিয়ে|চেঁচিয়ে|ধীরে|আস্তে|দ্রুত|জোরে|নীরবতা|নিরবতা|বিরতি|থেমে|আবেগ|স্বাভাবিক|প্রাণবন্ত|কণ্ঠে|স্বরে|ভঙ্গিতে|সুরে|টানে|হাস্যরস|ব্যঙ্গ|whisper|angry|angrily|sad|sadly|laugh|giggle|chuckle|cry|crying|sob|sigh|softly|quietly|calmly|loudly|shout|scream|nervous|scared|shocked|surprised|excited|serious|sarcastic|pause|beat|silence|music|sfx|bgm|tone|voice)/i;
+  /(?:ফিসফিস|রাগী|রাগান্বিত|রাগে|রাগ|ক্ষোভ|শান্ত|নরম|কোমল|কঠোর|কড়া|কড়া|দৃঢ়|দৃঢ়|তীক্ষ্ণ|গম্ভীর|উত্তেজিত|ভীতু|ভয়ে|ভয়ে|আতঙ্কিত|অবাক|বিস্মিত|বিস্ময়|বিস্ময়|আশ্চর্য|দুঃখী|দুঃখে|বেদনা|কাতর|কান্না|কাঁদতে|কাঁদা|কাঁপতে|হাঁপাতে|হেসে|হাসতে|হাসি|হাসিহাসি|মুচকি|দীর্ঘশ্বাস|চিৎকার|চেঁচিয়ে|চেঁচিয়ে|বিড়বিড়|বিড়বিড়|ধীরে|আস্তে|দ্রুত|জোরে|নিচু|উঁচু|মৃদু|হালকা|ভারী|ভাঙা|ভেজা|চাপা|শীতল|উত্তপ্ত|নীরবতা|নিরবতা|বিরতি|থেমে|থামবে|পজ|আবেগ|স্বাভাবিক|প্রাণবন্ত|কণ্ঠে|স্বরে|গলায়|গলায়|ভঙ্গিতে|সুরে|টানে|হাস্যরস|রসিক|ব্যঙ্গ|ঠাট্টা|কৌতুক|ভদ্র|বিনীত|বিনয়ী|বিনয়ী|নম্র|সংযত|অস্পষ্ট|বিরক্ত|থতমত|হতভম্ব|অবিশ্বাস|নির্ভার|আত্মবিশ্বাসী|স্মৃতিকাতর|বিষণ্ণ|বিষণ্ন|স্নেহ|আন্তরিক|অভিমান|ক্লান্ত|লজ্জা|লজ্জিত|বিব্রত|অস্বস্তি|হতাশ|সন্দেহ|উদ্বিগ্ন|ব্যাকুল|রহস্য|সতর্ক|চ্যালেঞ্জ|অনুরোধ|আদেশ|হুমকি|অসহায়|অসহায়|কৌতূহল|অপমান|কষ্ট|মনে\s*মনে|স্বগতোক্তি|ওপাশ\s*থেকে|দূরে\s*থেকে|ব্যাকগ্রাউন্ডে|শব্দ|আওয়াজ|আওয়াজ|দরজা|বৃষ্টি|বজ্রপাত|ফোন|ঘণ্টা|পদধ্বনি|মিউজিক|আবহ|সাউন্ড|এফেক্ট|ইফেক্ট|সিনেমাটিক|ড্রামাটিক|ফেইড|ভয়েস|ভয়েস|ডিরেকশন|অ্যাক্টিং|নির্দেশনা|ন্যারেটর|দৃশ্য\s*পরিবর্তন|whisper|angry|angrily|sad|sadly|laugh|giggle|chuckle|smile|smirk|cry|crying|sob|sigh|softly|quietly|calmly|gentle|tender|loudly|shout|scream|yell|murmur|mutter|gasp|pant|nervous|scared|fear|shocked|surprised|disbelief|confused|awkward|embarrass|excited|serious|firm|stern|sharp|cold|warm|sarcastic|ironic|teasing|playful|amused|humor|confident|tired|plead|warn|threat|command|curious|suspens|mysteri|dramatic|pause|beat|silence|fade|cut|music|sfx|bgm|sound|door|rain|thunder|footsteps|tone|voice|pace|slow|fast|offscreen|voiceover|v\.o\.|o\.s\.)/i;
 
 const LEADING_SPEAKER_PREFIX_REGEX =
-  /^(?:Voice[a-z0-9]{2,10}|Speaker\d{1,4}|Narrator|Heroine|Hero|Madam|Emu|Topu|Tuhin|Abir|Azhar|Aina|Yasir|MotherInLaw|Petni(?:Father|Mother)?|বর্ণনা(?:কারী)?|কথক(?:\s*\([^)]+\))?|নির্দেশনা|ভয়েস\s*নির্দেশনা|দৃশ্য(?:\s*নির্দেশনা)?|অভিনয়(?:\s*নির্দেশনা)?|সাউন্ড|আবহ|মিউজিক|SFX|BGM|NOTE)\s*[:：\-—]\s*/iu;
+  /^(?:\[[^\]]{1,50}\]\s*[:：]\s*|(?:Voice[a-z0-9]{2,10}|Speaker\d{1,4}|Narrator|Heroine|Hero|Madam|Emu|Topu|Tuhin|Abir|Azhar|Aina|Yasir|MotherInLaw|Petni(?:Father|Mother)?|বর্ণনা(?:কারী)?|কথক(?:\s*\([^)]+\))?|নির্দেশনা|ভ[য়েয়]স\s*নির্দেশনা|দৃশ্য(?:\s*নির্দেশনা|পট)?|অভিন[য়েয়](?:\s*নির্দেশনা)?|সাউন্ড(?:\s*ইফেক্ট|\s*এফেক্ট|\s*নির্দেশনা)?|আবহ(?:\s*সংগীত)?|মিউজিক|স্থান|সম[য়েয়]|পটভূমি|উচ্চারণ|নোট|টীকা|বিঃ\s*দ্রঃ?|মুড|টোন|ইমোশন|SFX|BGM|NOTE|SCENE|DIRECTION|AUDIO|PROMPT|RULE)\s*[:：\-—–]\s*)/iu;
+
+const SERVER_META_LINE_REGEX =
+  /^(?:\[\s*(?:AUDIO\s*DRAMA|VOICE\s*CAST|PERFORMANCE\s*RULES?|PRODUCTION|SCRIPT\s*START|SCRIPT\s*END|SFX|BGM|MUSIC|SOUND|PAUSE|SILENCE|SCENE|DIRECTION|NOTE|স্ক্রিপ্ট\s*শুরু|স্ক্রিপ্ট\s*শেষ|ভ[য়েয়]স\s*কাস্ট|নির্দেশনা|দৃশ্য|স্থান|সম[য়েয়]|আবহ|মিউজিক|সাউন্ড|বিরতি|নোট|টীকা)[^\]]*\]|(?:নির্দেশনা|ভ[য়েয়]স\s*নির্দেশনা|অভিন[য়েয়]\s*নির্দেশনা|সাউন্ড(?:\s*নির্দেশনা|\s*ইফেক্ট|\s*এফেক্ট)?|আবহ(?:\s*সংগীত)?|মিউজিক|ব্যাকগ্রাউন্ড(?:\s*মিউজিক)?|দৃশ্যপট|দৃশ্য|স্থান|সম[য়েয়]|পটভূমি|উচ্চারণ|নোট|টীকা|বিঃ\s*দ্রঃ?|বি\.\s*দ্র\.?|SFX|BGM|NOTE|DIRECTION|SCENE|PROMPT|RULE)\s*[:：])/iu;
 
 function sanitizeTextForTts(text: string): string {
   const cleaned = String(text || '')
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line && !/^(?:নির্দেশনা|ভয়েস\s*নির্দেশনা|দৃশ্য\s*নির্দেশনা|SFX|BGM|NOTE)\s*[:：]/iu.test(line))
+    .filter((line) => line && !SERVER_META_LINE_REGEX.test(line))
     .map((line) => {
       let out = line;
       while (LEADING_SPEAKER_PREFIX_REGEX.test(out)) {
@@ -1109,23 +1132,23 @@ function sanitizeTextForTts(text: string): string {
     .replace(/\(\s*চলবে\s*\)/gi, '')
     .replace(/\[\s*পরবর্তী\s+পর্বই\s+শেষ\s+পর্ব\s*\]\.?/gi, '')
     .replace(
-      /\[\s*(?:SFX|BGM|MUSIC|SOUND|PAUSE|BREAK|SILENCE|AMBIENCE|FX|মিউজিক|আবহ|সাউন্ড|বিরতি|নির্দেশনা|দৃশ্য\s*পরিবর্তন|ব্যাকগ্রাউন্ড)[^\]]*\]/gi,
+      /(?:\[\s*(?:SFX|BGM|MUSIC|SOUND|PAUSE|BREAK|SILENCE|AMBIENCE|FX|NOTE|DIRECTION|SCENE|FADE|CUT|মিউজিক|আবহ|সাউন্ড|বিরতি|নীরবতা|নিরবতা|নির্দেশনা|দৃশ্য\s*পরিবর্তন|ব্যাকগ্রাউন্ড|পজ)\s*[:：\-—]?[^\]]*\]|\(\s*(?:SFX|BGM|MUSIC|SOUND|PAUSE|BREAK|SILENCE|AMBIENCE|FX|NOTE|DIRECTION|SCENE|FADE|CUT|মিউজিক|আবহ|সাউন্ড|বিরতি|নীরবতা|নিরবতা|নির্দেশনা|দৃশ্য\s*পরিবর্তন|ব্যাকগ্রাউন্ড|পজ)\s*[:：\-—]?[^)]*\))/gi,
       ' '
     )
     .replace(/<\s*(?:break|pause|silence)[^>]*\/?>/gi, ' ')
-    .replace(/\[([^\[\]]{1,60})\]/g, (_full, inner: string) => {
+    .replace(/\[([^\[\]]{1,80})\]/g, (_full, inner: string) => {
       const tr = inner.trim();
       if (!tr) return ' ';
       if (/^(?:সুরা|সূরা|আয়াত|আয়াত|হাদিস)/i.test(tr)) return ' ';
-      if (SERVER_ACTING_CUE_REGEX.test(tr) || tr.split(/\s+/).length <= 5) {
+      if (SERVER_ACTING_CUE_REGEX.test(tr) || tr.split(/\s+/).length <= 6) {
         return ' ';
       }
       return tr;
     })
-    .replace(/\(([^()]{1,60})\)/g, (full, inner: string) => {
+    .replace(/\(([^()]{1,80})\)/g, (full, inner: string) => {
       const tr = inner.trim();
       if (!tr) return ' ';
-      if (/^(?:চলবে|সমাপ্ত|OCR)/i.test(tr) || SERVER_ACTING_CUE_REGEX.test(tr)) {
+      if (/^(?:চলবে|সমাপ্ত|ইতি|OCR|SFX|BGM|NOTE|বিরতি|পজ)/i.test(tr) || SERVER_ACTING_CUE_REGEX.test(tr)) {
         return ' ';
       }
       return full;
@@ -1738,15 +1761,32 @@ async function synthesizeWithGemini25Preview(params: {
     return pieces.join(', ').trim();
   };
 
+  const speakerGenderNotes = uniqueSpeakers
+    .map((sp) => {
+      const samplePart = sanitizedParts.find((p) => p.speakerTag === sp.speakerTag);
+      const spGender =
+        getGeminiVoiceGender(sp.voiceName) ??
+        (samplePart ? resolvePartGender(samplePart) : 'male');
+      return `- ${sp.speakerTag}: ${spGender === 'female' ? 'Female voice' : 'Male voice'} (${sp.voiceName})`;
+    })
+    .join('\n');
+
   // Multi-speaker mode (2 speakers, safe length under 5500 chars)
+  // Keep #### TRANSCRIPT 100% pure spoken dialogue — put ALL acting/emotion/gender notes above it
+  // so Gemini 2.5 Preview NEVER reads stage directions aloud.
   if (uniqueSpeakers.length === 2 && totalChars <= 5500) {
-    const transcript = sanitizedParts
-      .map((p) => {
+    const lineNotes = sanitizedParts
+      .map((p, idx) => {
         const cue = buildInlineEmotionCue(p);
-        return cue ? `${p.speakerTag}: (${cue}) ${p.text}` : `${p.speakerTag}: ${p.text}`;
+        return cue ? `  - Line ${idx + 1} (${p.speakerTag}): ${cue}` : '';
       })
+      .filter(Boolean)
       .join('\n');
-    const promptText = `${langPrefix}Perform this Bengali Sunday-Suspense style audio drama with vivid, deeply expressive human emotion. Stage directions in parentheses like (ফিসফিস করে) show how to act that exact line — shift tone, pitch, breath, and energy immediately per line! NEVER read speaker names or parenthetical directions aloud; speak ONLY the Bengali dialogue.\n\n${transcript}`;
+    const transcript = sanitizedParts
+      .map((p) => `${p.speakerTag}: ${p.text}`)
+      .join('\n');
+    const notesBlock = lineNotes ? `Per-line acting & emotion:\n${lineNotes}\n` : '';
+    const promptText = `# AUDIO PROFILE & DIRECTOR'S NOTES\n${langPrefix}Perform this Bengali Sunday-Suspense style audio drama with vivid, deeply expressive human emotion.\nVoice cast (strictly keep each speaker's gender and voice identity):\n${speakerGenderNotes}\n${notesBlock}CRITICAL RULE: Speak ONLY the exact dialogue after each speaker's colon under #### TRANSCRIPT. NEVER read speaker names, "Line N", notes, directions, parentheses, or tags aloud.\n\n#### TRANSCRIPT\n${transcript}`;
     const response = await ttsAi.models.generateContent({
       model,
       contents: [{ role: 'user', parts: [{ text: promptText }] }],
@@ -1769,25 +1809,29 @@ async function synthesizeWithGemini25Preview(params: {
     return extractWavFromResponse(response);
   }
 
-  // Single-speaker mode: vivid short Bengali emotion cue per line (never English boilerplate)
+  // Single-speaker mode: keep #### TRANSCRIPT 100% pure spoken text (zero parenthetical cues inside dialogue!)
   const primary = sanitizedParts[0];
-  const g = resolvePartGender(primary);
+  const g = getGeminiVoiceGender(primary.voiceName) ?? resolvePartGender(primary);
   const genderCue =
     g === 'female' ? 'Female character voice. ' : 'Male character voice. ';
   const isSingleLine = sanitizedParts.length === 1;
   const primaryCue = buildInlineEmotionCue(primary);
-  const mergedText = sanitizedParts
-    .map((p) => {
-      const cue = buildInlineEmotionCue(p);
-      return cue ? `(${cue}) ${p.text}` : p.text;
-    })
-    .join('\n');
+  const lineNotes = !isSingleLine
+    ? sanitizedParts
+        .map((p, idx) => {
+          const cue = buildInlineEmotionCue(p);
+          return cue ? `  - Line ${idx + 1}: ${cue}` : '';
+        })
+        .filter(Boolean)
+        .join('\n')
+    : '';
+  const mergedText = sanitizedParts.map((p) => p.text).join('\n');
   const safeChunks = splitTextIntoSafeChunks(mergedText, 5500);
   const wavChunks: string[] = [];
   for (const chunkText of safeChunks) {
     const promptText = isSingleLine
-      ? `${langPrefix}${genderCue}${primaryCue ? `Emotion & acting: ${primaryCue}. ` : ''}Perform this Bengali audio drama line with rich, natural, deeply expressive emotion matching the mood and words. Speak ONLY the Bengali dialogue — NEVER read parenthetical directions or break tags aloud:\n\n${chunkText}`
-      : `${langPrefix}${genderCue}Perform this Bengali Sunday-Suspense style narration with rich, expressive human emotion. Switch tone, breath, warmth, fear, anger, humor, or sadness immediately to match each line's parenthetical cue like (ফিসফিস করে) — NEVER read the parentheses/cues or break tags aloud. Speak ONLY the exact Bengali dialogue:\n\n${chunkText}`;
+      ? `# DIRECTOR'S NOTES\n${langPrefix}${genderCue}${primaryCue ? `Emotion & acting: ${primaryCue}. ` : ''}Perform this Bengali audio drama line with rich, natural, deeply expressive emotion matching the mood and words.\nCRITICAL RULE: Speak ONLY the exact Bengali dialogue under #### TRANSCRIPT. NEVER read notes, labels, directions, or break tags aloud.\n\n#### TRANSCRIPT\n${chunkText}`
+      : `# DIRECTOR'S NOTES\n${langPrefix}${genderCue}Perform this Bengali Sunday-Suspense style narration with rich, expressive human emotion, shifting tone, breath, warmth, fear, anger, humor, or sadness per line.\n${lineNotes ? `Per-line acting & emotion:\n${lineNotes}\n` : ''}CRITICAL RULE: Speak ONLY the exact Bengali text under #### TRANSCRIPT. NEVER read "Line N", notes, directions, parentheses, or break tags aloud.\n\n#### TRANSCRIPT\n${chunkText}`;
     const response = await ttsAi.models.generateContent({
       model,
       contents: [{ role: 'user', parts: [{ text: promptText }] }],
@@ -1953,7 +1997,7 @@ async function synthesizeWithGeminiModel(params: {
         ? 'bn-BD'
         : 'en-US';
 
-  const geminiCallTimeoutMs = model === 'gemini-3.8-flash-lite-tts' ? 18_000 : 25_000;
+  const geminiCallTimeoutMs = model === 'gemini-3.8-flash-lite-tts' ? 45_000 : 60_000;
   const runInteractionWithTimeout = async <T>(p: Promise<T>): Promise<T> => {
     let tid: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -2022,47 +2066,74 @@ async function synthesizeWithGeminiModel(params: {
 
   // Single-speaker Gemini 3.8 TTS: keep spoken Bengali text 100% pure inside input[].text
   // and deliver rich, distinct emotion per line via individual speech_metadata.style annotations.
-  const firstPart = sanitizedParts[0];
-  const singleInteraction = await runInteractionWithTimeout(
-    ttsAi.interactions.create({
-      model,
-      input: sanitizedParts.map((p) => ({
-        type: 'text' as const,
-        text: p.text,
-        annotations: [
-          {
-            type: 'speech_metadata' as const,
-            style: formatStyle(p),
-          },
-        ],
-      })),
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [
-          {
-            language: normalizedLang,
-            voice: firstPart.voiceName,
-          },
-        ],
-      },
-      store: false,
-    })
-  );
-  const singleChunkBase64 = singleInteraction?.output_audio?.data;
-  if (!singleChunkBase64) {
-    throw Object.assign(new Error(`No audio data returned from ${model}`), {
-      status: 502,
-      errorCode: 'invalid_audio_response',
-    });
+  // CRITICAL: If multiple speakers exist on a model that does NOT support multi-speaker (e.g.
+  // gemini-3.8-flash-lite-tts), NEVER speak all lines with the first speaker's voice — synthesize
+  // each consecutive same-(speaker, voice) turn with its own exact voice and merge cleanly!
+  const synthesizeSingleVoiceGroup = async (
+    groupParts: TtsPartInput[],
+    voiceName: string
+  ): Promise<string> => {
+    const singleInteraction = await runInteractionWithTimeout(
+      ttsAi.interactions.create({
+        model,
+        input: groupParts.map((p) => ({
+          type: 'text' as const,
+          text: p.text,
+          annotations: [
+            {
+              type: 'speech_metadata' as const,
+              style: formatStyle(p),
+            },
+          ],
+        })),
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: normalizedLang,
+              voice: voiceName,
+            },
+          ],
+        },
+        store: false,
+      })
+    );
+    const chunkBase64 = singleInteraction?.output_audio?.data;
+    if (!chunkBase64) {
+      throw Object.assign(new Error(`No audio data returned from ${model}`), {
+        status: 502,
+        errorCode: 'invalid_audio_response',
+      });
+    }
+    const decoded = Buffer.from(chunkBase64, 'base64');
+    if (!isValidAudioBuffer(decoded, 'audio/wav')) {
+      throw Object.assign(new Error(`Invalid WAV audio returned from ${model}`), {
+        status: 502,
+        errorCode: 'invalid_audio_response',
+      });
+    }
+    return chunkBase64;
+  };
+
+  if (effectiveSpeakers.length <= 1) {
+    return synthesizeSingleVoiceGroup(sanitizedParts, sanitizedParts[0].voiceName);
   }
-  const singleDecoded = Buffer.from(singleChunkBase64, 'base64');
-  if (!isValidAudioBuffer(singleDecoded, 'audio/wav')) {
-    throw Object.assign(new Error(`Invalid WAV audio returned from ${model}`), {
-      status: 502,
-      errorCode: 'invalid_audio_response',
-    });
+
+  // Group consecutive turns that share the exact same voiceName so each speaker strictly keeps their own gender & voice
+  const speakerTurnGroups: Array<{ voiceName: string; parts: TtsPartInput[] }> = [];
+  for (const part of sanitizedParts) {
+    const prev = speakerTurnGroups[speakerTurnGroups.length - 1];
+    if (prev && prev.voiceName === part.voiceName) {
+      prev.parts.push(part);
+    } else {
+      speakerTurnGroups.push({ voiceName: part.voiceName, parts: [part] });
+    }
   }
-  return singleChunkBase64;
+  const turnWavChunks: string[] = [];
+  for (const grp of speakerTurnGroups) {
+    turnWavChunks.push(await synthesizeSingleVoiceGroup(grp.parts, grp.voiceName));
+  }
+  return mergeWavBase64Server(turnWavChunks);
 }
 
 const geminiModelCooldownUntil = new Map<string, number>();
@@ -3093,7 +3164,9 @@ STRICT RULES:
    - "style": concise natural Bengali or simple English acting directive for speech_metadata.style (e.g. "রাগে কাঁপা গলায়, দ্রুত" or "softly nostalgic, slow pause"). Keep it concise and pronunciation-safe.
    - "inlineTags": 0–2 optional tags ONLY when genuinely fitting from [${ALLOWED_INLINE_TAGS.join(', ')}].
    - DO NOT insert any break tags, pause tags, or silence instructions in "text" or "style". Pauses are inserted automatically by the app after synthesis.
-4. In "characterStyles", suggest a distinct Gemini voice from [${ALLOWED_VOICES.join(', ')}] and a concise default acting style for each character. ALWAYS keep the narrator's voice distinct from the primary characters.`;
+4. In "characterStyles", suggest a distinct Gemini voice from [${ALLOWED_VOICES.join(', ')}] and a concise default acting style for each character. ALWAYS keep the narrator's voice distinct from the primary characters.
+5. CRITICAL GENDER RULE: Female voices are ONLY "Kore" and "Zephyr". Male voices are ONLY "Puck", "Charon", and "Fenrir". NEVER assign a male voice to a female character or a female voice to a male character! Respect each character's gender in existingCharacters.
+6. NEVER put stage directions, SFX cues, or speaker labels inside "text" — keep "text" strictly pure spoken dialogue/narration.`;
 
       const userPayload =
         inputCues.length > 0
@@ -3183,13 +3256,34 @@ STRICT RULES:
 
       const safeCharStyles = (
         Array.isArray(parsed.characterStyles) ? parsed.characterStyles : []
-      ).map((cs) => ({
-        speaker: String(cs.speaker || '').trim(),
-        suggestedVoice: ALLOWED_VOICES.includes(cs.suggestedVoice)
+      ).map((cs) => {
+        const speakerName = String(cs.speaker || '').trim();
+        const existingMatch = charList.find(
+          (c) => c.speaker.toLowerCase() === speakerName.toLowerCase()
+        );
+        const suggested = ALLOWED_VOICES.includes(cs.suggestedVoice)
           ? cs.suggestedVoice
-          : 'Puck',
-        defaultStyle: String(cs.defaultStyle || '').trim().slice(0, 160),
-      }));
+          : undefined;
+        const expectedGender = existingMatch?.gender;
+        let finalVoice = suggested ?? existingMatch?.prebuiltVoice ?? 'Puck';
+        if (expectedGender) {
+          const suggestedGender = getGeminiVoiceGender(finalVoice);
+          if (suggestedGender !== expectedGender) {
+            finalVoice =
+              existingMatch?.prebuiltVoice &&
+              getGeminiVoiceGender(existingMatch.prebuiltVoice) === expectedGender
+                ? existingMatch.prebuiltVoice
+                : expectedGender === 'female'
+                  ? 'Kore'
+                  : 'Puck';
+          }
+        }
+        return {
+          speaker: speakerName,
+          suggestedVoice: finalVoice,
+          defaultStyle: String(cs.defaultStyle || '').trim().slice(0, 160),
+        };
+      });
 
       res.json({
         lines: safeLines,

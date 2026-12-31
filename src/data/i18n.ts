@@ -1,4 +1,30 @@
+import { createContext, useContext } from 'react';
 import type { UiLanguageCode } from './languages';
+
+export const UiLanguageContext = createContext<UiLanguageCode>('bn');
+
+export function useUiLanguage(): UiLanguageCode {
+  return useContext(UiLanguageContext);
+}
+
+export function useUiText() {
+  const uiLanguage = useContext(UiLanguageContext);
+  const isEn = uiLanguage === 'en';
+  const t = (bn: string, en: string): string => (isEn ? en : bn);
+  const fmtNum = (n: number): string => {
+    const s = String(n);
+    if (isEn) return s;
+    const bnDigits = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+    return s.replace(/[0-9]/g, (d) => bnDigits[Number(d)] ?? d);
+  };
+  return {
+    uiLanguage,
+    isEn,
+    t,
+    fmtNum,
+    strings: getAppStrings(uiLanguage),
+  };
+}
 
 export interface AppStrings {
   appName: string;
@@ -155,12 +181,12 @@ const EN_STRINGS: AppStrings = {
   openSettingsKey: 'Settings / Voice',
   prevPart: 'Prev Part',
   nextPart: 'Next Part',
-  settingsTitle: 'Settings & Language (বাংলা / English)',
+  settingsTitle: 'Settings & Language',
   settingsSubtitle:
     'Control built-in Gemini API, Bengali & English audio dubbing, and offline storage',
   uiLanguageTitle: 'Interface Language',
   uiLanguageDesc: 'Switch between বাংলা and English immediately',
-  audioLanguageTitle: 'Audio Language (বাংলা / English)',
+  audioLanguageTitle: 'Audio Language',
   audioLanguageDesc:
     'Auto keeps the original story language; selecting Bengali or English translates, dubs, and saves offline automatically',
   voiceEngineTitle: 'Voice Engine Mode',

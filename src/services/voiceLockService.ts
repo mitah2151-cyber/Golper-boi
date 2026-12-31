@@ -293,7 +293,8 @@ export function ensureStoryVoiceLocks(
       speaker,
       effectiveVoice,
       undefined,
-      story.characterDirections
+      story.characterDirections,
+      story.id
     );
     const inferredGender: SpeakerGender =
       existing?.gender ??

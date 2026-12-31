@@ -188,7 +188,14 @@ export async function downloadStoryAudioOfflineBatch(params: {
   }> = [];
 
   for (const track of story.tracks) {
-    const blocks = buildTrackSceneBlocks(track, story.defaultVoice);
+    const blocks = buildTrackSceneBlocks(
+      track,
+      story.defaultVoice,
+      story.characterDirections,
+      undefined,
+      undefined,
+      story.id
+    );
     for (const block of blocks) {
       const sceneKey = buildSceneCacheKey(block.id, expressive, audioLanguage);
       const parts: Array<{
@@ -200,7 +207,13 @@ export async function downloadStoryAudioOfflineBatch(params: {
       }> = [];
 
       for (const cue of block.cues) {
-        const profile = resolveVoiceForSpeaker(cue.speaker, story.defaultVoice);
+        const profile = resolveVoiceForSpeaker(
+          cue.speaker,
+          story.defaultVoice,
+          undefined,
+          story.characterDirections,
+          story.id
+        );
         const speakerTag = toSafeTag(cue.speaker);
         const style = `${profile.styleDirective}. Delivery: ${cue.delivery}`;
         const prev = parts[parts.length - 1];

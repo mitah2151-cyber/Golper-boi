@@ -1,5 +1,6 @@
 import { BookOpen, Loader2, Pause, Play } from 'lucide-react';
 import { useMemo } from 'react';
+import { useUiText } from '../data/i18n';
 import type { AudioStory, StoryTrack } from '../data/madamTypes';
 import { getStoryTheme } from '../utils/storyThemes';
 
@@ -21,11 +22,12 @@ export function MiniPlayer({
   onTogglePlayPause,
 }: MiniPlayerProps) {
   const theme = useMemo(() => getStoryTheme(story), [story]);
+  const { t } = useUiText();
 
   return (
     <div
       role="region"
-      aria-label="চলতি গল্প"
+      aria-label={t('চলতি গল্প', 'Now playing')}
       className="fixed inset-x-0 bottom-[calc(60px+env(safe-area-inset-bottom))] z-30 border-t border-[var(--gb-border)] bg-[var(--gb-surface)]/95 px-4 py-2.5 backdrop-blur-md lg:bottom-4 lg:left-1/2 lg:right-auto lg:w-full lg:max-w-lg lg:-translate-x-1/2 lg:rounded-2xl lg:border lg:shadow-[var(--gb-shadow)]"
     >
       <div className="mx-auto flex max-w-lg items-center gap-3">
@@ -58,7 +60,7 @@ export function MiniPlayer({
               {story.title}
             </p>
             <p className="gb-text-meta truncate text-[var(--gb-text-muted)]">
-              {track?.title ?? (isPlaying ? 'চলছে...' : 'বিরতি')}
+              {track?.title ?? (isPlaying ? t('চলছে...', 'Playing...') : t('বিরতি', 'Paused'))}
             </p>
           </div>
         </button>
@@ -66,7 +68,7 @@ export function MiniPlayer({
         <button
           type="button"
           onClick={onTogglePlayPause}
-          aria-label={isPlaying ? 'বিরতি' : 'চালু করুন'}
+          aria-label={isPlaying ? t('বিরতি', 'Pause') : t('চালু করুন', 'Play')}
           className="gb-btn-press inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]"
         >
           {isLoading ? (

@@ -188,30 +188,53 @@ export function EmotionDirectorEditor({
 
       onUpdateTrackCues(track.id, nextCues);
 
-      // Update character default styles while preserving distinct narrator voice
+      // Update character default styles while preserving distinct narrator voice & strict gender matching
       if (result.characterStyles.length > 0) {
         const nextChars = [...characters];
+        const isFemVoice = (v: string) => v === 'Kore' || v === 'Zephyr';
         for (const cs of result.characterStyles) {
           const existingIdx = nextChars.findIndex(
             (ch) => ch.speaker.trim() === cs.speaker.trim()
           );
+          const validSuggested = GEMINI_VOICE_CHOICES.includes(cs.suggestedVoice)
+            ? cs.suggestedVoice
+            : undefined;
           if (existingIdx >= 0) {
+            const existingChar = nextChars[existingIdx];
+            const knownGender =
+              existingChar.gender ??
+              (existingChar.prebuiltVoice
+                ? isFemVoice(existingChar.prebuiltVoice)
+                  ? 'female'
+                  : 'male'
+                : undefined);
+            const genderMatchesSuggestion =
+              validSuggested &&
+              (!knownGender ||
+                (isFemVoice(validSuggested) ? 'female' : 'male') === knownGender);
+            const safeVoice =
+              existingChar.prebuiltVoice ??
+              (genderMatchesSuggestion
+                ? validSuggested
+                : knownGender === 'female'
+                  ? 'Kore'
+                  : knownGender === 'male'
+                    ? 'Puck'
+                    : validSuggested);
             nextChars[existingIdx] = {
-              ...nextChars[existingIdx],
-              defaultStyle:
-                cs.defaultStyle || nextChars[existingIdx].defaultStyle,
-              prebuiltVoice:
-                nextChars[existingIdx].prebuiltVoice ||
-                (GEMINI_VOICE_CHOICES.includes(cs.suggestedVoice)
-                  ? cs.suggestedVoice
-                  : undefined),
+              ...existingChar,
+              gender:
+                knownGender ??
+                (safeVoice ? (isFemVoice(safeVoice) ? 'female' : 'male') : undefined),
+              defaultStyle: cs.defaultStyle || existingChar.defaultStyle,
+              prebuiltVoice: safeVoice,
             };
           } else if (cs.speaker.trim()) {
+            const voiceToUse = validSuggested ?? 'Puck';
             nextChars.push({
               speaker: cs.speaker.trim(),
-              prebuiltVoice: GEMINI_VOICE_CHOICES.includes(cs.suggestedVoice)
-                ? cs.suggestedVoice
-                : 'Puck',
+              gender: isFemVoice(voiceToUse) ? 'female' : 'male',
+              prebuiltVoice: voiceToUse,
               direction: cs.defaultStyle || '',
               defaultStyle: cs.defaultStyle || '',
             });

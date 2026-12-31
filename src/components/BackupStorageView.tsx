@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { type ChangeEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppStrings } from '../data/i18n';
+import { useUiText, type AppStrings } from '../data/i18n';
 import type { AudioLanguageCode } from '../data/languages';
 import type { AudioStory } from '../data/madamTypes';
 import { invalidateServerCacheForStoryTracks } from '../hooks/useAudioDramaPlayer';
@@ -138,6 +138,7 @@ export function BackupStorageView({
   onRefreshData,
   onResetActiveAudio,
 }: BackupStorageViewProps) {
+  const { isEn, t } = useUiText();
   const [openSection, setOpenSection] = useState<StorageSection | null>(null);
   const [selectedDownloadStoryId, setSelectedDownloadStoryId] = useState<string>(
     stories[0]?.id ?? ''
@@ -610,7 +611,7 @@ export function BackupStorageView({
   return (
     <section className="mx-auto max-w-2xl space-y-6">
       <h1 className="gb-text-title font-serif font-bold text-[var(--gb-text)]">
-        স্টোরেজ
+        {t('স্টোরেজ', 'Storage')}
       </h1>
 
       {/* Minimal Numeric Summary */}
@@ -619,20 +620,20 @@ export function BackupStorageView({
           <p className="gb-text-title font-bold text-[var(--gb-text)] tabular-nums">
             {stories.length}
           </p>
-          <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">গল্প</p>
+          <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">{t('গল্প', 'Stories')}</p>
         </div>
         <div>
           <p className="gb-text-title font-bold text-[var(--gb-text)] tabular-nums">
             {totalClips}
           </p>
-          <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">ক্লিপ</p>
+          <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">{t('ক্লিপ', 'Clips')}</p>
         </div>
         <div>
           <p className="gb-text-title font-bold text-[var(--gb-accent)] tabular-nums">
             {formatBytesBn(totalBytes)}
           </p>
           <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
-            ব্যবহৃত
+            {t('ব্যবহৃত', 'Used')}
           </p>
         </div>
       </div>
@@ -642,7 +643,7 @@ export function BackupStorageView({
         <div className="flex items-center gap-2">
           <BarChart3 className="h-4 w-4 text-[var(--gb-accent)]" />
           <h2 className="gb-text-body font-bold text-[var(--gb-text)]">
-            শোনার পরিসংখ্যান
+            {t('শোনার পরিসংখ্যান', 'Listening Stats')}
           </h2>
         </div>
         <div className="grid grid-cols-3 divide-x divide-[var(--gb-border)] rounded-xl bg-[var(--gb-surface-alt)]/60 py-3 text-center">
@@ -651,7 +652,7 @@ export function BackupStorageView({
               {listenSummary.todayMinutes}
             </p>
             <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
-              আজ (মিনিট)
+              {t('আজ (মিনিট)', 'Today (min)')}
             </p>
           </div>
           <div>
@@ -659,7 +660,7 @@ export function BackupStorageView({
               {listenSummary.weekMinutes}
             </p>
             <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
-              এই সপ্তাহে
+              {t('এই সপ্তাহে', 'This week')}
             </p>
           </div>
           <div>
@@ -667,7 +668,7 @@ export function BackupStorageView({
               {listenSummary.totalMinutes}
             </p>
             <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
-              মোট মিনিট
+              {t('মোট মিনিট', 'Total min')}
             </p>
           </div>
         </div>
@@ -680,7 +681,7 @@ export function BackupStorageView({
                     {row.title}
                   </span>
                   <span className="gb-text-meta shrink-0 font-semibold text-[var(--gb-accent)] tabular-nums">
-                    {row.completed ? 'শেষ ১০০%' : `${row.pct}%`}
+                    {row.completed ? t('শেষ ১০০%', 'Done 100%') : `${row.pct}%`}
                   </span>
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--gb-surface-alt)]">
@@ -778,10 +779,13 @@ export function BackupStorageView({
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="gb-text-body font-bold text-[var(--gb-text)]">
-              অটো ব্যাকআপ (ফোল্ডার)
+              {t('অটো ব্যাকআপ (ফোল্ডার)', 'Auto Backup (Folder)')}
             </h2>
             <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
-              নতুন অডিও তৈরি ও অ্যাপ ব্যাকগ্রাউন্ডে গেলে স্বয়ংক্রিয়ভাবে সেভ হয় (API Key ছাড়া)
+              {t(
+                'নতুন অডিও তৈরি ও অ্যাপ ব্যাকগ্রাউন্ডে গেলে স্বয়ংক্রিয়ভাবে সেভ হয় (API Key ছাড়া)',
+                'Saves automatically when new audio is created or app goes to background (no API keys)'
+              )}
             </p>
           </div>
           <button
@@ -794,27 +798,31 @@ export function BackupStorageView({
                 : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
             }`}
           >
-            {backupMeta.enabled ? 'চালু' : 'বন্ধ'}
+            {backupMeta.enabled ? t('চালু', 'On') : t('বন্ধ', 'Off')}
           </button>
         </div>
 
         <div className="space-y-1.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]/60 px-3.5 py-3">
           <p className="gb-text-meta text-[var(--gb-text)]">
-            <span className="text-[var(--gb-text-muted)]">শেষ ব্যাকআপ: </span>
+            <span className="text-[var(--gb-text-muted)]">{t('শেষ ব্যাকআপ: ', 'Last backup: ')}</span>
             <span className="font-semibold tabular-nums">
-              {formatBackupTimestampBn(backupMeta.lastBackupAt)}
+              {isEn
+                ? backupMeta.lastBackupAt
+                  ? new Date(backupMeta.lastBackupAt).toLocaleString()
+                  : 'Never'
+                : formatBackupTimestampBn(backupMeta.lastBackupAt)}
             </span>
           </p>
           <p className="gb-text-meta break-words text-[var(--gb-text)]">
-            <span className="text-[var(--gb-text-muted)]">ফোল্ডার: </span>
+            <span className="text-[var(--gb-text-muted)]">{t('ফোল্ডার: ', 'Folder: ')}</span>
             <span className="font-semibold">
-              {backupMeta.folderName ?? 'এখনো বাছাই করা হয়নি'}
+              {backupMeta.folderName ?? t('এখনো বাছাই করা হয়নি', 'Not selected yet')}
             </span>
           </p>
           <p className="gb-text-meta text-[var(--gb-text)]">
-            <span className="text-[var(--gb-text-muted)]">সেভ হওয়া ফাইল: </span>
+            <span className="text-[var(--gb-text-muted)]">{t('সেভ হওয়া ফাইল: ', 'Saved files: ')}</span>
             <span className="font-semibold tabular-nums">
-              {backupMeta.lastSavedFileCount}টি
+              {backupMeta.lastSavedFileCount}{isEn ? '' : 'টি'}
             </span>
           </p>
         </div>
@@ -871,7 +879,7 @@ export function BackupStorageView({
             ) : (
               <HardDriveUpload className="h-4 w-4" />
             )}
-            <span>এখনই ব্যাকআপ</span>
+            <span>{t('এখনই ব্যাকআপ', 'Back up now')}</span>
           </button>
 
           <button
@@ -881,7 +889,11 @@ export function BackupStorageView({
             className="gb-text-meta gb-btn-press inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)] disabled:opacity-50"
           >
             <FolderOpen className="h-4 w-4 text-[var(--gb-accent)]" />
-            <span>{backupMeta.folderUri ? 'ফোল্ডার বদলান' : 'ফোল্ডার বাছুন'}</span>
+            <span>
+              {backupMeta.folderUri
+                ? t('ফোল্ডার বদলান', 'Change folder')
+                : t('ফোল্ডার বাছুন', 'Select folder')}
+            </span>
           </button>
 
           <button
@@ -891,13 +903,16 @@ export function BackupStorageView({
             className="gb-text-meta gb-btn-press col-span-2 inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)] disabled:opacity-50 sm:col-span-1"
           >
             <RotateCcw className="h-4 w-4 text-[var(--gb-accent)]" />
-            <span>ফোল্ডার থেকে রিস্টোর</span>
+            <span>{t('ফোল্ডার থেকে রিস্টোর', 'Restore folder')}</span>
           </button>
         </div>
 
         {!safAvailable && (
           <p className="gb-text-meta text-[var(--gb-text-muted)]">
-            অটো ব্যাকআপ ফোল্ডার পিকার (SAF) শুধু Android অ্যাপে চলে। ওয়েবে নিচের ZIP ব্যাকআপ ব্যবহার করুন।
+            {t(
+              'অটো ব্যাকআপ ফোল্ডার পিকার (SAF) শুধু Android অ্যাপে চলে। ওয়েবে নিচের ZIP ব্যাকআপ ব্যবহার করুন।',
+              'Auto backup folder picker (SAF) runs on the Android app. On web, use ZIP backup below.'
+            )}
           </p>
         )}
       </div>
@@ -912,8 +927,8 @@ export function BackupStorageView({
       <div className="gb-card divide-y divide-[var(--gb-border)] overflow-hidden rounded-2xl">
         {/* 1. Offline Audio Download */}
         <AccordionSection
-          title="অফলাইন ডাউনলোড"
-          summary={`${stories.length} গল্প`}
+          title={t('অফলাইন ডাউনলোড', 'Offline Download')}
+          summary={`${stories.length} ${t('গল্প', 'stories')}`}
           open={openSection === 'download'}
           onToggle={() => toggle('download')}
         >
@@ -921,7 +936,7 @@ export function BackupStorageView({
             <select
               value={selectedDownloadStory?.id ?? ''}
               onChange={(e) => setSelectedDownloadStoryId(e.target.value)}
-              aria-label="গল্প বাছুন"
+              aria-label={t('গল্প বাছুন', 'Select story')}
               className="gb-text-body min-h-[46px] w-full rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3.5 text-[var(--gb-text)]"
             >
               {stories.map((st) => (
@@ -939,7 +954,7 @@ export function BackupStorageView({
                 className="gb-text-meta gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--gb-accent)] px-3 font-bold text-[var(--gb-accent-fg)] disabled:opacity-45"
               >
                 <Download className="h-4 w-4" />
-                <span>ডাউনলোড</span>
+                <span>{t('ডাউনলোড', 'Download')}</span>
               </button>
               <button
                 type="button"
@@ -948,7 +963,7 @@ export function BackupStorageView({
                 className="gb-text-meta gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)] disabled:opacity-45"
               >
                 <RefreshCw className="h-4 w-4 text-[var(--gb-accent)]" />
-                <span>আবার তৈরি</span>
+                <span>{t('আবার তৈরি', 'Regenerate')}</span>
               </button>
             </div>
 
@@ -1005,7 +1020,7 @@ export function BackupStorageView({
 
         {/* 2. Stored Audio by Story */}
         <AccordionSection
-          title="গল্প অনুযায়ী অডিও"
+          title={t('গল্প অনুযায়ী অডিও', 'Stored Audio by Story')}
           summary={formatBytesBn(totalBytes)}
           open={openSection === 'stored'}
           onToggle={() => toggle('stored')}
@@ -1014,7 +1029,10 @@ export function BackupStorageView({
             {(completedCachedRows.length > 0 || otherClipsCount > 0 || totalClips > 0) && (
               <div className="space-y-2 pb-1">
                 <p className="gb-text-meta text-[var(--gb-text-muted)]">
-                  কোনো অডিও অটো ডিলিট হয় না — শুধু আপনি চাইলে নিচ থেকে মুছবেন।
+                  {t(
+                    'কোনো অডিও অটো ডিলিট হয় না — শুধু আপনি চাইলে নিচ থেকে মুছবেন।',
+                    'Audio is never auto-deleted — remove items manually below whenever you like.'
+                  )}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {completedCachedRows.length > 0 && (
@@ -1025,7 +1043,7 @@ export function BackupStorageView({
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>
-                        শেষ হওয়া ({completedCachedRows.length}টি ·{' '}
+                        {t('শেষ হওয়া', 'Finished')} ({completedCachedRows.length} ·{' '}
                         {formatBytesBn(completedCachedBytes)})
                       </span>
                     </button>
@@ -1037,7 +1055,7 @@ export function BackupStorageView({
                       className="gb-text-meta gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-accent)]/50 bg-[var(--gb-accent-soft)] px-3 font-semibold text-[var(--gb-accent)]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      <span>অন্যান্য ({formatBytesBn(otherBytes)})</span>
+                      <span>{t('অন্যান্য', 'Other')} ({formatBytesBn(otherBytes)})</span>
                     </button>
                   )}
                   {totalClips > 0 && (
@@ -1047,7 +1065,7 @@ export function BackupStorageView({
                       className="gb-text-meta gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-danger)]/40 bg-[var(--gb-danger-soft)] px-3 font-semibold text-[var(--gb-danger)]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      <span>সব মুছুন</span>
+                      <span>{t('সব মুছুন', 'Clear All')}</span>
                     </button>
                   )}
                 </div>
@@ -1056,7 +1074,7 @@ export function BackupStorageView({
 
             {byStory.length === 0 ? (
               <p className="gb-text-meta py-4 text-center text-[var(--gb-text-muted)]">
-                সংরক্ষিত অডিও নেই
+                {t('সংরক্ষিত অডিও নেই', 'No saved audio yet')}
               </p>
             ) : (
               <div className="divide-y divide-[var(--gb-border)]">
@@ -1076,7 +1094,7 @@ export function BackupStorageView({
                     <button
                       type="button"
                       onClick={() => void handleDeleteStoryCache(row.storyId)}
-                      aria-label="অডিও মুছুন"
+                      aria-label={t('অডিও মুছুন', 'Delete audio')}
                       className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--gb-danger)] hover:bg-[var(--gb-danger-soft)]"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -1090,7 +1108,7 @@ export function BackupStorageView({
 
         {/* 3. Backup & Restore */}
         <AccordionSection
-          title="ব্যাকআপ ও রিস্টোর"
+          title={t('ব্যাকআপ ও রিস্টোর', 'Backup & Restore')}
           summary="ZIP"
           open={openSection === 'backup'}
           onToggle={() => toggle('backup')}
@@ -1104,7 +1122,7 @@ export function BackupStorageView({
                 className="h-4 w-4 accent-[var(--gb-accent)]"
               />
               <span className="gb-text-meta text-[var(--gb-text-secondary)]">
-                অডিও ফাইলসহ ({formatBytesBn(totalBytes)})
+                {t('অডিও ফাইলসহ', 'Include audio files')} ({formatBytesBn(totalBytes)})
               </span>
             </label>
 
@@ -1116,12 +1134,12 @@ export function BackupStorageView({
                 className="gb-text-meta gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--gb-accent)] px-3 font-bold text-[var(--gb-accent-fg)] disabled:opacity-45"
               >
                 <Download className="h-4 w-4" />
-                <span>এক্সপোর্ট</span>
+                <span>{t('এক্সপোর্ট', 'Export')}</span>
               </button>
 
               <label className="gb-text-meta gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)]">
                 <Upload className="h-4 w-4 text-[var(--gb-accent)]" />
-                <span>ইমপোর্ট</span>
+                <span>{t('ইমপোর্ট', 'Import')}</span>
                 <input
                   type="file"
                   accept=".zip,application/zip"

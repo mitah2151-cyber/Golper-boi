@@ -218,6 +218,7 @@ const BUILTIN_STORY_CATEGORIES: Record<string, StoryFolderCategory> = {
   'story-ek-mutho-bhalobasha': 'romantic',
   'story-madam': 'drama',
   'story-solaimaner-pora': 'drama',
+  'story-himu-dhrubotara': 'mystery',
 };
 
 const GENRE_PATTERNS: Array<{

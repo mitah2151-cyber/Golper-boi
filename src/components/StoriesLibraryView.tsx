@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { AppStrings } from '../data/i18n';
+import { useUiText, type AppStrings } from '../data/i18n';
 import type { AudioStory } from '../data/madamTypes';
 import { inferStoryDefaultVoice } from '../data/storiesRegistry';
 import {
@@ -107,6 +107,7 @@ export function StoriesLibraryView({
   onCancelAutoBuild,
   onChangeAutoBuildConcurrency,
 }: StoriesLibraryViewProps) {
+  const { isEn, t } = useUiText();
   const [menuStory, setMenuStory] = useState<AudioStory | null>(null);
   const [scriptModalStory, setScriptModalStory] = useState<AudioStory | null>(
     null
@@ -427,7 +428,7 @@ export function StoriesLibraryView({
       {/* Minimal Header */}
       <div className="flex items-center justify-between gap-3">
         <h1 className="gb-text-title font-serif font-bold text-[var(--gb-text)]">
-          গল্পসমূহ
+          {t('গল্পসমূহ', 'Stories')}
         </h1>
 
         <div className="flex items-center gap-2">
@@ -435,7 +436,7 @@ export function StoriesLibraryView({
             <button
               type="button"
               onClick={onRestoreBuiltinStories}
-              aria-label="মুছে ফেলা গল্প ফিরিয়ে আনুন"
+              aria-label={t('মুছে ফেলা গল্প ফিরিয়ে আনুন', 'Restore deleted stories')}
               className="gb-text-meta gb-btn-press inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] px-3 font-semibold text-[var(--gb-text)]"
             >
               <RefreshCw className="h-4 w-4 text-[var(--gb-accent)]" />
@@ -448,7 +449,7 @@ export function StoriesLibraryView({
             className="gb-text-meta gb-btn-press inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--gb-accent)] px-4 font-bold text-[var(--gb-accent-fg)] hover:bg-[var(--gb-accent-hover)]"
           >
             <Plus className="h-4 w-4" />
-            <span>নতুন গল্প</span>
+            <span>{t('নতুন গল্প', 'New Story')}</span>
           </button>
         </div>
       </div>
@@ -462,8 +463,8 @@ export function StoriesLibraryView({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="গল্প খুঁজুন"
-              aria-label="গল্প খুঁজুন"
+              placeholder={t('গল্প খুঁজুন', 'Search stories')}
+              aria-label={t('গল্প খুঁজুন', 'Search stories')}
               className="gb-text-body min-h-[44px] w-full rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] pr-4 pl-10 text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] focus:border-[var(--gb-accent)] focus:outline-none"
             />
           </div>
@@ -486,7 +487,7 @@ export function StoriesLibraryView({
               }`}
             >
               <Layers className="h-4 w-4" />
-              <span>{multiSelectMode ? 'বাছাই শেষ' : 'মাল্টি অডিও'}</span>
+              <span>{multiSelectMode ? t('বাছাই শেষ', 'Done') : t('মাল্টি অডিও', 'Batch Audio')}</span>
             </button>
           )}
       </div>
@@ -494,19 +495,19 @@ export function StoriesLibraryView({
       {/* Category, Status & Offline Readiness Filter Chips */}
       <div className="flex gap-2 overflow-x-auto pb-1">
         {[
-          { id: 'all', label: `সব (${stories.length})` },
+          { id: 'all', label: `${t('সব', 'All')} (${stories.length})` },
           ...(categoryCounts.favCount > 0
-            ? [{ id: 'fav', label: `প্রিয় (${categoryCounts.favCount})` }]
-            : [{ id: 'fav', label: 'প্রিয়' }]),
+            ? [{ id: 'fav', label: `${t('প্রিয়', 'Favorites')} (${categoryCounts.favCount})` }]
+            : [{ id: 'fav', label: t('প্রিয়', 'Favorites') }]),
           ...(categoryCounts.listeningCount > 0
-            ? [{ id: 'listening', label: `শুনছি (${categoryCounts.listeningCount})` }]
-            : [{ id: 'listening', label: 'শুনছি' }]),
+            ? [{ id: 'listening', label: `${t('শুনছি', 'Listening')} (${categoryCounts.listeningCount})` }]
+            : [{ id: 'listening', label: t('শুনছি', 'Listening') }]),
           ...(categoryCounts.doneCount > 0
-            ? [{ id: 'done', label: `শেষ হয়েছে (${categoryCounts.doneCount})` }]
-            : [{ id: 'done', label: 'শেষ হয়েছে' }]),
+            ? [{ id: 'done', label: `${t('শেষ হয়েছে', 'Finished')} (${categoryCounts.doneCount})` }]
+            : [{ id: 'done', label: t('শেষ হয়েছে', 'Finished') }]),
           ...(categoryCounts.offlineCount > 0
-            ? [{ id: 'offline', label: `অফলাইন রেডি (${categoryCounts.offlineCount})` }]
-            : [{ id: 'offline', label: 'অফলাইন রেডি' }]),
+            ? [{ id: 'offline', label: `${t('অফলাইন রেডি', 'Offline Ready')} (${categoryCounts.offlineCount})` }]
+            : [{ id: 'offline', label: t('অফলাইন রেডি', 'Offline Ready') }]),
           ...STORY_FOLDER_CATEGORIES.map((c) => {
             const cnt = categoryCounts.counts.get(c.id) ?? 0;
             return {
@@ -538,7 +539,9 @@ export function StoriesLibraryView({
         <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--gb-accent)]/40 bg-[var(--gb-surface)] px-4 py-3">
           <div className="flex items-center gap-3">
             <span className="gb-text-meta font-bold text-[var(--gb-text)] tabular-nums">
-              {selectedIds.size}টি গল্প নির্বাচিত
+              {isEn
+                ? `${selectedIds.size} selected`
+                : `${selectedIds.size}টি গল্প নির্বাচিত`}
             </span>
             <button
               type="button"
@@ -553,8 +556,8 @@ export function StoriesLibraryView({
             >
               {selectedIds.size === filteredStories.length &&
               filteredStories.length > 0
-                ? 'সব বাদ দিন'
-                : 'সব বাছুন'}
+                ? t('সব বাদ দিন', 'Deselect all')
+                : t('সব বাছুন', 'Select all')}
             </button>
           </div>
 
@@ -567,7 +570,7 @@ export function StoriesLibraryView({
               }}
               className="gb-text-meta min-h-[38px] cursor-pointer rounded-xl border border-[var(--gb-border)] px-3 font-semibold text-[var(--gb-text-muted)]"
             >
-              বাতিল
+              {t('বাতিল', 'Cancel')}
             </button>
             <button
               type="button"
@@ -576,7 +579,7 @@ export function StoriesLibraryView({
               className="gb-text-meta gb-btn-press inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-3.5 font-bold text-[var(--gb-accent-fg)] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>অডিও তৈরি ({selectedIds.size})</span>
+              <span>{t('অডিও তৈরি', 'Build Audio')} ({selectedIds.size})</span>
             </button>
           </div>
         </div>
@@ -631,7 +634,7 @@ export function StoriesLibraryView({
       {filteredStories.length === 0 ? (
         <div className="py-16 text-center">
           <p className="gb-text-body text-[var(--gb-text-muted)]">
-            কোনো গল্প পাওয়া যায়নি
+            {t('কোনো গল্প পাওয়া যায়নি', 'No stories found')}
           </p>
           {searchQuery ? (
             <button
@@ -639,7 +642,7 @@ export function StoriesLibraryView({
               onClick={() => setSearchQuery('')}
               className="gb-text-meta mt-4 min-h-[42px] cursor-pointer rounded-xl bg-[var(--gb-accent)] px-4 font-bold text-[var(--gb-accent-fg)]"
             >
-              সব গল্প দেখুন
+              {t('সব গল্প দেখুন', 'Show all stories')}
             </button>
           ) : (
             <button
@@ -648,7 +651,7 @@ export function StoriesLibraryView({
               className="gb-text-meta mt-4 inline-flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-4 font-bold text-[var(--gb-accent-fg)]"
             >
               <Plus className="h-4 w-4" />
-              <span>{strings?.addStory ?? 'নতুন গল্প'}</span>
+              <span>{strings?.addStory ?? t('নতুন গল্প', 'New Story')}</span>
             </button>
           )}
         </div>
@@ -744,12 +747,12 @@ export function StoriesLibraryView({
                     </span>
                   ) : isQueued ? (
                     <span className="absolute top-2 left-2 inline-flex items-center rounded-full bg-black/65 px-2 py-1 text-[11px] font-semibold text-white backdrop-blur-xs">
-                      লাইনে আছে
+                      {t('লাইনে আছে', 'Queued')}
                     </span>
                   ) : errorJob ? (
                     <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-[var(--gb-danger)]/90 px-2 py-1 text-[11px] font-semibold text-white">
                       <AlertCircle className="h-3 w-3" />
-                      <span>ব্যর্থ</span>
+                      <span>{t('ব্যর্থ', 'Failed')}</span>
                     </span>
                   ) : (() => {
                     const off = storyOfflineMap.get(story.id);
@@ -758,7 +761,7 @@ export function StoriesLibraryView({
                       return (
                         <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-emerald-600/90 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-xs">
                           <CheckCircle2 className="h-3 w-3" />
-                          <span>অফলাইন</span>
+                          <span>{t('অফলাইন', 'Offline')}</span>
                         </span>
                       );
                     }
@@ -922,7 +925,7 @@ export function StoriesLibraryView({
                 className="gb-text-body gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--gb-accent)] font-bold text-[var(--gb-accent-fg)]"
               >
                 <Play className="h-4 w-4 fill-current" />
-                <span>{menuHasHistory ? 'চালিয়ে যান' : 'শুনুন'}</span>
+                <span>{menuHasHistory ? t('চালিয়ে যান', 'Resume') : t('শুনুন', 'Listen')}</span>
               </button>
 
               <button
@@ -935,7 +938,7 @@ export function StoriesLibraryView({
                 className="gb-text-body gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] font-semibold text-[var(--gb-text)]"
               >
                 <Sliders className="h-4 w-4 text-[var(--gb-accent)]" />
-                <span>ভয়েস স্টুডিও</span>
+                <span>{t('ভয়েস স্টুডিও', 'Voice Studio')}</span>
               </button>
 
               {menuStoryMeta.isBuilding || menuStoryMeta.isQueued ? (
@@ -954,7 +957,7 @@ export function StoriesLibraryView({
                     <X className="h-4 w-4" />
                   )}
                   <span>
-                    {menuStoryMeta.isBuilding ? 'থামান' : 'লাইন থেকে সরান'}
+                    {menuStoryMeta.isBuilding ? t('থামান', 'Stop') : t('লাইন থেকে সরান', 'Remove from queue')}
                   </span>
                 </button>
               ) : (
@@ -970,7 +973,7 @@ export function StoriesLibraryView({
                       className="gb-text-body gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] font-semibold text-[var(--gb-text)]"
                     >
                       <Download className="h-4 w-4 text-[var(--gb-accent)]" />
-                      <span>অডিও তৈরি</span>
+                      <span>{t('অডিও তৈরি', 'Build Audio')}</span>
                     </button>
                   )}
                   {menuStoryMeta.cachedBlocks > 0 && onRegenerateStoryAudio && (
@@ -984,7 +987,7 @@ export function StoriesLibraryView({
                       className="gb-text-body gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] font-semibold text-[var(--gb-text)]"
                     >
                       <RefreshCw className="h-4 w-4 text-[var(--gb-accent)]" />
-                      <span>আবার তৈরি</span>
+                      <span>{t('আবার তৈরি', 'Regenerate')}</span>
                     </button>
                   )}
                 </>
@@ -1000,7 +1003,7 @@ export function StoriesLibraryView({
                 className="gb-text-body gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] font-semibold text-[var(--gb-text)]"
               >
                 <BookOpen className="h-4 w-4 text-[var(--gb-accent)]" />
-                <span>স্ক্রিপ্ট</span>
+                <span>{t('স্ক্রিপ্ট', 'Script')}</span>
               </button>
             </div>
 
@@ -1008,7 +1011,7 @@ export function StoriesLibraryView({
             {menuStory.tracks.length > 0 && (
               <div className="border-t border-[var(--gb-border)] pt-4">
                 <p className="gb-text-meta mb-2 font-semibold text-[var(--gb-text-muted)]">
-                  পর্বসমূহ
+                  {t('পর্বসমূহ', 'Episodes')}
                 </p>
                 <div className="max-h-52 divide-y divide-[var(--gb-border)] overflow-y-auto rounded-2xl border border-[var(--gb-border)]">
                   {menuStory.tracks.map((tr, idx) => {

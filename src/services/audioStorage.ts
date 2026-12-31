@@ -464,12 +464,23 @@ async function hasStoredAudioFile(filePath: string): Promise<boolean> {
   }
 }
 
+export function extractAudioLangBucket(sceneKeyOrLang?: string): string {
+  if (!sceneKeyOrLang) return 'default';
+  if (sceneKeyOrLang === 'auto' || sceneKeyOrLang === 'bn-BD') return 'default';
+  if (/^[a-z]{2}-[A-Z]{2}$/.test(sceneKeyOrLang)) return sceneKeyOrLang;
+  const parts = sceneKeyOrLang.split('::');
+  const found = parts.find((p) => /^[a-z]{2}-[A-Z]{2}$/.test(p));
+  if (!found || found === 'bn-BD') return 'default';
+  return found;
+}
+
 export async function findExistingValidAudioRecord(params: {
   sceneKey: string;
   storyId: string;
   trackId: string;
   blockIndex: number;
 }): Promise<AudioCacheRecord | null> {
+  const targetLangBucket = extractAudioLangBucket(params.sceneKey);
   const exact = await getAudioCacheRecord(params.sceneKey);
   if (
     exact &&
@@ -485,6 +496,7 @@ export async function findExistingValidAudioRecord(params: {
         (rec) =>
           rec.trackId === params.trackId &&
           rec.blockIndex === params.blockIndex &&
+          extractAudioLangBucket(rec.sceneKey) === targetLangBucket &&
           isGeminiOrCartesiaModel(rec.modelUsed)
       )
       .sort((a, b) =>
@@ -723,27 +735,24 @@ export async function resolveOfflineAudioForBlock(params: {
   );
   if (exact) return exact;
 
+  const targetLangBucket = params.preferredLang
+    ? extractAudioLangBucket(params.preferredLang)
+    : extractAudioLangBucket(params.primaryKey);
+
   try {
     const allStoryRecords = await listAudioCacheRecords(params.storyId);
     const matches = allStoryRecords.filter(
       (rec) =>
         rec.trackId === params.trackId &&
         rec.blockIndex === params.blockIndex &&
+        extractAudioLangBucket(rec.sceneKey) === targetLangBucket &&
         isGeminiOrCartesiaModel(rec.modelUsed)
     );
     if (matches.length === 0) return null;
 
-    const langToken = params.preferredLang
-      ? `::${params.preferredLang}`
-      : '';
-    matches.sort((a, b) => {
-      if (langToken) {
-        const aLang = a.sceneKey.includes(langToken) ? 1 : 0;
-        const bLang = b.sceneKey.includes(langToken) ? 1 : 0;
-        if (aLang !== bLang) return bLang - aLang;
-      }
-      return String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? ''));
-    });
+    matches.sort((a, b) =>
+      String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? ''))
+    );
 
     for (const rec of matches) {
       const resolved = await resolveCachedRecordSource(rec);

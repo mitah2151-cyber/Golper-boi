@@ -28,7 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AppStrings } from '../data/i18n';
+import { useUiText, type AppStrings } from '../data/i18n';
 import {
   AUDIO_LANGUAGE_OPTIONS,
   type AudioLanguageCode,
@@ -276,6 +276,7 @@ export function AudioPlayerShell({
   onRestartStory,
   onJumpToBookmark,
 }: AudioPlayerShellProps) {
+  const { isEn, t } = useUiText();
   const [openSheet, setOpenSheet] = useState<ActiveSheet>('none');
   const [localMeasuredDurations, setLocalMeasuredDurations] = useState<
     Record<string, number>
@@ -583,7 +584,7 @@ export function AudioPlayerShell({
             value={episodeTimeline.elapsedSec}
             disabled={episodeTimeline.totalSec <= 0}
             onChange={(e) => handleEpisodeSeek(Number(e.target.value))}
-            aria-label="পর্বের অডিও অগ্রগতি"
+            aria-label={isEn ? 'Episode audio progress' : 'পর্বের অডিও অগ্রগতি'}
             style={{
               background: `linear-gradient(to right, var(--gb-accent) ${progressPercent}%, var(--gb-border-strong) ${progressPercent}%)`,
             }}
@@ -593,7 +594,7 @@ export function AudioPlayerShell({
             <span>{formatPlaybackClock(episodeTimeline.elapsedSec)}</span>
             {trackBlocks.length > 1 && (
               <span className="text-[11px] opacity-80">
-                অংশ {activeBlockIndex + 1}/{trackBlocks.length}
+                {strings.partWord} {activeBlockIndex + 1}/{trackBlocks.length}
               </span>
             )}
             <span>
@@ -611,7 +612,7 @@ export function AudioPlayerShell({
             type="button"
             onClick={() => onStepTrack(-1)}
             disabled={trackIndex <= 0}
-            aria-label="আগের পর্ব"
+            aria-label={isEn ? 'Previous episode' : 'আগের পর্ব'}
             className="gb-btn-press inline-flex h-12 w-12 cursor-pointer items-center justify-center rounded-full text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)] disabled:cursor-not-allowed disabled:opacity-30 sm:h-14 sm:w-14"
           >
             <SkipBack className="h-6 w-6 fill-current sm:h-7 sm:w-7" />
@@ -620,7 +621,7 @@ export function AudioPlayerShell({
           <button
             type="button"
             onClick={onTogglePlayPause}
-            aria-label={isPlaying ? 'বিরতি' : 'প্লে'}
+            aria-label={isPlaying ? t('বিরতি', 'Pause') : t('প্লে', 'Play')}
             className="gb-btn-press inline-flex h-16 w-16 cursor-pointer items-center justify-center rounded-full bg-[var(--gb-accent)] text-[var(--gb-accent-fg)] shadow-[var(--gb-shadow)] hover:bg-[var(--gb-accent-hover)] sm:h-[74px] sm:w-[74px]"
           >
             {isLoading || playbackState === 'buffering' ? (
@@ -638,7 +639,7 @@ export function AudioPlayerShell({
             disabled={
               !activeStory || trackIndex >= activeStory.tracks.length - 1
             }
-            aria-label="পরের পর্ব"
+            aria-label={isEn ? 'Next episode' : 'পরের পর্ব'}
             className="gb-btn-press inline-flex h-12 w-12 cursor-pointer items-center justify-center rounded-full text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)] disabled:cursor-not-allowed disabled:opacity-30 sm:h-14 sm:w-14"
           >
             <SkipForward className="h-6 w-6 fill-current sm:h-7 sm:w-7" />
@@ -650,7 +651,7 @@ export function AudioPlayerShell({
           <button
             type="button"
             onClick={() => setOpenSheet('speed')}
-            aria-label="গতি"
+            aria-label={t('গতি', 'Speed')}
             className={`gb-btn-press flex min-h-[44px] min-w-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 ${
               speedModified
                 ? 'text-[var(--gb-accent)]'
@@ -659,14 +660,14 @@ export function AudioPlayerShell({
           >
             <Gauge className="h-5 w-5" />
             <span className="text-[11px] font-semibold tabular-nums">
-              {speedModified ? `${playbackRate}x` : 'গতি'}
+              {speedModified ? `${playbackRate}x` : t('গতি', 'Speed')}
             </span>
           </button>
 
           <button
             type="button"
             onClick={() => setOpenSheet('sleep')}
-            aria-label="স্লিপ টাইমার"
+            aria-label={t('স্লিপ টাইমার', 'Sleep timer')}
             className={`gb-btn-press flex min-h-[44px] min-w-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 ${
               sleepActive
                 ? 'text-[var(--gb-accent)]'
@@ -678,15 +679,15 @@ export function AudioPlayerShell({
               {sleepTimerRemainingSec !== null
                 ? formatClock(sleepTimerRemainingSec)
                 : sleepTimerMode === 'episode_end'
-                  ? 'পর্ব শেষ'
-                  : 'টাইমার'}
+                  ? t('পর্ব শেষ', 'Ep end')
+                  : t('টাইমার', 'Timer')}
             </span>
           </button>
 
           <button
             type="button"
             onClick={() => setOpenSheet('bookmarks')}
-            aria-label="বুকমার্ক ও নোট"
+            aria-label={t('বুকমার্ক ও নোট', 'Bookmarks & Notes')}
             className={`gb-btn-press relative flex min-h-[44px] min-w-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 ${
               bookmarks.length > 0
                 ? 'text-[var(--gb-accent)]'
@@ -695,28 +696,32 @@ export function AudioPlayerShell({
           >
             <Bookmark className={`h-5 w-5 ${bookmarks.length > 0 ? 'fill-current/20' : ''}`} />
             <span className="text-[11px] font-semibold tabular-nums">
-              {bookmarks.length > 0 ? `নোট (${bookmarks.length})` : 'বুকমার্ক'}
+              {bookmarks.length > 0
+                ? isEn
+                  ? `Notes (${bookmarks.length})`
+                  : `নোট (${bookmarks.length})`
+                : t('বুকমার্ক', 'Saved')}
             </span>
           </button>
 
           <button
             type="button"
             onClick={() => setOpenSheet('script')}
-            aria-label="চলমান স্ক্রিপ্ট"
+            aria-label={t('চলমান স্ক্রিপ্ট', 'Live script')}
             className="gb-btn-press flex min-h-[44px] min-w-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
           >
             <FileText className="h-5 w-5" />
-            <span className="text-[11px] font-semibold">স্ক্রিপ্ট</span>
+            <span className="text-[11px] font-semibold">{t('স্ক্রিপ্ট', 'Script')}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setOpenSheet('more')}
-            aria-label="আরও"
+            aria-label={t('আরও', 'More')}
             className="gb-btn-press flex min-h-[44px] min-w-[54px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-2 py-1 text-[var(--gb-text-muted)] hover:bg-[var(--gb-surface-alt)] hover:text-[var(--gb-text)]"
           >
             <MoreVertical className="h-5 w-5" />
-            <span className="text-[11px] font-semibold">আরও</span>
+            <span className="text-[11px] font-semibold">{t('আরও', 'More')}</span>
           </button>
         </div>
 
@@ -745,7 +750,7 @@ export function AudioPlayerShell({
       {/* Bottom Sheet: Playback Speed */}
       <BottomSheet
         open={openSheet === 'speed'}
-        title="গতি"
+        title={t('গতি', 'Speed')}
         onClose={() => setOpenSheet('none')}
       >
         <div className="space-y-5">
@@ -780,7 +785,7 @@ export function AudioPlayerShell({
               className="gb-text-body gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] font-semibold text-[var(--gb-text)] disabled:opacity-35"
             >
               <RotateCcw className="h-4 w-4" />
-              <span>১৫ সে. পেছনে</span>
+              <span>{t('১৫ সে. পেছনে', 'Back 15s')}</span>
             </button>
             <button
               type="button"
@@ -789,7 +794,7 @@ export function AudioPlayerShell({
               className="gb-text-body gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] font-semibold text-[var(--gb-text)] disabled:opacity-35"
             >
               <RotateCw className="h-4 w-4" />
-              <span>১৫ সে. সামনে</span>
+              <span>{t('১৫ সে. সামনে', 'Forward 15s')}</span>
             </button>
           </div>
         </div>
@@ -798,7 +803,7 @@ export function AudioPlayerShell({
       {/* Bottom Sheet: Sleep Timer */}
       <BottomSheet
         open={openSheet === 'sleep'}
-        title="স্লিপ টাইমার"
+        title={t('স্লিপ টাইমার', 'Sleep Timer')}
         onClose={() => setOpenSheet('none')}
       >
         <div className="divide-y divide-[var(--gb-border)]">
@@ -842,7 +847,7 @@ export function AudioPlayerShell({
       {/* Bottom Sheet: Bookmarks & Notes */}
       <BottomSheet
         open={openSheet === 'bookmarks'}
-        title="বুকমার্ক ও নোট"
+        title={t('বুকমার্ক ও নোট', 'Bookmarks & Notes')}
         onClose={() => setOpenSheet('none')}
         maxHeightClass="max-h-[82dvh]"
       >
@@ -978,19 +983,22 @@ export function AudioPlayerShell({
       {/* Bottom Sheet: Live Synced Script */}
       <BottomSheet
         open={openSheet === 'script'}
-        title={activeTrack?.title ?? 'চলমান স্ক্রিপ্ট'}
+        title={activeTrack?.title ?? t('চলমান স্ক্রিপ্ট', 'Live Script')}
         onClose={() => setOpenSheet('none')}
         maxHeightClass="max-h-[84dvh]"
       >
         <div className="space-y-3">
           {trackBlocks.length === 0 ? (
             <p className="gb-text-meta py-6 text-center text-[var(--gb-text-muted)]">
-              এই পর্বের স্ক্রিপ্ট পাওয়া যায়নি।
+              {t('এই পর্বের স্ক্রিপ্ট পাওয়া যায়নি।', 'No script found for this episode.')}
             </p>
           ) : (
             <>
               <p className="gb-text-meta text-[var(--gb-text-muted)]">
-                চলমান অংশটি হাইলাইট হচ্ছে। যেকোনো অংশে ট্যাপ করে সরাসরি শুনুন।
+                {t(
+                  'চলমান অংশটি হাইলাইট হচ্ছে। যেকোনো অংশে ট্যাপ করে সরাসরি শুনুন।',
+                  'The active part is highlighted. Tap any part to jump straight there.'
+                )}
               </p>
               <div className="space-y-2.5">
                 {trackBlocks.map((blk, idx) => {
@@ -1055,7 +1063,7 @@ export function AudioPlayerShell({
       {/* Bottom Sheet: More (⋮) — All metadata, episodes, studio, audio controls */}
       <BottomSheet
         open={openSheet === 'more'}
-        title={activeStory?.title ?? 'আরও'}
+        title={activeStory?.title ?? t('আরও', 'More')}
         onClose={() => setOpenSheet('none')}
         maxHeightClass="max-h-[85dvh]"
       >
@@ -1063,14 +1071,14 @@ export function AudioPlayerShell({
           {/* Author & Characters */}
           <div className="space-y-1.5 border-b border-[var(--gb-border)] pb-4">
             <p className="gb-text-body text-[var(--gb-text)]">
-              <span className="text-[var(--gb-text-muted)]">রচনা: </span>
+              <span className="text-[var(--gb-text-muted)]">{t('রচনা: ', 'Author: ')}</span>
               <span className="font-semibold">
-                {activeStory?.author || 'অজানা লেখক'}
+                {activeStory?.author || t('অজানা লেখক', 'Unknown author')}
               </span>
             </p>
             {speakerSummary && (
               <p className="gb-text-meta text-[var(--gb-text-secondary)]">
-                <span className="text-[var(--gb-text-muted)]">চরিত্র/কণ্ঠ: </span>
+                <span className="text-[var(--gb-text-muted)]">{t('চরিত্র/কণ্ঠ: ', 'Cast: ')}</span>
                 {speakerSummary}
               </p>
             )}
@@ -1078,7 +1086,7 @@ export function AudioPlayerShell({
               {strings.episodeWord} {trackIndex + 1} /{' '}
               {activeStory?.tracks.length ?? 0}
               {trackBlocks.length > 1
-                ? ` · অংশ ${activeBlockIndex + 1}/${trackBlocks.length}`
+                ? ` · ${strings.partWord} ${activeBlockIndex + 1}/${trackBlocks.length}`
                 : ''}
             </p>
           </div>
@@ -1095,7 +1103,7 @@ export function AudioPlayerShell({
                 className="gb-text-body gb-btn-press inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)] hover:border-[var(--gb-accent)]"
               >
                 <Sliders className="h-4 w-4 text-[var(--gb-accent)]" />
-                <span>ভয়েস স্টুডিও</span>
+                <span>{t('ভয়েস স্টুডিও', 'Voice Studio')}</span>
               </button>
             )}
 
@@ -1114,12 +1122,12 @@ export function AudioPlayerShell({
                 {activeTrackCachedCount > 0 ? (
                   <>
                     <RefreshCw className="h-4 w-4" />
-                    <span>আবার তৈরি</span>
+                    <span>{t('আবার তৈরি', 'Regenerate')}</span>
                   </>
                 ) : (
                   <>
                     <Download className="h-4 w-4" />
-                    <span>অফলাইন তৈরি</span>
+                    <span>{t('অফলাইন তৈরি', 'Build Offline')}</span>
                   </>
                 )}
               </button>
@@ -1134,7 +1142,7 @@ export function AudioPlayerShell({
               className="gb-text-body gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)]"
             >
               <Plus className="h-4 w-4 text-[var(--gb-accent)]" />
-              <span>নতুন গল্প</span>
+              <span>{t('নতুন গল্প', 'New Story')}</span>
             </button>
 
             <button
@@ -1146,7 +1154,7 @@ export function AudioPlayerShell({
               className="gb-text-body gb-btn-press inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)]"
             >
               <Settings className="h-4 w-4 text-[var(--gb-accent)]" />
-              <span>সেটিংস</span>
+              <span>{strings.navSettings}</span>
             </button>
 
             {activeTrack && activeTrackCachedCount > 0 && (
@@ -1161,7 +1169,7 @@ export function AudioPlayerShell({
                 ) : (
                   <Save className="h-4 w-4" />
                 )}
-                <span>এই পর্ব এক ফাইলে সেভ করুন (WAV/MP3)</span>
+                <span>{t('এই পর্ব এক ফাইলে সেভ করুন (WAV/MP3)', 'Export Episode (WAV/MP3)')}</span>
               </button>
             )}
 
@@ -1181,7 +1189,7 @@ export function AudioPlayerShell({
                 className="gb-text-body gb-btn-press col-span-2 inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)] hover:border-[var(--gb-accent)]"
               >
                 <RotateCcw className="h-4 w-4 text-[var(--gb-accent)]" />
-                <span>শুরু থেকে শোনো</span>
+                <span>{t('শুরু থেকে শোনো', 'Restart from beginning')}</span>
               </button>
             )}
           </div>
@@ -1195,10 +1203,10 @@ export function AudioPlayerShell({
                 disabled={activeBlockIndex <= 0}
                 className="gb-text-meta min-h-[40px] cursor-pointer rounded-xl px-3 font-semibold text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)] disabled:opacity-35"
               >
-                আগের অংশ
+                {strings.prevPart}
               </button>
               <span className="gb-text-meta text-[var(--gb-text-muted)] tabular-nums">
-                অংশ {activeBlockIndex + 1} / {trackBlocks.length}
+                {strings.partWord} {activeBlockIndex + 1} / {trackBlocks.length}
               </span>
               <button
                 type="button"
@@ -1206,7 +1214,7 @@ export function AudioPlayerShell({
                 disabled={activeBlockIndex >= trackBlocks.length - 1}
                 className="gb-text-meta min-h-[40px] cursor-pointer rounded-xl px-3 font-semibold text-[var(--gb-text)] hover:bg-[var(--gb-surface-alt)] disabled:opacity-35"
               >
-                পরের অংশ
+                {strings.nextPart}
               </button>
             </div>
           )}
@@ -1252,7 +1260,11 @@ export function AudioPlayerShell({
                 >
                   {AUDIO_LANGUAGE_OPTIONS.map((opt) => (
                     <option key={opt.code} value={opt.code}>
-                      {opt.nativeLabel}
+                      {isEn
+                        ? opt.code === 'auto'
+                          ? 'Auto (Original)'
+                          : opt.englishName.replace(' (Bangladesh)', '')
+                        : opt.nativeLabel}
                     </option>
                   ))}
                 </select>

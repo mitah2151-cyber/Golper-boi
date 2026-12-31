@@ -12,6 +12,7 @@ import {
   extractInlineActingDirection,
   inferStoryDefaultVoice,
   isFemaleVoiceName,
+  isNonStoryMetaOrInstructionLine,
   resolveVoiceForSpeaker,
 } from '../data/storiesRegistry';
 import {
@@ -367,6 +368,9 @@ const SPEAKER_TAG_MAP: Record<string, string> = {
   বুয়া: 'Maid',
   বুয়া: 'Maid',
   কুলসুম: 'Kulsum',
+  হিমু: 'Himu',
+  ওসি: 'OC',
+  ছিনতাইকারী: 'Mugger',
 };
 
 function toSafeSpeakerTag(speaker: string): string {
@@ -399,7 +403,8 @@ export function buildTrackSceneBlocks(
   defaultVoice: PrebuiltVoiceName,
   storyDirections?: ScriptCharacterDirection[],
   maxBlockCharsOverride?: number,
-  mergeEnabledOverride?: boolean
+  mergeEnabledOverride?: boolean,
+  storyId?: string
 ): SceneBlock[] {
   if (!track || track.cues.length === 0) return [];
   const savedPrefs = (() => {
@@ -442,14 +447,29 @@ export function buildTrackSceneBlocks(
     currentChars = 0;
   };
 
-  for (let i = 0; i < cues.length; i++) {
-    const cue = cues[i];
-    const voice = resolveVoiceForSpeaker(
-      cue.speaker,
+  const resolveCueGeminiVoice = (speaker: string): PrebuiltVoiceName => {
+    const resolved = resolveVoiceForSpeaker(
+      speaker,
       defaultVoice,
       undefined,
-      storyDirections
-    ).prebuiltVoice;
+      storyDirections,
+      storyId
+    );
+    if (storyId) {
+      return getEngineVoiceMapForSpeaker(
+        storyId,
+        speaker,
+        resolved.gender,
+        resolved.prebuiltVoice,
+        storyDirections
+      ).geminiVoice;
+    }
+    return resolved.prebuiltVoice;
+  };
+
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i];
+    const voice = resolveCueGeminiVoice(cue.speaker);
     const cueLen = cue.text.length;
 
     if (!mergeEnabled) {
@@ -507,18 +527,8 @@ export function buildTrackSceneBlocks(
     ) {
       const movedCue = prev.cues[prev.cues.length - 1];
       if (movedCue.speaker !== last.cues[0].speaker) {
-        const movedVoice = resolveVoiceForSpeaker(
-          movedCue.speaker,
-          defaultVoice,
-          undefined,
-          storyDirections
-        ).prebuiltVoice;
-        const lastVoice = resolveVoiceForSpeaker(
-          last.cues[0].speaker,
-          defaultVoice,
-          undefined,
-          storyDirections
-        ).prebuiltVoice;
+        const movedVoice = resolveCueGeminiVoice(movedCue.speaker);
+        const lastVoice = resolveCueGeminiVoice(last.cues[0].speaker);
         if (movedVoice !== lastVoice) {
           prev.cues.pop();
           prev.endCueIndex -= 1;
@@ -562,7 +572,8 @@ export function buildSceneSynthesisParts(
       cue.speaker,
       effectiveVoice,
       undefined,
-      story.characterDirections
+      story.characterDirections,
+      story.id
     );
     const locked = getEngineVoiceMapForSpeaker(
       story.id,
@@ -575,13 +586,8 @@ export function buildSceneSynthesisParts(
     const { cleanText, direction: inlineDir } = extractInlineActingDirection(
       cue.text
     );
-    if (!cleanText) continue;
-    const charDir = story.characterDirections?.find(
-      (c) => c.speaker.trim() === cue.speaker.trim()
-    );
-    const charDefaultStyle = charDir?.defaultStyle?.trim() || '';
+    if (!cleanText || isNonStoryMetaOrInstructionLine(cleanText)) continue;
     const deliveryParts = [
-      charDefaultStyle,
       cue.delivery,
       cue.emotion && (!cue.delivery || !cue.delivery.includes(cue.emotion))
         ? cue.emotion
@@ -647,7 +653,10 @@ export async function invalidateServerCacheForStoryTracks(
     const blocks = buildTrackSceneBlocks(
       track,
       effectiveVoice,
-      story.characterDirections
+      story.characterDirections,
+      undefined,
+      undefined,
+      story.id
     );
     for (const block of blocks) {
       blockIds.push(block.id);
@@ -1023,7 +1032,10 @@ export function useAudioDramaPlayer(
           const liveBlocks = buildTrackSceneBlocks(
             liveTrack,
             inferStoryDefaultVoice(liveStory),
-            liveStory.characterDirections
+            liveStory.characterDirections,
+            undefined,
+            undefined,
+            liveStory.id
           );
           const bIdx = Math.max(
             0,
@@ -1084,7 +1096,10 @@ export function useAudioDramaPlayer(
       const blocks = buildTrackSceneBlocks(
         targetTrack,
         inferStoryDefaultVoice(chosenStory),
-        chosenStory.characterDirections
+        chosenStory.characterDirections,
+        undefined,
+        undefined,
+        chosenStory.id
       );
       const nextBlockIdx =
         saved && !saved.completed
@@ -1151,10 +1166,14 @@ export function useAudioDramaPlayer(
       buildTrackSceneBlocks(
         activeTrack,
         effectiveDefaultVoice,
-        activeStory?.characterDirections
+        activeStory?.characterDirections,
+        undefined,
+        undefined,
+        activeStory?.id
       ),
     [
       activeStory?.characterDirections,
+      activeStory?.id,
       activeTrack,
       effectiveDefaultVoice,
       polishPrefsVersion,
@@ -1179,7 +1198,10 @@ export function useAudioDramaPlayer(
         ? buildTrackSceneBlocks(
             playingTrack,
             inferStoryDefaultVoice(playingStory),
-            playingStory.characterDirections
+            playingStory.characterDirections,
+            undefined,
+            undefined,
+            playingStory.id
           )
         : [],
     [playingStory, playingTrack, polishPrefsVersion]
@@ -1755,7 +1777,10 @@ export function useAudioDramaPlayer(
           ? buildTrackSceneBlocks(
               tr,
               inferStoryDefaultVoice(targetStory),
-              targetStory.characterDirections
+              targetStory.characterDirections,
+              undefined,
+              undefined,
+              targetStory.id
             )
           : [];
         blocksCache.set(tIdx, built);
@@ -1864,7 +1889,10 @@ export function useAudioDramaPlayer(
           ? buildTrackSceneBlocks(
               activeTr,
               inferStoryDefaultVoice(targetStory),
-              targetStory.characterDirections
+              targetStory.characterDirections,
+              undefined,
+              undefined,
+              targetStory.id
             )
           : [];
         const endedBlock = blocksForPause[targetBlockIdx];
@@ -2061,7 +2089,10 @@ export function useAudioDramaPlayer(
       const blocks = buildTrackSceneBlocks(
         track,
         effectiveVoice,
-        targetStory.characterDirections
+        targetStory.characterDirections,
+        undefined,
+        undefined,
+        targetStory.id
       );
       const block = blocks[targetBlockIdx];
       if (!block) {
@@ -2740,7 +2771,10 @@ export function useAudioDramaPlayer(
       const blocks = buildTrackSceneBlocks(
         targetTrack,
         inferStoryDefaultVoice(target),
-        target.characterDirections
+        target.characterDirections,
+        undefined,
+        undefined,
+        target.id
       );
       const nextBlockIdx =
         saved && !saved.completed
@@ -3351,7 +3385,10 @@ export function useAudioDramaPlayer(
       const blocks = buildTrackSceneBlocks(
         targetTrack,
         inferStoryDefaultVoice(target),
-        target.characterDirections
+        target.characterDirections,
+        undefined,
+        undefined,
+        target.id
       );
       const nextBlockIdx =
         saved && !saved.completed
@@ -3695,7 +3732,10 @@ export function useAudioDramaPlayer(
           const nextBlocks = buildTrackSceneBlocks(
             nextTrack,
             inferStoryDefaultVoice(targetStory),
-            targetStory.characterDirections
+            targetStory.characterDirections,
+            undefined,
+            undefined,
+            targetStory.id
           );
           const advancedBlock = nextBlocks[ev.blockIndex];
           if (advancedBlock) {
@@ -3762,7 +3802,10 @@ export function useAudioDramaPlayer(
           ? buildTrackSceneBlocks(
               tr,
               inferStoryDefaultVoice(targetStory),
-              targetStory.characterDirections
+              targetStory.characterDirections,
+              undefined,
+              undefined,
+              targetStory.id
             )
           : [];
         scheduleNextAfterBlock(
@@ -3817,7 +3860,10 @@ export function useAudioDramaPlayer(
     const pBlocks = buildTrackSceneBlocks(
       pTrack,
       inferStoryDefaultVoice(pStory),
-      pStory.characterDirections
+      pStory.characterDirections,
+      undefined,
+      undefined,
+      pStory.id
     );
     void queueNextCachedBlockNatively(
       pStory,
@@ -3938,7 +3984,10 @@ export function useAudioDramaPlayer(
               const pBlocks = buildTrackSceneBlocks(
                 tr,
                 inferStoryDefaultVoice(targetStory),
-                targetStory.characterDirections
+                targetStory.characterDirections,
+                undefined,
+                undefined,
+                targetStory.id
               );
               const resumedBlock = pBlocks[snap.blockIndex];
               if (resumedBlock) {
@@ -4344,7 +4393,10 @@ export function useAudioDramaPlayer(
           const blocks = buildTrackSceneBlocks(
             tr,
             effectiveVoice,
-            story.characterDirections
+            story.characterDirections,
+            undefined,
+            undefined,
+            story.id
           );
           for (const blk of blocks) {
             allJobs.push({ track: tr, block: blk });

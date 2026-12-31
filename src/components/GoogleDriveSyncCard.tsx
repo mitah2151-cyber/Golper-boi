@@ -15,6 +15,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { useUiText } from '../data/i18n';
 import { formatBytesBn } from '../services/audioStorage';
 import {
   clearGoogleAccessToken,
@@ -459,12 +460,16 @@ export function GoogleDriveSyncCard({
     }
   };
 
+  const { t } = useUiText();
+
   if (isCheckingAuth) {
     return (
       <div className="gb-card space-y-3 rounded-2xl p-4 sm:p-5">
         <div className="flex items-center gap-2.5 text-[var(--gb-text-muted)]">
           <Loader2 className="h-4 w-4 animate-spin text-[var(--gb-accent)]" />
-          <span className="gb-text-meta">Google Drive অবস্থা যাচাই হচ্ছে...</span>
+          <span className="gb-text-meta">
+            {t('Google Drive অবস্থা যাচাই হচ্ছে...', 'Checking Google Drive status...')}
+          </span>
         </div>
       </div>
     );
@@ -477,10 +482,13 @@ export function GoogleDriveSyncCard({
           <Cloud className="h-5 w-5 shrink-0 text-[var(--gb-accent)]" />
           <div className="min-w-0">
             <h2 className="gb-text-section truncate text-[var(--gb-text)]">
-              Google Drive শেয়ার্ড অডিও
+              {t('Google Drive শেয়ার্ড অডিও', 'Google Drive Shared Audio')}
             </h2>
             <p className="gb-text-meta text-[var(--gb-text-muted)]">
-              এক ফোনে তৈরি অডিও অন্য ফোনে ডাউনলোড করে ক্রেডিট বাঁচান
+              {t(
+                'এক ফোনে তৈরি অডিও অন্য ফোনে ডাউনলোড করে ক্রেডিট বাঁচান',
+                'Sync generated audio across devices to save credits'
+              )}
             </p>
           </div>
         </div>
@@ -488,11 +496,11 @@ export function GoogleDriveSyncCard({
           <button
             type="button"
             onClick={() => void handleSignOut()}
-            title="ডিসকানেক্ট"
+            title={t('ডিসকানেক্ট', 'Disconnect')}
             className="gb-text-meta gb-btn-press inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-2.5 font-semibold text-[var(--gb-text-secondary)]"
           >
             <LogOut className="h-3.5 w-3.5" />
-            <span>বের হন</span>
+            <span>{t('বের হন', 'Sign out')}</span>
           </button>
         )}
       </div>
@@ -502,8 +510,14 @@ export function GoogleDriveSyncCard({
         <div className="space-y-3 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]/60 p-4">
           <p className="gb-text-meta text-[var(--gb-text-secondary)]">
             {needsReauth
-              ? 'Google Drive সেশনের মেয়াদ শেষ হয়েছে। আবার যুক্ত করলে ফোল্ডার সিঙ্ক চালু থাকবে।'
-              : 'আপনার Google Drive যুক্ত করলে এই ফোনে সেভ থাকা অডিও নিরাপদে ড্রাইভে আপলোড করতে পারবেন এবং শেয়ার্ড ফোল্ডার লিংক দিয়ে অন্য ফোনে সরাসরি ডাউনলোড করতে পারবেন।'}
+              ? t(
+                  'Google Drive সেশনের মেয়াদ শেষ হয়েছে। আবার যুক্ত করলে ফোল্ডার সিঙ্ক চালু থাকবে।',
+                  'Your Google Drive session expired. Reconnect to continue folder sync.'
+                )
+              : t(
+                  'আপনার Google Drive যুক্ত করলে এই ফোনে সেভ থাকা অডিও নিরাপদে ড্রাইভে আপলোড করতে পারবেন এবং শেয়ার্ড ফোল্ডার লিংক দিয়ে অন্য ফোনে সরাসরি ডাউনলোড করতে পারবেন।',
+                  'Connect Google Drive to back up saved audio and download from your shared folder on another phone.'
+                )}
           </p>
           {errorText && (
             <p className="gb-text-meta flex items-start gap-1.5 text-[var(--gb-danger)]">
@@ -514,7 +528,10 @@ export function GoogleDriveSyncCard({
           {isAndroidNativeWebView() ? (
             <div className="space-y-2.5">
               <p className="gb-text-meta rounded-lg border border-[var(--gb-border)] bg-[var(--gb-surface)] px-3 py-2 text-[var(--gb-text-secondary)]">
-                নিরাপত্তার কারণে Android APK-এর ভেতরের WebView-তে Google পপ-আপ লগইন কাজ করে না। নিচের বাটনে চাপ দিয়ে Chrome ব্রাউজারে খুলে সরাসরি লগইন ও ড্রাইভ সিঙ্ক করতে পারবেন।
+                {t(
+                  'নিরাপত্তার কারণে Android APK-এর ভেতরের WebView-তে Google পপ-আপ লগইন কাজ করে না। নিচের বাটনে চাপ দিয়ে Chrome ব্রাউজারে খুলে সরাসরি লগইন ও ড্রাইভ সিঙ্ক করতে পারবেন।',
+                  'For security, Google popup sign-in is blocked inside Android APK WebView. Tap below to open in Chrome and sync Drive.'
+                )}
               </p>
               <a
                 href={WEB_APP_DRIVE_URL}
@@ -523,13 +540,13 @@ export function GoogleDriveSyncCard({
                 className="gb-btn-press inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--gb-accent)] px-4 py-2.5 text-sm font-bold text-[var(--gb-accent-fg)]"
               >
                 <ExternalLink className="h-4 w-4 shrink-0" />
-                <span>Chrome ব্রাউজারে খুলুন (Drive লগইন)</span>
+                <span>{t('Chrome ব্রাউজারে খুলুন (Drive লগইন)', 'Open in Chrome (Drive Sign-In)')}</span>
               </a>
             </div>
           ) : (
             <OfficialGoogleSignInButton
               loading={isSigningIn}
-              label={needsReauth ? 'আবার Sign in with Google' : 'Sign in with Google'}
+              label={needsReauth ? t('আবার Sign in with Google', 'Reconnect Google Account') : 'Sign in with Google'}
               onClick={() => void handleSignIn()}
             />
           )}
@@ -538,7 +555,7 @@ export function GoogleDriveSyncCard({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)]/50 px-3 py-2">
             <span className="gb-text-meta truncate font-medium text-[var(--gb-text)]">
-              যুক্ত: {user?.email ?? 'Google অ্যাকাউন্ট'}
+              {t('যুক্ত:', 'Connected:')} {user?.email ?? t('Google অ্যাকাউন্ট', 'Google Account')}
             </span>
             <button
               type="button"
@@ -549,7 +566,7 @@ export function GoogleDriveSyncCard({
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loadingFolder ? 'animate-spin' : ''}`}
               />
-              <span>রিফ্রেশ</span>
+              <span>{t('রিফ্রেশ', 'Refresh')}</span>
             </button>
           </div>
 

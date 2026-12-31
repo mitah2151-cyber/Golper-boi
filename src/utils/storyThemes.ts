@@ -14,6 +14,7 @@ import coverHmDustami from '../assets/images/hm_dustami_1798296240103.jpg';
 import coverHmSurpriseAgain from '../assets/images/hm_surprise_again_1798296241316.jpg';
 import coverHmBeerBolod from '../assets/images/hm_beer_bolod_1798296241765.jpg';
 import coverHmShoshurerOnko from '../assets/images/hm_shoshurer_onko_1798296241924.jpg';
+import coverHimuDhrubotara from '../assets/images/himu_dhrubotara_cover_1798709595819.jpg';
 import type { AudioStory } from '../data/madamTypes';
 
 export type StoryCategory =
@@ -145,6 +146,13 @@ const BUILTIN_METADATA: Record<
     descriptionBn:
       'রাতের চায়ের দোকানে এক এতিম কিশোর ও ভবঘুরে পথিকের অদ্ভুত মায়ার গল্প—অক্ষর শেখার আনন্দ, অপেক্ষা আর বাবা-ছেলের মতো অটুট বন্ধনের ২ পর্বের হৃদয়ছোঁয়া অডিও নাটক।',
     tagsBn: ['ড্রামা', 'আবেগময়'],
+  },
+  'story-himu-dhrubotara': {
+    cover: coverHimuDhrubotara,
+    category: 'mystery',
+    descriptionBn:
+      'ভরা জোছনার গভীর রাতে ছিনতাইকারীর কবলে পড়া হিমু, থানার ওসি সাহেবের সাথে রহস্যময় কথোপকথন আর বারান্দায় দাঁড়িয়ে থাকা নীল শাড়ির রূপা।',
+    tagsBn: ['রহস্য', 'ড্রামা'],
   },
   'story-hm-facebook-pagol-shoshur': {
     cover: coverHmFacebookShoshur,
