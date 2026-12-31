@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import type { User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -22,9 +23,13 @@ import {
   getGoogleAccessToken,
   initGoogleAuth,
   isAndroidNativeWebView,
+  isInsideIframe,
+  isMobileBrowser,
   signInWithGoogleDrive,
+  signInWithGoogleDriveRedirect,
   signOutGoogleDrive,
   WEB_APP_DRIVE_URL,
+  WEB_APP_RENDER_URL,
 } from '../services/googleAuthService';
 import {
   DEFAULT_SHARED_DRIVE_FOLDER_ID,
@@ -105,6 +110,21 @@ export function GoogleDriveSyncCard({
   totalLocalClips,
   onRefreshData,
 }: GoogleDriveSyncCardProps) {
+  if (Capacitor.isNativePlatform()) {
+    return null;
+  }
+  return (
+    <GoogleDriveSyncCardWeb
+      totalLocalClips={totalLocalClips}
+      onRefreshData={onRefreshData}
+    />
+  );
+}
+
+function GoogleDriveSyncCardWeb({
+  totalLocalClips,
+  onRefreshData,
+}: GoogleDriveSyncCardProps) {
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
@@ -125,7 +145,9 @@ export function GoogleDriveSyncCard({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [needsReauth, setNeedsReauth] = useState(false);
+  const [showRedirectFallback, setShowRedirectFallback] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedDriveWebUrl, setCopiedDriveWebUrl] = useState(false);
   const [pendingDeleteStory, setPendingDeleteStory] =
     useState<RemoteStorySummary | null>(null);
   const [autoUploadStatus, setAutoUploadStatus] =
@@ -210,11 +232,19 @@ export function GoogleDriveSyncCard({
         setUser(signedInUser);
         setAccessToken(token);
         setNeedsReauth(false);
+        setShowRedirectFallback(false);
+        setErrorText(null);
         setIsCheckingAuth(false);
       },
-      () => {
+      (errMessage) => {
         setUser(null);
         setAccessToken(null);
+        if (errMessage) {
+          setErrorText(errMessage);
+          if (!isInsideIframe()) {
+            setShowRedirectFallback(true);
+          }
+        }
         setIsCheckingAuth(false);
       }
     );
@@ -238,14 +268,42 @@ export function GoogleDriveSyncCard({
         setUser(res.user);
         setAccessToken(res.accessToken);
         setNeedsReauth(false);
+        setShowRedirectFallback(false);
         await refreshActiveFolder(res.accessToken);
       }
     } catch (err) {
       setErrorText(
         err instanceof Error ? err.message : 'Google সাইন-ইন ব্যর্থ হয়েছে।'
       );
+      if (!isInsideIframe() && !isAndroidNativeWebView()) {
+        setShowRedirectFallback(true);
+      }
     } finally {
       setIsSigningIn(false);
+    }
+  };
+
+  const handleRedirectSignIn = async () => {
+    setIsSigningIn(true);
+    setErrorText(null);
+    setNotice(null);
+    try {
+      await signInWithGoogleDriveRedirect();
+    } catch (err) {
+      setErrorText(
+        err instanceof Error ? err.message : 'Google Redirect সাইন-ইন ব্যর্থ হয়েছে।'
+      );
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleCopyWebLoginUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedDriveWebUrl(true);
+      window.setTimeout(() => setCopiedDriveWebUrl(false), 2000);
+    } catch {
+      setErrorText(`Chrome-এ এই লিংকটি খুলুন: ${url}`);
     }
   };
 
@@ -529,8 +587,8 @@ export function GoogleDriveSyncCard({
             <div className="space-y-2.5">
               <p className="gb-text-meta rounded-lg border border-[var(--gb-border)] bg-[var(--gb-surface)] px-3 py-2 text-[var(--gb-text-secondary)]">
                 {t(
-                  'নিরাপত্তার কারণে Android APK-এর ভেতরের WebView-তে Google পপ-আপ লগইন কাজ করে না। নিচের বাটনে চাপ দিয়ে Chrome ব্রাউজারে খুলে সরাসরি লগইন ও ড্রাইভ সিঙ্ক করতে পারবেন।',
-                  'For security, Google popup sign-in is blocked inside Android APK WebView. Tap below to open in Chrome and sync Drive.'
+                  'নিরাপত্তার কারণে Android APK বা ইন-অ্যাপ ব্রাউজারের ভেতরের WebView-তে Google লগইন ব্লক থাকে। নিচের বাটনে Chrome-এ খুলে (অথবা লিংক কপি করে Chrome-এ পেস্ট করে) লগইন করুন।',
+                  'For security, Google sign-in is blocked inside Android APK / in-app WebView. Open or copy the link in Chrome to sign in and sync Drive.'
                 )}
               </p>
               <a
@@ -542,13 +600,59 @@ export function GoogleDriveSyncCard({
                 <ExternalLink className="h-4 w-4 shrink-0" />
                 <span>{t('Chrome ব্রাউজারে খুলুন (Drive লগইন)', 'Open in Chrome (Drive Sign-In)')}</span>
               </a>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyWebLoginUrl(WEB_APP_DRIVE_URL)}
+                  className="gb-text-meta gb-btn-press inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] px-3 font-semibold text-[var(--gb-text)]"
+                >
+                  {copiedDriveWebUrl ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-[var(--gb-success)]" />
+                      <span>{t('কপি হয়েছে', 'Copied')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5 text-[var(--gb-accent)]" />
+                      <span>{t('লিংক কপি করুন', 'Copy link')}</span>
+                    </>
+                  )}
+                </button>
+                <a
+                  href={WEB_APP_RENDER_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="gb-text-meta gb-btn-press inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] px-3 font-semibold text-[var(--gb-text)]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 text-[var(--gb-accent)]" />
+                  <span>{t('বিকল্প ওয়েব লিংক', 'Alt web link')}</span>
+                </a>
+              </div>
             </div>
           ) : (
-            <OfficialGoogleSignInButton
-              loading={isSigningIn}
-              label={needsReauth ? t('আবার Sign in with Google', 'Reconnect Google Account') : 'Sign in with Google'}
-              onClick={() => void handleSignIn()}
-            />
+            <div className="space-y-2">
+              <OfficialGoogleSignInButton
+                loading={isSigningIn}
+                label={needsReauth ? t('আবার Sign in with Google', 'Reconnect Google Account') : 'Sign in with Google'}
+                onClick={() => void handleSignIn()}
+              />
+              {!isInsideIframe() && (showRedirectFallback || isMobileBrowser()) && (
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void handleRedirectSignIn()}
+                  className="gb-text-meta gb-btn-press inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface)] px-3 font-semibold text-[var(--gb-text)] disabled:opacity-50"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 text-[var(--gb-accent)]" />
+                  <span>
+                    {t(
+                      'পপ-আপ কাজ না করলে Redirect দিয়ে লগইন করুন',
+                      'Popup blocked? Sign in with redirect'
+                    )}
+                  </span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       ) : (

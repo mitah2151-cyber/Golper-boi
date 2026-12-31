@@ -336,13 +336,22 @@ function triggerWebBlobDownload(blob: Blob, filename: string): void {
 
 export async function exportBackupZip(options: {
   includeAudio: boolean;
+  storyId?: string;
   onProgress?: (percent: number, label: string) => void;
 }): Promise<{ filename: string; sharedOrSaved: string; audioCount: number }> {
-  const { includeAudio, onProgress } = options;
+  const { includeAudio, storyId, onProgress } = options;
   onProgress?.(5, 'গল্প ও অডিও সূচি সংগ্রহ করা হচ্ছে...');
 
-  const stories = await getAllStories();
-  const audioRecords = includeAudio ? await listAudioCacheRecords() : [];
+  const allStories = await getAllStories();
+  const stories = storyId ? allStories.filter((s) => s.id === storyId) : allStories;
+  if (storyId && stories.length === 0) {
+    throw new Error('নির্বাচিত গল্পটি পাওয়া যায়নি।');
+  }
+
+  const allAudioRecords = includeAudio ? await listAudioCacheRecords() : [];
+  const audioRecords = storyId
+    ? allAudioRecords.filter((rec) => rec.storyId === storyId)
+    : allAudioRecords;
 
   const zip = new JSZip();
   const manifest: BackupManifest = {
@@ -354,13 +363,27 @@ export async function exportBackupZip(options: {
     audioCount: audioRecords.length,
   };
 
+  const allVoiceLocks = exportAllVoiceLocks();
+  const scopedVoiceLocks = storyId
+    ? allVoiceLocks[storyId]
+      ? { [storyId]: allVoiceLocks[storyId] }
+      : {}
+    : allVoiceLocks;
+
+  const allPlayback = exportAllPlaybackHistoryState();
+  const scopedPlayback = storyId
+    ? {
+        history: allPlayback.history[storyId]
+          ? { [storyId]: allPlayback.history[storyId] }
+          : {},
+        lastStoryId: allPlayback.lastStoryId === storyId ? storyId : null,
+      }
+    : allPlayback;
+
   zip.file('manifest.json', JSON.stringify(manifest, null, 2));
   zip.file('stories.json', JSON.stringify(stories, null, 2));
-  zip.file('voice_locks.json', JSON.stringify(exportAllVoiceLocks(), null, 2));
-  zip.file(
-    'playback_history.json',
-    JSON.stringify(exportAllPlaybackHistoryState(), null, 2)
-  );
+  zip.file('voice_locks.json', JSON.stringify(scopedVoiceLocks, null, 2));
+  zip.file('playback_history.json', JSON.stringify(scopedPlayback, null, 2));
 
   if (includeAudio && audioRecords.length > 0) {
     zip.file('audio_index.json', JSON.stringify(audioRecords, null, 2));
@@ -383,7 +406,16 @@ export async function exportBackupZip(options: {
     .toISOString()
     .replace(/[:T]/g, '-')
     .slice(0, 16);
-  const filename = `madam-audio-backup-${timestamp}.zip`;
+  const singleStorySlug =
+    storyId && stories[0]
+      ? stories[0].title
+          .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 36) || 'story'
+      : '';
+  const filename = singleStorySlug
+    ? `golper-boi-${singleStorySlug}-${timestamp}.zip`
+    : `madam-audio-backup-${timestamp}.zip`;
 
   if (Capacitor.isNativePlatform()) {
     const uint8 = await zip.generateAsync(

@@ -58,6 +58,7 @@ import type { PlaybackHistoryMap } from '../utils/playbackHistory';
 import type { BlockDurationMap } from '../services/durationCache';
 import { BottomSheet } from './BottomSheet';
 import { GoogleDriveSyncCard } from './GoogleDriveSyncCard';
+import { PublicLibraryCard } from './PublicLibraryCard';
 
 interface BackupStorageViewProps {
   stories: AudioStory[];
@@ -141,6 +142,10 @@ export function BackupStorageView({
   const { isEn, t } = useUiText();
   const [openSection, setOpenSection] = useState<StorageSection | null>(null);
   const [selectedDownloadStoryId, setSelectedDownloadStoryId] = useState<string>(
+    stories[0]?.id ?? ''
+  );
+  const [exportScope, setExportScope] = useState<'all' | 'single'>('all');
+  const [selectedBackupStoryId, setSelectedBackupStoryId] = useState<string>(
     stories[0]?.id ?? ''
   );
   const [includeAudioInBackup, setIncludeAudioInBackup] = useState(true);
@@ -483,14 +488,21 @@ export function BackupStorageView({
     setProgressPct(1);
     setProgressLabel('ব্যাকআপ তৈরি হচ্ছে…');
     try {
+      const targetStoryId =
+        exportScope === 'single'
+          ? selectedBackupStoryId || stories[0]?.id
+          : undefined;
       await exportBackupZip({
         includeAudio: includeAudioInBackup,
+        storyId: targetStoryId,
         onProgress: (pct, lbl) => {
           setProgressPct(pct);
           setProgressLabel(lbl);
         },
       });
-      setStatusMessage('ব্যাকআপ তৈরি হয়েছে');
+      setStatusMessage(
+        targetStoryId ? 'একক গল্পের ব্যাকআপ তৈরি হয়েছে' : 'ব্যাকআপ তৈরি হয়েছে'
+      );
     } catch {
       setErrorState({
         text: 'ব্যাকআপ তৈরি হয়নি',
@@ -917,7 +929,10 @@ export function BackupStorageView({
         )}
       </div>
 
-      {/* Google Drive Shared Audio Sync */}
+      {/* Public Story Library (No Login Required — Android & Web) */}
+      <PublicLibraryCard onRefreshData={onRefreshData} />
+
+      {/* Google Drive Shared Audio Sync (Web only — hidden on Android APK) */}
       <GoogleDriveSyncCard
         totalLocalClips={totalClips}
         onRefreshData={onRefreshData}
@@ -1114,6 +1129,50 @@ export function BackupStorageView({
           onToggle={() => toggle('backup')}
         >
           <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-1">
+              <button
+                type="button"
+                onClick={() => setExportScope('all')}
+                className={`gb-text-meta gb-btn-press min-h-[38px] cursor-pointer rounded-lg px-2.5 font-bold ${
+                  exportScope === 'all'
+                    ? 'bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                    : 'text-[var(--gb-text-secondary)]'
+                }`}
+              >
+                {t('সব গল্প', 'All stories')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportScope('single')}
+                className={`gb-text-meta gb-btn-press min-h-[38px] cursor-pointer rounded-lg px-2.5 font-bold ${
+                  exportScope === 'single'
+                    ? 'bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                    : 'text-[var(--gb-text-secondary)]'
+                }`}
+              >
+                {t('শুধু এই গল্প', 'This story only')}
+              </button>
+            </div>
+
+            {exportScope === 'single' && (
+              <select
+                value={selectedBackupStoryId || stories[0]?.id || ''}
+                onChange={(e) => setSelectedBackupStoryId(e.target.value)}
+                aria-label={t('ব্যাকআপের জন্য গল্প বাছুন', 'Select story to export')}
+                className="gb-text-meta min-h-[44px] w-full rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 text-[var(--gb-text)]"
+              >
+                {stories.map((st) => {
+                  const row = byStory.find((r) => r.storyId === st.id);
+                  return (
+                    <option key={st.id} value={st.id}>
+                      {st.title}
+                      {row ? ` (${formatBytesBn(row.totalBytes)})` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+
             <label className="flex min-h-[40px] cursor-pointer items-center gap-2.5">
               <input
                 type="checkbox"
@@ -1122,7 +1181,16 @@ export function BackupStorageView({
                 className="h-4 w-4 accent-[var(--gb-accent)]"
               />
               <span className="gb-text-meta text-[var(--gb-text-secondary)]">
-                {t('অডিও ফাইলসহ', 'Include audio files')} ({formatBytesBn(totalBytes)})
+                {t('অডিও ফাইলসহ', 'Include audio files')} (
+                {exportScope === 'single'
+                  ? formatBytesBn(
+                      byStory.find(
+                        (r) =>
+                          r.storyId === (selectedBackupStoryId || stories[0]?.id)
+                      )?.totalBytes ?? 0
+                    )
+                  : formatBytesBn(totalBytes)}
+                )
               </span>
             </label>
 

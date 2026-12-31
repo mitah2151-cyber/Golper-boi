@@ -51,6 +51,13 @@ import {
   PAUSE_LENGTH_PRESETS,
 } from '../services/creditSaver';
 import { collectSfxCreditsFromStories } from '../services/sfxDirector';
+import {
+  DEFAULT_LIBRARY_FOLDER_URL,
+  loadLibraryFolderUrl,
+  resetLibraryFolderUrl,
+  saveLibraryFolderUrl,
+  subscribeLibraryFolderUrl,
+} from '../services/publicLibraryService';
 import { OpenverseSfxPicker } from './OpenverseSfxPicker';
 
 export type ThemeMode = 'dark' | 'light';
@@ -99,7 +106,13 @@ const VOICE_ENGINE_OPTIONS: Array<{
   { value: 'device', titleBn: 'ডিভাইস TTS', titleEn: 'Device TTS' },
 ];
 
-type SettingsSection = 'voice' | 'appearance' | 'playback' | 'backup' | 'about';
+type SettingsSection =
+  | 'voice'
+  | 'appearance'
+  | 'playback'
+  | 'library'
+  | 'backup'
+  | 'about';
 
 function AccordionSection({
   title,
@@ -192,6 +205,11 @@ export function SettingsView({
   const [polishPrefs, setPolishPrefs] = useState<AudioPolishPrefs>(() =>
     loadAudioPolishPrefs()
   );
+  const [libraryUrlInput, setLibraryUrlInput] = useState(DEFAULT_LIBRARY_FOLDER_URL);
+  const [savedLibraryUrl, setSavedLibraryUrl] = useState(DEFAULT_LIBRARY_FOLDER_URL);
+  const [libraryUrlBusy, setLibraryUrlBusy] = useState(false);
+  const [libraryUrlNotice, setLibraryUrlNotice] = useState<string | null>(null);
+  const [libraryUrlError, setLibraryUrlError] = useState<string | null>(null);
 
   useEffect(() => {
     return subscribeUserLibrary(() => setPolishPrefs(loadAudioPolishPrefs()));
@@ -213,14 +231,60 @@ export function SettingsView({
     void loadAutoBackupMetaAsync().then((meta) => {
       if (active) setBackupMeta(meta);
     });
+    void loadLibraryFolderUrl().then((url) => {
+      if (!active) return;
+      setSavedLibraryUrl(url);
+      setLibraryUrlInput(url);
+    });
     const unsub = subscribeAutoBackupMeta((meta) => {
       setBackupMeta(meta);
+    });
+    const unsubLibUrl = subscribeLibraryFolderUrl((nextUrl) => {
+      setSavedLibraryUrl(nextUrl);
+      setLibraryUrlInput(nextUrl);
     });
     return () => {
       active = false;
       unsub();
+      unsubLibUrl();
     };
   }, []);
+
+  const handleSaveLibraryUrl = async () => {
+    setLibraryUrlBusy(true);
+    setLibraryUrlError(null);
+    setLibraryUrlNotice(null);
+    try {
+      const saved = await saveLibraryFolderUrl(libraryUrlInput);
+      setSavedLibraryUrl(saved);
+      setLibraryUrlInput(saved);
+      setLibraryUrlNotice(
+        saved === DEFAULT_LIBRARY_FOLDER_URL
+          ? 'ডিফল্ট গল্প লাইব্রেরি ফোল্ডার সেট হয়েছে।'
+          : 'নতুন গল্প লাইব্রেরি ফোল্ডার লিংক সেভ হয়েছে।'
+      );
+    } catch (err) {
+      setLibraryUrlError(
+        err instanceof Error ? err.message : 'ফোল্ডার লিংক সেভ করা যায়নি।'
+      );
+    } finally {
+      setLibraryUrlBusy(false);
+    }
+  };
+
+  const handleResetLibraryUrl = async () => {
+    setLibraryUrlBusy(true);
+    setLibraryUrlError(null);
+    setLibraryUrlNotice(null);
+    try {
+      const defUrl = await resetLibraryFolderUrl();
+      setSavedLibraryUrl(defUrl);
+      setLibraryUrlInput(defUrl);
+      setLibraryUrlNotice('ডিফল্ট ফোল্ডার লিংকে ফিরিয়ে আনা হয়েছে।');
+    } finally {
+      setLibraryUrlBusy(false);
+    }
+  };
 
   const toggle = (key: SettingsSection) => {
     setOpenSection((prev) => (prev === key ? null : key));
@@ -881,7 +945,68 @@ export function SettingsView({
           </div>
         </AccordionSection>
 
-        {/* 4. Automatic Backup & Restore */}
+        {/* 4. Story Library Public Drive Folder */}
+        <AccordionSection
+          title={t('গল্প লাইব্রেরি ফোল্ডার', 'Story Library Folder')}
+          summary={
+            savedLibraryUrl === DEFAULT_LIBRARY_FOLDER_URL
+              ? t('ডিফল্ট', 'Default')
+              : t('কাস্টম', 'Custom')
+          }
+          open={openSection === 'library'}
+          onToggle={() => toggle('library')}
+        >
+          <div className="space-y-3">
+            <p className="gb-text-meta text-[var(--gb-text-secondary)]">
+              {t(
+                'স্টোরেজ পেজের "গল্প লাইব্রেরি" কার্ডে কোন পাবলিক Google Drive ফোল্ডার থেকে ZIP তালিকা দেখাবে তা এখান থেকে বদলাতে পারবেন।',
+                'Change which public Google Drive folder the Storage page Story Library loads ZIP files from.'
+              )}
+            </p>
+            <input
+              type="url"
+              value={libraryUrlInput}
+              onChange={(e) => {
+                setLibraryUrlInput(e.target.value);
+                setLibraryUrlError(null);
+                setLibraryUrlNotice(null);
+              }}
+              placeholder={DEFAULT_LIBRARY_FOLDER_URL}
+              aria-label={t('গল্প লাইব্রেরি ফোল্ডার লিংক', 'Story Library folder URL')}
+              className="gb-text-meta min-h-[44px] w-full rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-3 text-[var(--gb-text)] placeholder:text-[var(--gb-text-muted)] focus:border-[var(--gb-accent)] focus:outline-none"
+            />
+            {libraryUrlError && (
+              <p className="gb-text-meta text-[var(--gb-danger)]">
+                {libraryUrlError}
+              </p>
+            )}
+            {libraryUrlNotice && !libraryUrlError && (
+              <p className="gb-text-meta text-[var(--gb-success)]">
+                {libraryUrlNotice}
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={libraryUrlBusy}
+                onClick={() => void handleSaveLibraryUrl()}
+                className="gb-text-meta gb-btn-press inline-flex min-h-[42px] cursor-pointer items-center justify-center rounded-xl bg-[var(--gb-accent)] px-3 font-bold text-[var(--gb-accent-fg)] disabled:opacity-50"
+              >
+                {t('সেভ করুন', 'Save')}
+              </button>
+              <button
+                type="button"
+                disabled={libraryUrlBusy}
+                onClick={() => void handleResetLibraryUrl()}
+                className="gb-text-meta gb-btn-press inline-flex min-h-[42px] cursor-pointer items-center justify-center rounded-xl border border-[var(--gb-border-strong)] bg-[var(--gb-surface-alt)] px-3 font-semibold text-[var(--gb-text)] disabled:opacity-50"
+              >
+                {t('ডিফল্টে ফিরুন', 'Reset to default')}
+              </button>
+            </div>
+          </div>
+        </AccordionSection>
+
+        {/* 5. Automatic Backup & Restore */}
         <AccordionSection
           title={t('স্বয়ংক্রিয় ব্যাকআপ', 'Automatic Backup')}
           summary={backupMeta.enabled ? strings.onText : strings.offText}
