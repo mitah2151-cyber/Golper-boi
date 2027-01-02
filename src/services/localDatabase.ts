@@ -22,6 +22,18 @@ export interface AudioCacheRecord {
   modelUsed: string;
   sizeBytes: number;
   createdAt: string;
+  /** Audio format MIME ('audio/wav' or 'audio/mpeg'). Inferred from filePath for older records. */
+  mimeType?: string;
+  /** Exact source duration in seconds so MP3 encoder delay never drifts displayed length. */
+  durationSec?: number;
+}
+
+export function inferAudioRecordMime(filePath: string, storedMime?: string | null): string {
+  const clean = typeof storedMime === 'string' ? storedMime.trim().toLowerCase() : '';
+  if (clean === 'audio/mpeg' || clean === 'audio/wav') return clean;
+  if (clean.includes('mp3') || clean.includes('mpeg')) return 'audio/mpeg';
+  if (clean.includes('wav')) return 'audio/wav';
+  return filePath.toLowerCase().endsWith('.mp3') ? 'audio/mpeg' : 'audio/wav';
 }
 
 const DB_NAME = 'madam_audiobook_db';
@@ -205,13 +217,25 @@ async function ensureNativeSqliteReady(): Promise<void> {
           file_path TEXT NOT NULL,
           model_used TEXT NOT NULL,
           size_bytes INTEGER NOT NULL,
-          created_at TEXT NOT NULL
+          created_at TEXT NOT NULL,
+          mime_type TEXT,
+          duration_sec REAL
         );
 
         CREATE INDEX IF NOT EXISTS idx_audio_story_track
           ON audio_cache(story_id, track_id, block_index);
       `,
     });
+
+    // Safe idempotent column additions for existing Android installs (never wipes data)
+    await CapacitorSQLite.execute({
+      database: DB_NAME,
+      statements: 'ALTER TABLE audio_cache ADD COLUMN mime_type TEXT;',
+    }).catch(() => undefined);
+    await CapacitorSQLite.execute({
+      database: DB_NAME,
+      statements: 'ALTER TABLE audio_cache ADD COLUMN duration_sec REAL;',
+    }).catch(() => undefined);
 
     // Sync built-in stories that the user has not deleted or manually edited
     const deletedSet = new Set(getDeletedBuiltinIds());
@@ -475,38 +499,55 @@ export async function getAudioCacheRecord(
     const res = await CapacitorSQLite.query({
       database: DB_NAME,
       statement:
-        'SELECT scene_key, story_id, track_id, block_index, file_path, model_used, size_bytes, created_at FROM audio_cache WHERE scene_key = ? LIMIT 1;',
+        'SELECT scene_key, story_id, track_id, block_index, file_path, model_used, size_bytes, created_at, mime_type, duration_sec FROM audio_cache WHERE scene_key = ? LIMIT 1;',
       values: [sceneKey],
     });
     const row = res.values?.[0];
     if (!row) return null;
+    const filePath = String(row.file_path);
+    const durRaw = row.duration_sec !== null && row.duration_sec !== undefined ? Number(row.duration_sec) : NaN;
     return {
       sceneKey: String(row.scene_key),
       storyId: String(row.story_id),
       trackId: String(row.track_id),
       blockIndex: Number(row.block_index),
-      filePath: String(row.file_path),
+      filePath,
       modelUsed: String(row.model_used),
       sizeBytes: Number(row.size_bytes),
       createdAt: String(row.created_at),
+      mimeType: inferAudioRecordMime(filePath, row.mime_type as string | null | undefined),
+      ...(Number.isFinite(durRaw) && durRaw > 0.1 ? { durationSec: durRaw } : {}),
     };
   }
 
   const db = await openWebIdb();
-  return idbGet<AudioCacheRecord>(db, 'audio_cache', sceneKey);
+  const rec = await idbGet<AudioCacheRecord>(db, 'audio_cache', sceneKey);
+  if (!rec) return null;
+  return {
+    ...rec,
+    mimeType: inferAudioRecordMime(rec.filePath, rec.mimeType),
+  };
 }
 
 export async function upsertAudioCacheRecord(
   record: AudioCacheRecord
 ): Promise<void> {
+  const normalizedMime = inferAudioRecordMime(record.filePath, record.mimeType);
+  const normalizedDur =
+    typeof record.durationSec === 'number' &&
+    Number.isFinite(record.durationSec) &&
+    record.durationSec > 0.1
+      ? Math.round(record.durationSec * 1000) / 1000
+      : null;
+
   if (Capacitor.isNativePlatform()) {
     await ensureNativeSqliteReady();
     await CapacitorSQLite.run({
       database: DB_NAME,
       statement: `
         INSERT OR REPLACE INTO audio_cache (
-          scene_key, story_id, track_id, block_index, file_path, model_used, size_bytes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+          scene_key, story_id, track_id, block_index, file_path, model_used, size_bytes, created_at, mime_type, duration_sec
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
       `,
       values: [
         record.sceneKey,
@@ -517,13 +558,19 @@ export async function upsertAudioCacheRecord(
         record.modelUsed,
         record.sizeBytes,
         record.createdAt,
+        normalizedMime,
+        normalizedDur,
       ],
     });
     return;
   }
 
   const db = await openWebIdb();
-  await idbPut(db, 'audio_cache', record);
+  await idbPut(db, 'audio_cache', {
+    ...record,
+    mimeType: normalizedMime,
+    ...(normalizedDur !== null ? { durationSec: normalizedDur } : {}),
+  });
 }
 
 export async function listAudioCacheRecords(
@@ -534,25 +581,35 @@ export async function listAudioCacheRecords(
     const res = await CapacitorSQLite.query({
       database: DB_NAME,
       statement: storyId
-        ? 'SELECT scene_key, story_id, track_id, block_index, file_path, model_used, size_bytes, created_at FROM audio_cache WHERE story_id = ? ORDER BY track_id, block_index;'
-        : 'SELECT scene_key, story_id, track_id, block_index, file_path, model_used, size_bytes, created_at FROM audio_cache ORDER BY story_id, track_id, block_index;',
+        ? 'SELECT scene_key, story_id, track_id, block_index, file_path, model_used, size_bytes, created_at, mime_type, duration_sec FROM audio_cache WHERE story_id = ? ORDER BY track_id, block_index;'
+        : 'SELECT scene_key, story_id, track_id, block_index, file_path, model_used, size_bytes, created_at, mime_type, duration_sec FROM audio_cache ORDER BY story_id, track_id, block_index;',
       values: storyId ? [storyId] : [],
     });
-    return (res.values ?? []).map((row) => ({
-      sceneKey: String(row.scene_key),
-      storyId: String(row.story_id),
-      trackId: String(row.track_id),
-      blockIndex: Number(row.block_index),
-      filePath: String(row.file_path),
-      modelUsed: String(row.model_used),
-      sizeBytes: Number(row.size_bytes),
-      createdAt: String(row.created_at),
-    }));
+    return (res.values ?? []).map((row) => {
+      const filePath = String(row.file_path);
+      const durRaw = row.duration_sec !== null && row.duration_sec !== undefined ? Number(row.duration_sec) : NaN;
+      return {
+        sceneKey: String(row.scene_key),
+        storyId: String(row.story_id),
+        trackId: String(row.track_id),
+        blockIndex: Number(row.block_index),
+        filePath,
+        modelUsed: String(row.model_used),
+        sizeBytes: Number(row.size_bytes),
+        createdAt: String(row.created_at),
+        mimeType: inferAudioRecordMime(filePath, row.mime_type as string | null | undefined),
+        ...(Number.isFinite(durRaw) && durRaw > 0.1 ? { durationSec: durRaw } : {}),
+      };
+    });
   }
 
   const db = await openWebIdb();
   const all = await idbGetAll<AudioCacheRecord>(db, 'audio_cache');
-  return storyId ? all.filter((r) => r.storyId === storyId) : all;
+  const normalized = all.map((r) => ({
+    ...r,
+    mimeType: inferAudioRecordMime(r.filePath, r.mimeType),
+  }));
+  return storyId ? normalized.filter((r) => r.storyId === storyId) : normalized;
 }
 
 export async function deleteAudioCacheRecordsByTrack(

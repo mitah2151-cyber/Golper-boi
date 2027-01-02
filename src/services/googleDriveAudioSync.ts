@@ -8,6 +8,7 @@ import {
 import {
   type AudioCacheRecord,
   getAllStories,
+  inferAudioRecordMime,
   listAudioCacheRecords,
   saveStoryToDb,
 } from './localDatabase';
@@ -233,7 +234,11 @@ function makeDriveClipFileName(record: AudioCacheRecord): string {
   // Deterministic safe filename per sceneKey
   const cleanKey = record.sceneKey.replace(/[^a-zA-Z0-9._-]/g, '_');
   const cleanStory = record.storyId.replace(/[^a-zA-Z0-9._-]/g, '_');
-  return `clip__${cleanStory}__${cleanKey}.wav`;
+  const ext =
+    inferAudioRecordMime(record.filePath, record.mimeType) === 'audio/mpeg'
+      ? 'mp3'
+      : 'wav';
+  return `clip__${cleanStory}__${cleanKey}.${ext}`;
 }
 
 export async function getDriveFolderInfo(
@@ -557,11 +562,12 @@ export async function uploadLocalAudioToDrive(
     );
     const base64 = await readSceneAudioBase64ForBackup(rec.filePath);
     if (!base64) continue;
-    const blob = base64ToBlob(base64, 'audio/wav');
+    const mime = inferAudioRecordMime(rec.filePath, rec.mimeType);
+    const blob = base64ToBlob(base64, mime);
     await uploadMultipartFile(token, {
       name: makeDriveClipFileName(rec),
       folderId,
-      mimeType: 'audio/wav',
+      mimeType: mime,
       contentBlob: blob,
     });
     newlyUploadedRecords.push(rec);
@@ -1077,7 +1083,10 @@ async function processAutoUploadQueue(): Promise<void> {
             item.record.filePath
           );
           const base64ToSend = storedBase64 || item.fallbackBase64;
-          const mime = item.mimeType || 'audio/wav';
+          const mime = inferAudioRecordMime(
+            item.record.filePath,
+            item.record.mimeType || item.mimeType
+          );
           await uploadMultipartFile(token, {
             name: targetName,
             folderId,

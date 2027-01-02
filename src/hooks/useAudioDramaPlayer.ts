@@ -1682,7 +1682,12 @@ export function useAudioDramaPlayer(
           if (!duplicateSkipped) {
             onStorageMutated?.();
             scheduleIncrementalAutoBackup('audio_saved');
-            enqueueAutoUploadClipToDrive(savedRecord, story, base64Wav, mimeType);
+            enqueueAutoUploadClipToDrive(
+              savedRecord,
+              story,
+              savedRecord.mimeType === 'audio/mpeg' ? '' : base64Wav,
+              savedRecord.mimeType ?? mimeType
+            );
           }
         } catch {
           // If phone storage is full/restricted (e.g. private mode or WebView quota),

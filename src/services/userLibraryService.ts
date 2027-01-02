@@ -55,6 +55,8 @@ export interface ListeningStatsSnapshot {
 export type SfxLevelMode = 'off' | 'low' | 'medium';
 export type PauseLengthMode = 'short' | 'normal' | 'large';
 
+export type AudioCompressionBitrate = 48 | 64 | 96;
+
 export interface AudioPolishPrefs {
   normalizeVolume: boolean;
   trimSilence: boolean;
@@ -65,6 +67,10 @@ export interface AudioPolishPrefs {
   geminiMergeEnabled: boolean;
   /** Max characters per merged Gemini TTS request chunk (default 1500). */
   geminiChunkMaxChars: number;
+  /** Compress final WAV clips to mono MP3 before saving to offline storage (default true). */
+  audioCompressionEnabled: boolean;
+  /** MP3 compression bitrate in kbps (default 64). */
+  audioCompressionBitrate: AudioCompressionBitrate;
 }
 
 const BOOKMARKS_KEY = 'golper_boi_bookmarks_v1';
@@ -457,6 +463,13 @@ export function loadAudioPolishPrefs(): AudioPolishPrefs {
   const geminiChunkMaxChars = Number.isFinite(rawChunkChars)
     ? Math.min(6000, Math.max(500, Math.round(rawChunkChars)))
     : 1500;
+  const audioCompressionEnabled =
+    typeof raw?.audioCompressionEnabled === 'boolean'
+      ? raw.audioCompressionEnabled
+      : true;
+  const rawBitrate = Number(raw?.audioCompressionBitrate);
+  const audioCompressionBitrate: AudioCompressionBitrate =
+    rawBitrate === 48 || rawBitrate === 64 || rawBitrate === 96 ? rawBitrate : 64;
   return {
     normalizeVolume:
       typeof raw?.normalizeVolume === 'boolean' ? raw.normalizeVolume : true,
@@ -467,6 +480,8 @@ export function loadAudioPolishPrefs(): AudioPolishPrefs {
     pauseLength,
     geminiMergeEnabled,
     geminiChunkMaxChars,
+    audioCompressionEnabled,
+    audioCompressionBitrate,
   };
 }
 

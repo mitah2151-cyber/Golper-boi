@@ -38,6 +38,7 @@ import {
 import { isAndroidSafAvailable } from '../services/safBackupBridge';
 import type { ServerFreeApiStatus } from '../services/geminiTtsClient';
 import {
+  type AudioCompressionBitrate,
   type AudioPolishPrefs,
   loadAudioPolishPrefs,
   type PauseLengthMode,
@@ -914,6 +915,79 @@ export function SettingsView({
               >
                 {polishPrefs.trimSilence ? strings.onText : strings.offText}
               </button>
+            </div>
+
+            <div className="space-y-3 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="gb-text-body text-[var(--gb-text)]">
+                    {t('অডিও সংকোচন', 'Audio Compression')}
+                  </p>
+                  <p className="gb-text-meta text-[var(--gb-text-muted)]">
+                    {polishPrefs.audioCompressionEnabled
+                      ? t(
+                          `চালু: স্টোরেজে সেভের আগে মনো MP3 (${fmtNum(polishPrefs.audioCompressionBitrate)} kbps) হিসেবে ছোট করা হয়`,
+                          `On: saves as mono MP3 (${polishPrefs.audioCompressionBitrate} kbps) to shrink storage`
+                        )
+                      : t(
+                          'বন্ধ: অডিও আগের মতো WAV ফরম্যাটে সেভ হবে',
+                          'Off: saves audio as uncompressed WAV'
+                        )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-pressed={polishPrefs.audioCompressionEnabled}
+                  onClick={() =>
+                    updatePolishPref({
+                      audioCompressionEnabled: !polishPrefs.audioCompressionEnabled,
+                    })
+                  }
+                  className={`gb-text-meta gb-btn-press min-h-[40px] min-w-[76px] shrink-0 cursor-pointer rounded-xl border px-3 font-bold ${
+                    polishPrefs.audioCompressionEnabled
+                      ? 'border-[var(--gb-accent)] bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                      : 'border-[var(--gb-border)] bg-[var(--gb-surface-alt)] text-[var(--gb-text-secondary)]'
+                  }`}
+                >
+                  {polishPrefs.audioCompressionEnabled ? strings.onText : strings.offText}
+                </button>
+              </div>
+
+              <div
+                className={`flex flex-wrap items-center justify-between gap-3 transition-opacity ${
+                  polishPrefs.audioCompressionEnabled ? '' : 'opacity-50'
+                }`}
+              >
+                <span className="gb-text-meta text-[var(--gb-text-muted)]">
+                  {t('MP3 মান (সোর্স স্যাম্পল রেট ঠিক রেখে)', 'MP3 quality (keeps sample rate)')}
+                </span>
+                <div
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] p-1"
+                  aria-label={t('MP3 বিটরেট', 'MP3 Bitrate')}
+                >
+                  {([48, 64, 96] as AudioCompressionBitrate[]).map((rate) => {
+                    const active = polishPrefs.audioCompressionBitrate === rate;
+                    return (
+                      <button
+                        key={rate}
+                        type="button"
+                        disabled={!polishPrefs.audioCompressionEnabled}
+                        aria-pressed={active}
+                        onClick={() =>
+                          updatePolishPref({ audioCompressionBitrate: rate })
+                        }
+                        className={`gb-text-meta gb-btn-press min-h-[34px] cursor-pointer rounded-lg px-2.5 font-bold tabular-nums transition-colors disabled:cursor-not-allowed ${
+                          active
+                            ? 'bg-[var(--gb-accent)] text-[var(--gb-accent-fg)]'
+                            : 'text-[var(--gb-text-secondary)] hover:bg-[var(--gb-surface)]'
+                        }`}
+                      >
+                        {fmtNum(rate)} kbps
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             <div className="flex items-center justify-between gap-3 py-3">

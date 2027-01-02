@@ -392,7 +392,7 @@ export async function exportBackupZip(options: {
       const pct = 15 + Math.round(((i + 1) / audioRecords.length) * 60);
       onProgress?.(
         pct,
-        `অডিও ফাইল (.wav) ব্যাকআপে যুক্ত হচ্ছে (${i + 1}/${audioRecords.length})...`
+        `অডিও ফাইল (.wav/.mp3) ব্যাকআপে যুক্ত হচ্ছে (${i + 1}/${audioRecords.length})...`
       );
       const base64 = await readSceneAudioBase64ForBackup(rec.filePath);
       if (base64) {
@@ -617,7 +617,7 @@ export async function applyBackupImport(params: {
       importedAudio++;
     }
     const pct = 60 + Math.round(((i + 1) / totalAudio) * 38);
-    onProgress?.(pct, `অডিও (.wav) পুনঃস্থাপন হচ্ছে (${i + 1}/${totalAudio})...`);
+    onProgress?.(pct, `অডিও (.wav/.mp3) পুনঃস্থাপন হচ্ছে (${i + 1}/${totalAudio})...`);
   }
 
   if (inspection.voiceLocks) {

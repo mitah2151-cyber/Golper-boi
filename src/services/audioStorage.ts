@@ -9,11 +9,13 @@ import {
   deleteAudioCacheRecordsByTrack,
   deleteWebAudioBlob,
   getAudioCacheRecord,
+  inferAudioRecordMime,
   listAudioCacheRecords,
   loadWebAudioBlob,
   saveWebAudioBlob,
   upsertAudioCacheRecord,
 } from './localDatabase';
+import { encodeWavToMp3InWorker } from './mp3CompressionService';
 import { clearServerAudioCache } from './geminiTtsClient';
 import {
   buildBlockIdFromTrackAndIndex,
@@ -125,11 +127,13 @@ export function uint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function base64AudioToObjectUrl(base64: string, filePath: string): string {
+function base64AudioToObjectUrl(
+  base64: string,
+  filePath: string,
+  storedMime?: string
+): string {
   const bytes = base64ToUint8Array(base64);
-  const mime = filePath.toLowerCase().endsWith('.mp3')
-    ? 'audio/mpeg'
-    : 'audio/wav';
+  const mime = inferAudioRecordMime(filePath, storedMime);
   const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
   return URL.createObjectURL(blob);
 }
@@ -547,17 +551,21 @@ export async function saveSceneAudioToStorage(params: {
     throw new Error('তৈরি হওয়া অডিও ফাইলটি সঠিক নয় বা খালি—সংরক্ষণ করা হয়নি।');
   }
 
+  const prefs = loadAudioPolishPrefs();
+  let finalMime =
+    mime.toLowerCase().includes('mpeg') || mime.toLowerCase().includes('mp3')
+      ? 'audio/mpeg'
+      : 'audio/wav';
   let finalBytes = rawBytes;
   let finalBase64 = params.base64Wav;
-  if (mime.toLowerCase().includes('wav')) {
+  if (finalMime === 'audio/wav') {
     try {
-      const prefs = loadAudioPolishPrefs();
       if (prefs.normalizeVolume || prefs.trimSilence) {
         const polished = polishWavBytes(rawBytes, {
           normalizeVolume: prefs.normalizeVolume,
           trimSilence: prefs.trimSilence,
         });
-        if (polished !== rawBytes && isValidAudioBytes(polished, mime)) {
+        if (polished !== rawBytes && isValidAudioBytes(polished, finalMime)) {
           finalBytes = polished;
           finalBase64 = uint8ArrayToBase64(polished);
         }
@@ -569,13 +577,37 @@ export async function saveSceneAudioToStorage(params: {
     }
   }
 
+  // Capture exact WAV duration BEFORE MP3 encoding so encoder delay never drifts display time
+  const exactDurationSec =
+    finalMime === 'audio/wav' ? extractWavDurationSeconds(finalBytes) : null;
+
+  // Compress ONLY the final clip right before storage save; fall back silently to WAV on failure
+  if (finalMime === 'audio/wav' && prefs.audioCompressionEnabled) {
+    try {
+      const encoded = await encodeWavToMp3InWorker(
+        finalBytes,
+        prefs.audioCompressionBitrate
+      );
+      if (
+        isValidAudioBytes(encoded.mp3Bytes, 'audio/mpeg') &&
+        encoded.mp3Bytes.byteLength < finalBytes.byteLength
+      ) {
+        finalBytes = encoded.mp3Bytes;
+        finalBase64 = uint8ArrayToBase64(encoded.mp3Bytes);
+        finalMime = 'audio/mpeg';
+      }
+    } catch (err) {
+      console.warn('[mp3Compression] Save-time encode failed, keeping WAV:', err);
+    }
+  }
+
   const filePath = buildSceneAudioFilePath(
     params.storyId,
     params.trackId,
     params.blockIndex,
     params.mode,
     params.sceneKey,
-    mime
+    finalMime
   );
   const sizeBytes = finalBytes.byteLength || estimateBase64ByteLength(finalBase64);
 
@@ -600,14 +632,17 @@ export async function saveSceneAudioToStorage(params: {
       modelUsed: params.modelUsed,
       sizeBytes,
       createdAt: new Date().toISOString(),
+      mimeType: finalMime,
+      ...(exactDurationSec && exactDurationSec > 0.1
+        ? { durationSec: exactDurationSec }
+        : {}),
     };
 
     await upsertAudioCacheRecord(record);
-    const wavDur = extractWavDurationSeconds(finalBytes);
-    if (wavDur && wavDur > 0.1) {
+    if (exactDurationSec && exactDurationSec > 0.1) {
       setBlockDuration(
         buildBlockIdFromTrackAndIndex(params.trackId, params.blockIndex),
-        wavDur,
+        exactDurationSec,
         { sceneKey: params.sceneKey }
       );
     }
@@ -670,7 +705,7 @@ async function resolveCachedRecordSource(
   const base64 = await loadWebAudioBlob(record.filePath);
   if (!base64) return null;
   return {
-    url: base64AudioToObjectUrl(base64, record.filePath),
+    url: base64AudioToObjectUrl(base64, record.filePath, record.mimeType),
     isObjectUrl: true,
     record,
   };
@@ -802,29 +837,49 @@ export async function restoreSceneAudioFromBackup(
       return false;
     }
   }
+  const inferredMime = inferAudioRecordMime(record.filePath, record.mimeType);
+  let restoredDurationSec =
+    typeof record.durationSec === 'number' && record.durationSec > 0.1
+      ? record.durationSec
+      : null;
+
+  if (!restoredDurationSec && inferredMime === 'audio/wav') {
+    try {
+      const rawBytes = base64ToUint8Array(base64Wav);
+      restoredDurationSec = extractWavDurationSeconds(rawBytes);
+    } catch {
+      restoredDurationSec = null;
+    }
+  }
+
+  const normalizedRecord: AudioCacheRecord = {
+    ...record,
+    mimeType: inferredMime,
+    ...(restoredDurationSec && restoredDurationSec > 0.1
+      ? { durationSec: restoredDurationSec }
+      : {}),
+  };
+
   if (Capacitor.isNativePlatform()) {
     await Filesystem.writeFile({
-      path: record.filePath,
+      path: normalizedRecord.filePath,
       data: base64Wav,
       directory: Directory.Data,
       recursive: true,
     });
   } else {
-    await saveWebAudioBlob(record.filePath, base64Wav);
+    await saveWebAudioBlob(normalizedRecord.filePath, base64Wav);
   }
-  await upsertAudioCacheRecord(record);
-  try {
-    const rawBytes = base64ToUint8Array(base64Wav);
-    const wavDur = extractWavDurationSeconds(rawBytes);
-    if (wavDur && wavDur > 0.1) {
-      setBlockDuration(
-        buildBlockIdFromTrackAndIndex(record.trackId, record.blockIndex),
-        wavDur,
-        { sceneKey: record.sceneKey }
-      );
-    }
-  } catch {
-    // Non-fatal
+  await upsertAudioCacheRecord(normalizedRecord);
+  if (restoredDurationSec && restoredDurationSec > 0.1) {
+    setBlockDuration(
+      buildBlockIdFromTrackAndIndex(
+        normalizedRecord.trackId,
+        normalizedRecord.blockIndex
+      ),
+      restoredDurationSec,
+      { sceneKey: normalizedRecord.sceneKey }
+    );
   }
   return true;
 }
@@ -894,7 +949,15 @@ export async function backfillCachedAudioDurations(): Promise<number> {
       if (existing[blockId] !== undefined && existing[blockId] > 0.1) {
         continue;
       }
-      if (!rec.filePath.toLowerCase().endsWith('.wav')) {
+      if (typeof rec.durationSec === 'number' && rec.durationSec > 0.1) {
+        batch.push({
+          blockId,
+          sceneKey: rec.sceneKey,
+          durationSec: rec.durationSec,
+        });
+        continue;
+      }
+      if (inferAudioRecordMime(rec.filePath, rec.mimeType) !== 'audio/wav') {
         continue;
       }
       let wavDur: number | null = null;

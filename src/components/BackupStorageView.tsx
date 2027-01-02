@@ -6,6 +6,7 @@ import {
   FolderOpen,
   HardDriveUpload,
   Loader2,
+  Minimize2,
   RefreshCw,
   RotateCcw,
   Save,
@@ -50,7 +51,14 @@ import {
 import { getAppTokenHeaders } from '../services/appToken';
 import { isAndroidSafAvailable } from '../services/safBackupBridge';
 import {
+  compressExistingWavClips,
+  estimateWavCompressionSavings,
+  type WavCompressionEstimate,
+} from '../services/mp3CompressionService';
+import { formatBengaliDigits } from '../services/creditSaver';
+import {
   getListeningSummary,
+  loadAudioPolishPrefs,
   loadListeningStats,
   subscribeUserLibrary,
 } from '../services/userLibraryService';
@@ -170,7 +178,12 @@ export function BackupStorageView({
     getListeningSummary(loadListeningStats())
   );
   const [confirmCleanCompleted, setConfirmCleanCompleted] = useState(false);
+  const [compressEstimate, setCompressEstimate] =
+    useState<WavCompressionEstimate | null>(null);
+  const [checkingCompress, setCheckingCompress] = useState(false);
+  const [isCompressing, setIsCompressing] = useState(false);
   const cancelBatchRef = useRef(false);
+  const cancelCompressRef = useRef(false);
   const restoreFolderInputRef = useRef<HTMLInputElement | null>(null);
   const safAvailable = isAndroidSafAvailable();
 
@@ -620,6 +633,99 @@ export function BackupStorageView({
     );
   };
 
+  const formatMbBn = (bytes: number): string => {
+    const mb = (Math.max(0, bytes) / (1024 * 1024)).toFixed(1);
+    return isEn ? mb : mb.replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+  };
+
+  const handleRequestCompressExisting = async () => {
+    if (checkingCompress || isCompressing || progressPct !== null) return;
+    setErrorState(null);
+    setStatusMessage(null);
+    setCheckingCompress(true);
+    try {
+      const prefs = loadAudioPolishPrefs();
+      const est = await estimateWavCompressionSavings(prefs.audioCompressionBitrate);
+      if (est.wavClipCount === 0) {
+        setStatusMessage(
+          t(
+            'সব অডিও আগে থেকেই ছোট করা আছে (কোনো WAV ক্লিপ নেই)।',
+            'All saved audio is already compressed (no WAV clips found).'
+          )
+        );
+        return;
+      }
+      setCompressEstimate(est);
+    } catch {
+      setErrorState({
+        text: t('WAV ক্লিপ হিসাব করা যায়নি।', 'Could not estimate WAV clips.'),
+      });
+    } finally {
+      setCheckingCompress(false);
+    }
+  };
+
+  const handleConfirmCompressExisting = async () => {
+    const targetBitrate = compressEstimate?.bitrateKbps;
+    setCompressEstimate(null);
+    setErrorState(null);
+    setStatusMessage(null);
+    setIsCompressing(true);
+    cancelCompressRef.current = false;
+    setProgressPct(1);
+    setProgressLabel(t('পুরোনো অডিও ছোট করা হচ্ছে…', 'Compressing existing audio…'));
+
+    try {
+      const res = await compressExistingWavClips({
+        bitrateKbps: targetBitrate,
+        shouldCancel: () => cancelCompressRef.current,
+        onProgress: (pct, lbl) => {
+          setProgressPct(pct);
+          setProgressLabel(lbl);
+        },
+      });
+      await onRefreshData();
+      if (res.convertedCount > 0) {
+        const savedSummary = `${formatMbBn(res.bytesBefore)} MB → ${formatMbBn(res.bytesAfter)} MB`;
+        setStatusMessage(
+          res.cancelled
+            ? t(
+                `থামানো হয়েছে (${formatBengaliDigits(res.convertedCount)}টি ছোট হয়েছে: ${savedSummary})`,
+                `Stopped (${res.convertedCount} compressed: ${savedSummary})`
+              )
+            : t(
+                `সম্পন্ন: ${formatBengaliDigits(res.convertedCount)}টি অডিও ছোট হয়েছে (${savedSummary})${res.failedCount > 0 ? ` · ${formatBengaliDigits(res.failedCount)}টি অক্ষত আছে` : ''}`,
+                `Done: ${res.convertedCount} clips compressed (${savedSummary})${res.failedCount > 0 ? ` · ${res.failedCount} kept as WAV` : ''}`
+              )
+        );
+      } else if (res.cancelled) {
+        setStatusMessage(
+          t('থামানো হয়েছে — বাকি ক্লিপগুলো অক্ষত আছে।', 'Stopped — remaining clips kept untouched.')
+        );
+      } else if (res.failedCount > 0) {
+        setStatusMessage(
+          t(
+            'ক্লিপগুলো নিরাপদে আগের WAV ফরম্যাটেই রাখা হয়েছে।',
+            'Clips were safely kept in their original WAV format.'
+          )
+        );
+      } else {
+        setStatusMessage(
+          t('কোনো নতুন WAV ক্লিপ ছোট করার প্রয়োজন হয়নি।', 'No WAV clips needed compression.')
+        );
+      }
+    } catch {
+      await onRefreshData();
+      setErrorState({
+        text: t('সংকোচন সম্পন্ন করা যায়নি।', 'Compression could not finish.'),
+      });
+    } finally {
+      setIsCompressing(false);
+      setProgressPct(null);
+      setProgressLabel('');
+    }
+  };
+
   return (
     <section className="mx-auto max-w-2xl space-y-6">
       <h1 className="gb-text-title font-serif font-bold text-[var(--gb-text)]">
@@ -649,6 +755,36 @@ export function BackupStorageView({
           </p>
         </div>
       </div>
+
+      {/* Compress Existing WAV Clips Card */}
+      {totalClips > 0 && (
+        <div className="gb-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+          <div className="min-w-0 flex-1">
+            <p className="gb-text-body font-bold text-[var(--gb-text)]">
+              {t('আগের অডিও ছোট করুন', 'Shrink Existing Audio')}
+            </p>
+            <p className="gb-text-meta mt-0.5 text-[var(--gb-text-muted)]">
+              {t(
+                'পুরোনো WAV ক্লিপগুলো যাচাই করে নিরাপদে MP3 তে রূপান্তর করে জায়গা বাঁচান।',
+                'Safely converts old WAV clips to MP3 after verifying duration.'
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={checkingCompress || isCompressing || progressPct !== null}
+            onClick={() => void handleRequestCompressExisting()}
+            className="gb-text-meta gb-btn-press inline-flex min-h-[42px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--gb-accent)] px-3.5 font-bold text-[var(--gb-accent-fg)] disabled:opacity-50"
+          >
+            {checkingCompress || isCompressing ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Minimize2 className="h-4 w-4" />
+            )}
+            <span>{t('আগের অডিও ছোট করুন', 'Shrink Audio')}</span>
+          </button>
+        </div>
+      )}
 
       {/* Listening Stats Summary */}
       <div className="gb-card space-y-3 rounded-2xl p-4 sm:p-5">
@@ -719,11 +855,15 @@ export function BackupStorageView({
               <span className="gb-text-meta font-semibold text-[var(--gb-accent)] tabular-nums">
                 {progressPct}%
               </span>
-              {isBatchDownloading && (
+              {(isBatchDownloading || isCompressing) && (
                 <button
                   type="button"
                   onClick={() => {
-                    cancelBatchRef.current = true;
+                    if (isCompressing) {
+                      cancelCompressRef.current = true;
+                    } else {
+                      cancelBatchRef.current = true;
+                    }
                   }}
                   className="gb-text-meta cursor-pointer font-bold text-[var(--gb-danger)]"
                 >
@@ -1251,6 +1391,54 @@ export function BackupStorageView({
           </div>
         </AccordionSection>
       </div>
+
+      {/* Confirm Existing WAV Compression */}
+      <BottomSheet
+        open={Boolean(compressEstimate)}
+        title={t('আগের অডিও ছোট করবেন?', 'Shrink existing audio?')}
+        onClose={() => setCompressEstimate(null)}
+      >
+        {compressEstimate && (
+          <div className="space-y-4">
+            <p className="gb-text-body text-[var(--gb-text-secondary)]">
+              {t(
+                `${formatBengaliDigits(compressEstimate.wavClipCount)}টি WAV ক্লিপ মনো MP3 (${formatBengaliDigits(compressEstimate.bitrateKbps)} kbps)-তে রূপান্তর করলে জায়গা লাগবে:`,
+                `Converting ${compressEstimate.wavClipCount} WAV clips to mono MP3 (${compressEstimate.bitrateKbps} kbps) will change size from:`
+              )}
+            </p>
+            <div className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] px-4 py-3 text-center">
+              <p className="gb-text-title font-bold text-[var(--gb-accent)] tabular-nums">
+                {t(
+                  `প্রায় ${formatMbBn(compressEstimate.totalWavBytes)} MB থেকে ${formatMbBn(compressEstimate.estimatedMp3Bytes)} MB`,
+                  `~${formatMbBn(compressEstimate.totalWavBytes)} MB to ${formatMbBn(compressEstimate.estimatedMp3Bytes)} MB`
+                )}
+              </p>
+            </div>
+            <p className="gb-text-meta text-[var(--gb-text-muted)]">
+              {t(
+                'নতুন MP3 যাচাই ও সেভ হওয়ার পরেই পুরোনো WAV মুছবে। মাঝপথে থামালে বাকি ক্লিপগুলো অক্ষত থাকবে।',
+                'Old WAV files are deleted only after MP3 encoding, decode check, and saving succeed. Stopping mid-way leaves remaining clips untouched.'
+              )}
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setCompressEstimate(null)}
+                className="gb-text-body min-h-[46px] cursor-pointer rounded-xl border border-[var(--gb-border)] bg-[var(--gb-surface-alt)] font-semibold text-[var(--gb-text)]"
+              >
+                {t('বাতিল', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmCompressExisting()}
+                className="gb-text-body min-h-[46px] cursor-pointer rounded-xl bg-[var(--gb-accent)] font-bold text-[var(--gb-accent-fg)]"
+              >
+                {t('ছোট করুন', 'Start')}
+              </button>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
 
       {/* Confirm Manual Delete of Completed Stories Cache */}
       <BottomSheet
